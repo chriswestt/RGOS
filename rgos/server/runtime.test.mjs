@@ -285,6 +285,65 @@ test('group mention targets one matching bot, and rapid follow-ups see the last 
   assert.match(calls[1], /context for followup/)
 })
 
+test('a mention addresses the longest matching name, and a restart offers Resume where the owner asked', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'rgos-chat-test-'))
+  t.after(() => rmSync(folder, { force: true, recursive: true }))
+  const path = join(folder, 'test.db')
+  const answered = []
+  let helper, hold
+  const run = async (_models, prompt, hooks) => {
+    const name = JSON.parse(prompt.match(/Your profile and pinned instructions: (.*)/)[1]).name
+    answered.push(name)
+    if (name === 'Ada' && /Returned work: \[\]/.test(prompt))
+      return reply(JSON.stringify({ text: 'plan', handoffs: [{ botId: helper, task: 'review' }] }))
+    if (hold) await new Promise((done) => hooks.signal.addEventListener('abort', done))
+    return reply(name + ' done')
+  }
+  const app = setup(t, run, path)
+  const ids = []
+  for (const name of ['Research', 'Research Lead', 'Writer'])
+    ids.push((await app.action(create(name))).botId)
+  const team = await app.action({ type: 'createGroup', title: 'Team', botIds: ids })
+  for (const [i, [text, names]] of [
+    ['@Research Lead please review the plan', ['Research Lead']],
+    ['@research lead, and @Research: compare notes', ['Research', 'Research Lead']],
+    ['@Research Leader is not a member', ['Research']],
+    ['@Research\u{10400} is not a member either', ['Research']],
+    ['(@Writer) and writer@example.com are not mentions', ['Research']],
+    ['Thanks @Everyone!', ['Research', 'Research Lead', 'Writer']],
+  ].entries()) {
+    answered.length = 0
+    await app.action(send(team.threadId, text, 'mention-' + i))
+    await until(app, (s) => s.runs.every((r) => r.status === 'done'))
+    assert.deepEqual(answered.sort(), names, text)
+  }
+
+  const ada = await app.action(create('Ada'))
+  helper = (await app.action(create('Ben'))).botId
+  hold = true
+  const { runId } = await app.action(send(ada.threadId, 'Ask Ben', 'handoff'))
+  await until(app, (s) => s.messages.some((m) => m.botId === helper && m.status === 'working'))
+  app.close()
+  hold = false
+  const marker = (s) =>
+    s.messages.filter((m) => m.runId === runId && m.threadId === ada.threadId && m.status === 'paused')
+  for (let restart = 0; restart < 2; restart++) {
+    const again = setup(t, run, path)
+    const [note, ...extra] = marker(await again.snapshot())
+    assert.equal(note.text, 'A delegated step paused. Resume to finish.')
+    assert.equal(note.botId, ada.botId)
+    assert.deepEqual(extra, [])
+    if (restart === 0) {
+      again.close()
+      continue
+    }
+    await again.action({ type: 'resume', runId })
+    const done = await until(again, (s) => s.runs.find((r) => r.id === runId).status === 'done')
+    assert.doesNotMatch(JSON.stringify(done.messages), /delegated step paused|Interrupted/)
+    assert.equal(done.messages.filter((m) => m.runId === runId).at(-1).threadId, ada.threadId)
+  }
+})
+
 const sequentialReply = () =>
   reply(
     JSON.stringify({

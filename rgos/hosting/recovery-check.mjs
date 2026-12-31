@@ -15,6 +15,10 @@ import { createRuntime } from '../server/runtime.mjs'
 import { openStorage } from '../server/storage.mjs'
 import { createWorkService } from '../server/work-service.mjs'
 
+// Create private files like the worker does. A default shell would leave
+// the rehearsal database readable by others, and the backup refuses that.
+process.umask(0o077)
+
 const example = (bot, n) =>
   'Ref ST-' + (1000 + n) + ' has the billing supplier lighthouse' + bot + 'code' + n + '.'
 const payload = (index) => Buffer.alloc(index === 0 ? 25 * 1024 ** 2 : 256 * 1024 + index, index + 4)

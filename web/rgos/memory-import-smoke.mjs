@@ -336,6 +336,82 @@ try {
   await btn('Cancel').click()
   assert.equal(requests.length, priorRequests)
   assert.equal((await runtime.snapshot()).messages.length, after.messages.length)
+  // Markdown structure is not a note. A problem names the row on screen,
+  // even when the worker received fewer notes than the panel shows.
+  await menu('Chat memory')
+  await btn('Import memory', page.getByRole('dialog', { name: 'Chat memory' })).click()
+  await split(
+    [
+      '# Heading note',
+      '---',
+      '```',
+      '- [ ] Task\twith a\u200B\u00AD\u2060\uFEFF tab',
+      '```',
+      '- [x]',
+      '> Quoted note',
+      '| --- | :-: |',
+      'Rotate the refresh token weekly.',
+      'quoted  NOTE',
+      '>  5 hours is my limit.',
+      '> - [x] Keep weekends free.',
+      '[Project](https://example.org/a) is the brief.',
+      '[Process][ref] is current.',
+      '>  1. Quoted step.',
+    ].join('\n'),
+  )
+  for (const [num, text] of [
+    'Heading note',
+    'Task with a tab',
+    'Quoted note',
+    'Rotate the refresh token weekly.',
+    'quoted  NOTE',
+    '>  5 hours is my limit.',
+    'Keep weekends free.',
+    '[Project](https://example.org/a) is the brief.',
+    '[Process][ref] is current.',
+    'Quoted step.',
+  ].entries())
+    await expect(field('Note ' + (num + 1))).toHaveValue(text)
+  await expect(field('Note 11')).toHaveCount(0)
+  for (const num of [8, 9])
+    await expect(dialog.getByLabel('Category ' + num, { exact: true })).toHaveValue('profile')
+  await expect(btn('Review import')).toBeDisabled()
+  await expect(field('Note 5')).toHaveAccessibleDescription('Same as note 3. Edit or deselect one.')
+  await expect(field('Note 5')).toHaveAttribute('aria-invalid', 'true')
+  await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'false')
+  await check('Include note 1').uncheck()
+  await check('Include note 5').uncheck()
+  await expect(dialog).not.toContainText('Same as note')
+  const declined = 'ay contain sensitive information. Edit or remove it.'
+  await btn('Review import').click()
+  await expect(dialog.getByRole('alert')).toHaveText('Note 4 m' + declined)
+  await expect(field('Note 4')).toHaveAccessibleDescription('M' + declined)
+  await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'false')
+  await capture('flagged')
+  // The alert follows its row. Only a new wording clears it, without
+  // taking the cursor out of the note.
+  await btn('Delete note 1').click()
+  await expect(dialog.getByRole('alert')).toHaveText('Note 3 m' + declined)
+  await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'true')
+  await check('Include note 3').uncheck()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await check('Include note 3').check()
+  await expect(dialog.getByRole('alert')).toHaveText('Note 3 m' + declined)
+  await expect(check('Include note 3')).toBeFocused()
+  await field('Note 3').focus()
+  await field('Note 3').evaluate((el) => el.setSelectionRange(el.value.length, el.value.length))
+  await page.keyboard.type(' Soon.')
+  await expect(field('Note 3')).toHaveValue('Rotate the refresh token weekly. Soon.')
+  await expect(field('Note 3')).toBeFocused()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'false')
+  await field('Note 3').fill('Rotate the sign-in weekly.')
+  await btn('Review import').click()
+  await expect(btn('Add to memory')).toBeEnabled()
+  assert.equal(reviews().at(-1).notes.length, 8)
+  await btn('Close').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  assert.equal((await runtime.snapshot()).messages.length, after.messages.length)
   await page.unrouteAll({ behavior: 'wait' })
   assert.deepEqual(errors, [])
   console.log(

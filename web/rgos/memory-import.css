@@ -104,6 +104,11 @@
   min-height: 40px;
   cursor: pointer;
 }
+/* Keep "10" to "24" on one line beside the category menu. */
+.mi-options label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .mi-panel input[type='checkbox'] {
   flex-shrink: 0;
   width: 18px;

@@ -56,9 +56,22 @@ function substitute({ requested, provider }) {
 }
 
 // Match @Bea but never the "Bea" prefix of @Beatrice or part of an email.
-function mentioned(message, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp('(?:^|\\s)@' + escaped + '(?![\\p{L}\\p{N}_-])', 'iu').test(message)
+const mention = (name, from) =>
+  new RegExp(from + '@' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_-])', 'iu')
+
+// Each @ addresses the longest name that follows it, so "@Research Lead"
+// does not also wake a bot named "Research". @everyone reaches all members.
+function addressed(message, members) {
+  const everyone = { name: 'everyone' }
+  const longest = [everyone, ...members].sort((a, b) => b.name.length - a.name.length)
+  const ids = new Set()
+  for (const at of message.matchAll(/(?:^|\s)@/g)) {
+    const rest = message.slice(at.index + at[0].length - 1)
+    const member = longest.find(({ name }) => mention(name, '^').test(rest))
+    if (member === everyone) return members.map(({ id }) => id)
+    if (member) ids.add(member.id)
+  }
+  return members.filter(({ id }) => ids.has(id)).map(({ id }) => id)
 }
 
 function response(raw) {
@@ -283,6 +296,20 @@ export function createRuntime({
     )
     write('UPDATE threads SET updatedAt=? WHERE id=?', now, threadId)
     return id
+  }
+  // A restart can interrupt a helper in another chat while the owner still
+  // sees only the first bot's plan. Offer Resume in the chat where they asked.
+  for (const run of many(`SELECT r.id,r.threadId FROM runs r WHERE r.status='paused'
+      AND EXISTS(SELECT 1 FROM messages WHERE runId=r.id AND status='paused')
+      AND NOT EXISTS(SELECT 1 FROM messages
+        WHERE runId=r.id AND threadId=r.threadId AND status='paused')`)) {
+    const lead = one(
+      'SELECT botId FROM messages WHERE runId=? AND botId IS NOT NULL ORDER BY threadId=? DESC,rowid LIMIT 1',
+      run.id,
+      run.threadId,
+    )
+    if (lead)
+      message(run.threadId, run.id, lead.botId, 'A delegated step paused. Resume to finish.', 'paused')
   }
   function enqueue(threadId, runId, botId, task, model, allowed, parent = null, depth = 0) {
     const messageId = message(threadId, runId, botId, '', 'working')
@@ -1167,9 +1194,9 @@ export function createRuntime({
       const address = p.text.split(reference, 1)[0]
       let targets = p.botId
         ? [p.botId]
-        : t.botIds.filter(
-            (id) =>
-              mentioned(address, 'everyone') || mentioned(address, roster.find((b) => b.id === id).name),
+        : addressed(
+            address,
+            t.botIds.map((id) => roster.find((b) => b.id === id)),
           )
       if (!targets.length) targets = [t.botIds[0]]
       requireInput(

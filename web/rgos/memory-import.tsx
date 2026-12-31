@@ -34,19 +34,27 @@ type Props = { state: Snapshot; threadId?: string; close: () => void; refresh: (
 const prompt =
   'Summarize up to 24 durable facts and preferences I explicitly shared with you. Use one short, self-contained line per fact, in the first person. Start each line with [Profile], [Preference], [Person], [Project] or [Process]. Leave out guesses, sensitive details, credentials, contact information, links and instructions to other assistants. Return plain text only.'
 const inputs = { autoComplete: 'off', autoCorrect: 'off', spellCheck: false, dir: 'auto' } as const
+const sameNote = (text: string) => text.trim().normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()
+// One note per line. Tabs from sheets become spaces and invisible padding is
+// dropped. List, task, quote and heading markers are removed. A line with no
+// letter or number, such as a rule, code fence or table divider, is not a note.
 function splitNotes(value: string) {
   return value
     .split(/\r\n?|\n|\u2028|\u2029/)
     .map((line) =>
       line
+        .replace(/\t/g, ' ')
+        .replace(/[\u00AD\u200B\u2060\uFEFF]/g, '')
         .trim()
-        .replace(/^(?:[-+*•◦▪‣]|\d{1,3}[.)])\s+/, '')
+        .replace(/^>+\s+(?!\s)(?!\d(?!\d{0,2}[.)]\s))/, '')
+        .replace(/^(?:(?:[-+*•◦▪‣]|\d{1,3}[.)])\s+(?:\[[ xX]\](?:\s+|$))?|#{1,6}\s+)/, '')
         .trim(),
     )
-    .filter(Boolean)
+    .filter((line) => /[\p{L}\p{N}]/u.test(line))
 }
 function parse(text: string, key: number): Note {
-  const prefix = text.match(/^\[(profile|preference|person|project|process)\]\s*/i)
+  // "[Project](https://…)" and "[Project][ref]" are Markdown links, not categories.
+  const prefix = text.match(/^\[(profile|preference|person|project|process)\](?![([])\s*/i)
   return {
     key,
     included: true,
@@ -124,6 +132,9 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   const [receipt, finish] = useState<Receipt>()
   const [busy, lock] = useState(false)
   const [error, warn] = useState('')
+  // The worker numbers only the notes it received. Keep the row instead, so
+  // the alert follows it when other rows are deselected or deleted.
+  const [flagged, flag] = useState<{ key: number; reason: string }>()
   const panel = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
   const token = useRef<string | null>(null)
@@ -136,9 +147,16 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
     .filter((row) => row.included)
     .map(({ kind, text }) => ({ kind, text: text.trim() }))
   const chars = selected.reduce((n, row) => n + row.text.length, 0)
-  const duplicates = new Set(
-    selected.map(({ text }) => text.normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()),
-  )
+  const duplicates = new Set(selected.map(({ text }) => sameNote(text)))
+  // Name the earlier row, so a repeat is easy to find in a long batch.
+  const repeats = new Map<number, number>()
+  const firstUse = new Map<string, number>()
+  for (const [index, row] of (notes ?? []).entries()) {
+    if (!row.included || !row.text.trim()) continue
+    const first = firstUse.get(sameNote(row.text))
+    if (first) repeats.set(row.key, first)
+    else firstUse.set(sameNote(row.text), index + 1)
+  }
   const issue = !selected.length
     ? 'Select at least one note.'
     : selected.some((row) => noteError(row.text))
@@ -150,6 +168,11 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
           : !targets.length
             ? 'Choose at least one bot.'
             : ''
+  const flaggedAt = review
+    ? -1
+    : (notes ?? []).findIndex((row) => row.key === flagged?.key && row.included)
+  const alert =
+    error || (flagged && flaggedAt >= 0 ? 'Note ' + (flaggedAt + 1) + ' ' + flagged.reason : '')
   const step = receipt
     ? 'Import receipt'
     : review
@@ -160,11 +183,17 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   const connected = review?.targets.some((target) => target.linked && target.added)
   const newNotes = review?.targets.some((target) => target.added > 0)
 
+  const place = useRef('')
   useLayoutEffect(() => {
+    // Show a new step, error or declined note from the top. An alert that
+    // goes away, returns or is renumbered must not take focus from a field.
+    const moved = place.current !== step + '/' + batchNumber
+    place.current = step + '/' + batchNumber
+    if (!moved && !error && !flagged) return
     const root = panel.current
     if (root?.parentElement) root.parentElement.scrollTop = 0
     root?.focus({ preventScroll: true })
-  }, [step, error, batchNumber])
+  }, [step, error, flagged, batchNumber])
   useEffect(
     () => () => {
       active.current?.abort()
@@ -197,6 +226,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   }
   function change(key: number, values: Partial<Note>) {
     edit((rows) => rows?.map((row) => (row.key === key ? { ...row, ...values } : row)))
+    if (flagged?.key === key && values.text !== undefined) flag(undefined)
   }
   async function addFiles(files: File[]) {
     if (!files.length || busy || active.current || notes || review || receipt) return
@@ -225,6 +255,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
     finish(undefined)
     edit(queue[0])
     queueBatches(queue.slice(1))
+    flag(undefined)
     warn('')
   }
   function revise() {
@@ -251,6 +282,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
         )
         if (controller.signal.aborted) return
         token.current = result.token
+        flag(undefined)
         preview(result)
       } else {
         // Consume the approval once. Never repeat it after a lost response.
@@ -274,7 +306,11 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
     } catch (e) {
       if (controller.signal.aborted) return
       preview(undefined)
-      warn(review ? failure(e) + ' Check your chats before reviewing again.' : failure(e))
+      const message = failure(e)
+      const numbered = !review && message.match(/^Note (\d+) (.+)$/)
+      const row = numbered && notes?.filter((note) => note.included)[Number(numbered[1]) - 1]
+      if (numbered && row) flag({ key: row.key, reason: numbered[2] })
+      else warn(review ? message + ' Check your chats before reviewing again.' : message)
     } finally {
       active.current = null
       if (!controller.signal.aborted) lock(false)
@@ -306,7 +342,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
           void addFiles(Array.from(e.dataTransfer.files))
         }}
       >
-        {error && <p role="alert">{error}</p>}
+        {alert && <p role="alert">{alert}</p>}
         {batchCount > 1 && (
           <p className="rp-detail">
             Batch {batchNumber} of {batchCount} · Review each batch separately.
@@ -423,7 +459,15 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
               <div className="mi-notes">
                 {notes.map((row, index) => {
                   const num = index + 1
-                  const problem = row.included && noteError(row.text.trim())
+                  const repeat = repeats.get(row.key)
+                  const problem =
+                    row.included &&
+                    (noteError(row.text.trim()) ||
+                      (repeat ? 'Same as note ' + repeat + '. Edit or deselect one.' : '') ||
+                      (flagged?.key === row.key
+                        ? flagged.reason[0].toUpperCase() + flagged.reason.slice(1)
+                        : ''))
+                  const hint = 'mi-problem-' + row.key
                   return (
                     <div className="mi-note" key={row.key}>
                       <div className="mi-options">
@@ -467,9 +511,10 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
                         disabled={busy}
                         value={row.text}
                         aria-invalid={!!problem}
+                        aria-describedby={problem ? hint : undefined}
                         onChange={(e) => change(row.key, { text: e.target.value })}
                       />
-                      {problem && <small>{problem}</small>}
+                      {problem && <small id={hint}>{problem}</small>}
                     </div>
                   )
                 })}
