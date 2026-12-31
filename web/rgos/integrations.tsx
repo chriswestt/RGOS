@@ -15,6 +15,10 @@ const statusLabel = {
   setup_required: 'Setup required',
 }
 const accountChecks = {
+  choose: {
+    title: 'Multiple private accounts available',
+    note: 'Choose the account when you read an item or review a Gmail draft. The final four characters identify the connection in Composio.',
+  },
   verified: {
     title: 'One private account verified',
     note: 'RGOS checked account details only. Access to individual items still depends on app permissions.',
@@ -48,6 +52,41 @@ type Directory = {
   nativeSetup?: boolean
   csrf?: string
   catalog?: { total: number; updated: string }
+}
+export type AccountChoice = { handle: string; label: string }
+export function AccountPicker({
+  choices,
+  connection,
+  select,
+  disabled,
+}: {
+  choices: AccountChoice[]
+  connection: string
+  select: (value: string) => void
+  disabled: boolean
+}) {
+  return (
+    <label>
+      <span className="rp-label">Choose a Composio account</span>
+      <select
+        className="rp-input"
+        value={connection}
+        required
+        disabled={disabled}
+        onChange={(e) => select(e.target.value)}
+      >
+        <option value="">Select account</option>
+        {choices.map((c) => (
+          <option key={c.handle} value={c.handle}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+      <span className="rp-detail">
+        Listed by profile, connection date and last four characters of the connection ID.
+      </span>
+    </label>
+  )
 }
 type Connection = { profile: number; slug: string; state: string }
 function Profiles({ rows }: { rows: Connection[] }) {
@@ -562,11 +601,13 @@ export function Integrations({
               update={update}
               csrf={csrf}
             />
-            {reader && selected.status === 'connected' && selected.account === 'verified' && (
-              <button className="pill primary ca-next" onClick={back}>
-                Return to {reader.name}
-              </button>
-            )}
+            {reader &&
+              selected.status === 'connected' &&
+              (selected.account === 'verified' || selected.account === 'choose') && (
+                <button className="pill primary ca-next" onClick={back}>
+                  Return to {reader.name}
+                </button>
+              )}
           </>
         ) : (
           <>

@@ -38,7 +38,7 @@ function check(value) {
   if (!value) throw issue('Choose a valid app or search term.')
 }
 
-export function createIntegrations({ env = process.env, fetch = globalThis.fetch } = {}) {
+export function createIntegrations({ env = process.env, fetch = globalThis.fetch, verifyAccount } = {}) {
   const readMeeting = createMeetingReader()
   const key = env.COMPOSIO_API_KEY?.trim()
   const user = env.RGOS_COMPOSIO_USER_ID?.trim()
@@ -197,13 +197,19 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
       return 'mismatch'
     return 'verified'
   }
-  async function pinAccount(slug, reader) {
+  async function directoryAccount(slug, reader) {
     const { row, app } = await lookup(slug, reader)
     if (app?.status !== 'connected') throw issue('Connect this app through Composio first.')
     // A previous successful status check never authorizes a subsequent read.
     const state = await checkAccount(row, reader)
     if (state !== 'verified') throw issue(accountIssues[state])
-    const account = row.connected_account.id
+    return row.connected_account.id
+  }
+  async function pinAccount(slug, reader) {
+    checkReader(reader)
+    const account = verifyAccount
+      ? await verifyAccount(slug, reader?.signal)
+      : await directoryAccount(slug, reader)
     const { session_id, config } = await request(
       '',
       {

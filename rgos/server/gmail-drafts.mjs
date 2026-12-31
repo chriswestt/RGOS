@@ -112,13 +112,20 @@ export function createDraftActions(db, notify, { now = Date.now } = {}) {
     }
     required(integrations?.configured, 'Connect Gmail through Composio first.')
     if (data.action === 'prepare') {
-      required(fields(data, ['action', 'messageId', 'to', 'subject', 'body']))
+      const keys = ['action', 'messageId', 'to', 'subject', 'body']
+      required(
+        fields(data, keys) ||
+          (fields(data, [...keys, 'connection']) &&
+            typeof data.connection === 'string' &&
+            /^[a-f0-9]{32}$/.test(data.connection)),
+      )
       if (existing) return existing
       const content = payload(data)
-      const account = await integrations.mailbox()
+      const account = await integrations.mailbox(data.connection)
       source(id, session)
       const prior = receipt.get(id)
       if (prior) return prior
+      if (account.choices) return { status: 'ready', choices: account.choices }
       for (const [token, item] of review) if (item.id === id && item.session === session.key) forget(token)
       required(review.size < 32, 'Too many open reviews. Close another or try again in three minutes.')
       const token = randomUUID()

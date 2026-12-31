@@ -240,6 +240,20 @@ test('project mode is opt-in, paginated, masked and revocable across profiles', 
   const fetcher = async (url, init) => {
     const parsed = new URL(url)
     assert.equal(parsed.origin, 'https://backend.composio.dev')
+    if (parsed.pathname.endsWith('/tool_router/session')) {
+      const input = JSON.parse(init.body)
+      assert.equal(input.user_id, 'user-B')
+      assert.deepEqual(input.connected_accounts, { gmail: ['ca_three'] })
+      return Response.json({ session_id: 'trs_pinned', config: input })
+    }
+    if (parsed.pathname.endsWith('/trs_pinned/proxy_execute')) {
+      assert.equal(JSON.parse(init.body).method, 'GET')
+      return Response.json({
+        result_type: 'completed',
+        status: 200,
+        data: { messages: [], emailAddress: 'example@example.net' },
+      })
+    }
     assert.equal(parsed.pathname, '/api/v3.1/connected_accounts')
     assert.equal(init.headers['x-api-key'], key)
     assert.equal(init.redirect, 'error')
@@ -249,17 +263,19 @@ test('project mode is opt-in, paginated, masked and revocable across profiles', 
       user_id,
       toolkit: { slug },
       status,
-      auth_config: { value: key },
+      is_disabled: false,
+      auth_config: { value: key, is_disabled: false },
     })
     return Response.json(
       next
-        ? { items: [data('ca_three', 'user-B', 'gmail')] }
+        ? { items: [data('ca_three', 'user-B', 'gmail', expired ? 'EXPIRED' : 'ACTIVE')] }
         : {
             items: [data('ca_one', 'user-A', 'gmail'), data('ca_two', 'user-A', 'github', 'EXPIRED')],
             next_cursor: 'p2',
           },
     )
   }
+  let expired = false
   const apps = workspaceApps({ vault, env: {}, fetcher })
   assert.equal(apps.configured, false)
   const [saved] = await vault.action({ ...row, action: 'save', project: true }, valid)
@@ -275,7 +291,22 @@ test('project mode is opt-in, paginated, masked and revocable across profiles', 
   assert.match(context, /"profiles":2/)
   assert.match(context, /"active":2/)
   assert.doesNotMatch(JSON.stringify([listed, context]), /mockCredential|user-A|user-B|ca_three|auth_config/)
-  await assert.rejects(apps.action({ action: 'read', slug: 'gmail' }), /single profile/)
+  const read = { action: 'read', slug: 'gmail' }
+  const { choices } = await apps.action(read)
+  assert.equal(choices.length, 2)
+  assert.doesNotMatch(JSON.stringify(choices), /ca_three|user-B|mockCredential/)
+  assert.equal((await apps.action({ action: 'status', slug: 'gmail' })).account, 'choose')
+  await assert.rejects(apps.action({ ...read, connection: 'wrong' }), /changed/)
+  const connection = choices[1].handle
+  assert.deepEqual(await apps.action({ ...read, connection }), { items: [] })
+  const mailbox = await apps.mailbox(connection)
+  assert.equal(mailbox.address, 'example@example.net')
+  expired = true
+  await assert.rejects(
+    mailbox.save('sample', () => assert.fail('must not submit')),
+    /changed/,
+  )
+  await assert.rejects(apps.action({ ...read, connection }), /changed/)
   await vault.action({ action: 'remove', id: saved.id, revision: saved.revision }, valid)
   assert.ok(!apps.configured)
 })

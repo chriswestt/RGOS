@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, LoaderCircle, Plug } from 'lucide-react'
 import { Panel } from './panels'
 import { AppTile, sources } from './app-icons'
-import { Integrations } from './integrations'
+import { Integrations, AccountPicker, type AccountChoice } from './integrations'
 import { Overlay } from './marks'
 import { request, failure } from './client'
 import './from-apps.css'
@@ -95,8 +95,8 @@ function Review({
           </div>
         ))}
         <p className="rp-detail">
-          Remove private details and unwanted instructions. Sending the draft shares it with this chat and
-          its models.
+          Remove private details and unwanted instructions. Sending the draft shares it with this chat and its
+          models.
         </p>
         {(batch || extra > 0) && (
           <span className="rp-detail" role="status">
@@ -128,6 +128,8 @@ function Read({
       ? initialQuery
       : '',
   )
+  const [choices, setChoices] = useState<AccountChoice[]>()
+  const [connection, pick] = useState('')
   const [connecting, setup] = useState(false)
   const [loading, wait] = useState(false)
   const [error, report] = useState('')
@@ -142,7 +144,7 @@ function Read({
   useEffect(() => () => pending.current?.abort(), [])
   const { slug, name, scope, button, input, meeting } = source
   const single = Boolean(input?.required)
-  const disabled = loading || (single && !query.trim())
+  const disabled = loading || (single && !query.trim()) || (!!choices && !connection)
   async function read(selection?: string) {
     if (disabled || pending.current) return
     const value = query.trim()
@@ -164,14 +166,26 @@ function Read({
     if (!selection) dates(undefined)
     report('')
     try {
-      const data = await request<{ items: Excerpt[] } | { meetings: Meeting[] }>(
+      const data = await request<
+        { items: Excerpt[] } | { meetings: Meeting[] } | { choices: AccountChoice[] }
+      >(
         '/api/integrations',
-        { action: 'read', slug, query: value, ...(selection && { selection }) },
+        {
+          action: 'read',
+          slug,
+          query: value,
+          ...(connection && { connection }),
+          ...(selection && { selection }),
+        },
         csrf,
         controller.signal,
       )
       if (controller.signal.aborted) return
-      if ('meetings' in data) dates(data.meetings)
+      if ('choices' in data) {
+        dates(undefined)
+        setChoices(data.choices)
+        pick('')
+      } else if ('meetings' in data) dates(data.meetings)
       else {
         const direct = Boolean(single || selection) && data.items.length === 1
         list(data.items.map((item, index) => ({ ...item, index, checked: direct })))
@@ -287,6 +301,19 @@ function Read({
               </div>
             ) : (
               <p className="rp-detail">{scope}. Read only via Composio.</p>
+            )}
+            {choices && (
+              <AccountPicker
+                choices={choices}
+                connection={connection}
+                disabled={loading}
+                select={(value) => {
+                  pick(value)
+                  report('')
+                  list(undefined)
+                  dates(undefined)
+                }}
+              />
             )}
             {input && (
               <label>

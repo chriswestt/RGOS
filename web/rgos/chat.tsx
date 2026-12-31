@@ -865,14 +865,21 @@ export function Chat({
     // The rail, details pane and composer controls can all rewrap a draft
     // without a window resize. Ignore changes caused by fitting its height.
     let width = el.getBoundingClientRect().width
+    let frame = 0
     const observer = new ResizeObserver(() => {
       const next = el.getBoundingClientRect().width
       if (width === next) return
       width = next
-      fitDraft()
+      // Resizing the composer also resizes the observed transcript. Write
+      // its new height after the current observer delivery has finished.
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => fitDraft())
     })
     observer.observe(el, { box: 'border-box' })
-    return () => observer.disconnect()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [])
   const hasMessages = !!rows.length
   useLayoutEffect(() => {

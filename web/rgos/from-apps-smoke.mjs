@@ -14,7 +14,8 @@ import { PROVIDERS } from '../../rgos/server/providers.mjs'
 const calls = []
 const reads = []
 const auth = 'https://connect.composio.dev/link/ln_fixture'
-let linked = false
+let linked = false,
+  choose = false
 let offline = true,
   multiple = true
 const untrusted = '<img src="https://example.invalid/private" onerror="alert(1)">'
@@ -70,6 +71,19 @@ const integrations = {
   action(input) {
     calls.push(input)
     if (offline) throw Object.assign(Error('Connect this app through Composio first.'), { expose: true })
+    if (choose) {
+      if (!input.connection)
+        return {
+          choices: [
+            { handle: 'first', label: 'Profile 1 · …1234' },
+            { handle: 'second', label: 'Profile 2 · …5678' },
+          ],
+        }
+      assert.equal(input.connection, 'second')
+      const { connection, ...read } = input
+      choose = false
+      return service.action(read)
+    }
     return service.action(input)
   },
 }
@@ -358,7 +372,16 @@ const server = createApp({
   subscribe: () => () => {},
   push: { publicKey: null },
   subscriptions: { status: () => ({ providers: [] }) },
-  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
+  computer: () => ({
+    configured: true,
+    host: 'Hetzner',
+    name: 'Test',
+    memory: 1000,
+    available: 500,
+    cores: 1,
+    os: 'Linux',
+    uptime: 60,
+  }),
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
 })
 server.listen(0, '127.0.0.1')
@@ -367,9 +390,7 @@ const origin = 'http://127.0.0.1:' + server.address().port
 let browser
 try {
   const useWebKit = process.env.RGOS_WEBKIT === '1'
-  browser = useWebKit
-    ? await webkit.launch({ headless: true })
-    : await chromium.launch({ headless: true })
+  browser = useWebKit ? await webkit.launch({ headless: true }) : await chromium.launch({ headless: true })
   const page = await browser.newPage({
     ...(useWebKit ? { userAgent: devices['iPhone 13'].userAgent } : {}),
     viewport: { width: 375, height: 740 },
@@ -462,16 +483,26 @@ try {
   assert.equal((await dialog.textContent()).includes('private-fixture'), false)
   await expect(draft).toHaveValue('Draft notes')
   multiple = false
+  choose = true
+  await button('Read mail').tap()
+  await expect(button('Read mail')).toBeDisabled()
+  await dialog.getByRole('combobox').selectOption('second')
+  assert.equal(reads.length, 0)
   await button('Read mail').tap()
   await expect(button(/^Budget review/)).toBeVisible()
-  assert.deepEqual(calls.at(-1), { action: 'read', slug: 'gmail', query: 'subject:budget' })
+  assert.deepEqual(calls.at(-1), {
+    action: 'read',
+    slug: 'gmail',
+    query: 'subject:budget',
+    connection: 'second',
+  })
   await capture('results')
   await button(/^Budget review/).tap()
   await expect(preview).toHaveValue('Budget review\nSender\n' + untrusted)
   await expect(dialog.locator('img')).toHaveCount(0)
   await button('Gmail').click()
   await button(/^Weekly summary/).tap()
-  assert.equal(calls.length, afterSetup + 2)
+  assert.equal(calls.length, afterSetup + 3)
   await preview.fill('')
   await expect(add).toBeDisabled()
   await preview.fill('Weekly summary\nRedacted')

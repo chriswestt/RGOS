@@ -4,10 +4,15 @@ import { failure, request, type Message } from './client'
 import { Panel } from './panels'
 import { AppTile } from './app-icons'
 import { formatMessage } from './message-format'
+import { AccountPicker, type AccountChoice } from './integrations'
 import './gmail-draft.css'
 
 type Review = { status: 'review'; to: string; subject: string; body: string; token: string; mailbox: string }
-type Receipt = { status: 'ready' | 'setup' | 'saving' | 'unknown' | 'saved'; accepted?: boolean }
+type Receipt = {
+  choices?: AccountChoice[]
+  status: 'ready' | 'setup' | 'saving' | 'unknown' | 'saved'
+  accepted?: boolean
+}
 type Result = Review | Receipt
 
 export default function GmailDraft({
@@ -25,6 +30,8 @@ export default function GmailDraft({
   const [subject, title] = useState('')
   const [body, edit] = useState(message.text)
   const [before, remember] = useState<{ subject: string; body: string }>()
+  const [choices, setChoices] = useState<AccountChoice[]>()
+  const [connection, pick] = useState('')
   const [result, show] = useState<Result>()
   const [busy, wait] = useState(false)
   const [error, warn] = useState('')
@@ -117,9 +124,20 @@ export default function GmailDraft({
               token: approval.token,
               approved: true,
             }
-          : { action: 'prepare', messageId: id, to: to.trim(), subject: subject.trim(), body },
+          : {
+              action: 'prepare',
+              ...(connection && { connection }),
+              messageId: id,
+              to: to.trim(),
+              subject: subject.trim(),
+              body,
+            },
         csrf,
       )
+      if (data.status === 'ready' && data.choices) {
+        setChoices(data.choices)
+        pick('')
+      }
       show(data)
     } catch (e) {
       if (approval) {
@@ -138,7 +156,7 @@ export default function GmailDraft({
       loading.current = false
     }
   }
-  const ready = body.trim() && subject.trim() && body.length <= 12000
+  const ready = (!choices || !!connection) && body.trim() && subject.trim() && body.length <= 12000
   const labeled =
     !subject &&
     body.match(/^(?:Subject:|\*\*Subject:\*\*|\*\*Subject\*\*:)[ \t]+([^\r\n]{1,180})\r?\n(?:[ \t]*\r?\n)?/i)
@@ -206,6 +224,9 @@ export default function GmailDraft({
                 <span className="rp-detail">Plain text only. No email will be sent.</span>
               </div>
             </div>
+            {choices && (
+              <AccountPicker choices={choices} connection={connection} select={pick} disabled={busy} />
+            )}
             <label>
               <span className="rp-label">To (optional)</span>
               <input
