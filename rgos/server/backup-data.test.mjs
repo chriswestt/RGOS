@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
+  cpSync,
   chmodSync,
   linkSync,
   mkdtempSync,
@@ -198,6 +199,7 @@ test('restoring never replays a scheduled send, pending board update, call, or d
       INSERT INTO routine_history SELECT id,'2001-01-01',1,'deferred',revision,NULL FROM routines;
       INSERT INTO board_runs SELECT id,'{"scope":"old"}','dispatch','finish',1,'pending' FROM runs;
       INSERT INTO gmail_drafts SELECT messageId,'draft','saving',1 FROM jobs;
+      INSERT INTO postiz_plans SELECT messageId,'[]','ready','[]' FROM jobs;
       INSERT INTO call_receipts SELECT 'call',id,'outbound','Customer','private','account','receipt','starting',1 FROM threads;`)
   })
   await snapshotData(directory, dest)
@@ -206,6 +208,12 @@ test('restoring never replays a scheduled send, pending board update, call, or d
     dbAt(chat(dest), (db) => db.prepare('SELECT paused FROM routines').get().paused),
     0,
   )
+  // A backup from before Postiz support restores the same way.
+  const older = dest + '-older'
+  cpSync(dest, older, { recursive: true })
+  t.after(() => rmSync(older, { recursive: true, force: true }))
+  dbAt(chat(older), (db) => db.exec('DROP TABLE postiz_plans'))
+  verifyData(older, { restore: true })
   verifyData(dest, { restore: true })
   dbAt(chat(dest), (db) => {
     assert.deepEqual(
@@ -216,6 +224,8 @@ test('restoring never replays a scheduled send, pending board update, call, or d
     assert.equal(db.prepare('SELECT sync FROM board_runs').get().sync, 'check')
     assert.equal(db.prepare('SELECT status FROM runs WHERE id=?').get(runId).status, 'paused')
     assert.equal(db.prepare('SELECT status FROM gmail_drafts').get().status, 'unknown')
+    // A restored copy must never offer to post something a second time.
+    assert.equal(db.prepare('SELECT status FROM postiz_plans').get().status, 'dismissed')
     assert.deepEqual(
       { ...db.prepare('SELECT remoteId,state FROM call_receipts').get() },
       { remoteId: 'receipt', state: 'unknown' },
