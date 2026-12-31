@@ -1018,6 +1018,26 @@ svg.lucide {
 .turn.continuation {
   margin-top: 4px;
 }
+/* A sent message that is waiting for the server, or did not reach it. */
+.out-file {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.out-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.out-failed > span {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .day {
   display: flex;
   justify-content: center;

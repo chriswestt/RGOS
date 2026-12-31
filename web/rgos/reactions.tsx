@@ -50,8 +50,10 @@ function Reactions({ message, bots, action, open, close }: Props) {
   }
   async function toggle(emoji: string) {
     if (busy || !emoji) return
-    wait(true)
     report('')
+    // The reaction is on screen at once. The picker alone waits for a reply, so
+    // a refusal keeps the emoji that was typed.
+    if (open) wait(true)
     try {
       await action({ type: 'react', messageId: message.id, emoji, active: !mine.has(emoji) })
       if (open) close()
@@ -74,7 +76,6 @@ function Reactions({ message, bots, action, open, close }: Props) {
               aria-label={label(emoji)}
               aria-description={names.join(', ')}
               aria-pressed={mine.has(emoji)}
-              disabled={busy}
               onClick={() => toggle(emoji)}
             >
               <span>{emoji}</span>

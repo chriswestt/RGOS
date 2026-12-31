@@ -1,4 +1,14 @@
-import { lazy, Suspense, useState, useEffect, useLayoutEffect, useRef, useMemo, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Bell,
@@ -47,6 +57,8 @@ import { SharedVault } from './vault'
 import { Chat, chatPath, type MessageFocus } from './chat'
 import type { PageSession } from './page-model'
 import { useDraftBook, clearOnSignOut } from './draft-book'
+import { Outbox } from './outbox'
+import { finishesEarly, preview, type Preview } from './optimistic'
 import { useUnread } from './unread'
 import {
   HiddenChats,
@@ -435,7 +447,10 @@ function Welcome({
   )
 }
 
-function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise<void> }) {
+function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => Promise<void> }) {
+  // What the owner just did, shown over the server's state until it catches up.
+  const [previews, setPreviews] = useState<Preview[]>([])
+  const state = useMemo(() => previews.reduce((view, apply) => apply(view), known), [known, previews])
   const [current, setCurrent] = useState(route)
   const [launch] = useState(() => new URLSearchParams(location.search).get('connect'))
   const [modal, show] = useState<Modal | undefined>(launch ? 'connections' : undefined)
@@ -466,6 +481,13 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   const [pageSessions] = useState(() => new Map<string, PageSession>())
   const [canvases] = useState(() => new Map<string, { name: string; text: string }>())
   const drafts = useDraftBook(state.csrf)
+  const [outbox] = useState(() => new Outbox(drafts))
+  useLayoutEffect(() => outbox.observe(known.runs, known.messages), [outbox, known])
+  const outbound = useSyncExternalStore(outbox.subscribe, outbox.snapshot)
+  const unsent = useMemo(
+    () => new Set(outbound.filter((row) => row.error && !row.arrived).map((row) => row.thread)),
+    [outbound],
+  )
   const [update, setUpdate] = useState(false)
   // Leave at least 400px for chat beside the narrowest expanded sidebar.
   const mobile = useMatch('(max-width: 627px)')
@@ -498,7 +520,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   for (const m of state.messages) {
     if (m.text || m.attachments?.length) last.set(m.threadId, m)
   }
-  const unread = useRosterUnread(useUnread(state, thread?.id), thread?.id)
+  const unread = useRosterUnread(useUnread(known, thread?.id), thread?.id)
   const otherUnread = phoneRail && roster.list.some((t) => t.id !== thread?.id && unread.has(t.id))
   useLayoutEffect(() => {
     if (phoneRail) document.getElementById('roster-chat-' + current.id)?.scrollIntoView({ block: 'nearest' })
@@ -514,7 +536,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     }
   }, [mobile, thread])
   // Apply queued taps after pinning so the initial thread cannot erase a message link.
-  useTaskAlerts(state, (id, messageId) => {
+  useTaskAlerts(known, (id, messageId) => {
     const focus = messageId ? { id: messageId } : undefined
     const known = state.threads.some((t) => t.id === id)
     if (!known || (messageId && !state.messages.some((m) => m.threadId === id && m.id === messageId)))
@@ -653,16 +675,39 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   })
+  const reacting = useRef<Promise<unknown>>(Promise.resolve())
   const action: Action = async (payload) => {
-    const result = await request<Awaited<ReturnType<Action>>>(
-      '/api/action',
-      payload,
-      state.csrf,
-      ['saveRoutine', 'runRoutineNow', 'saveWebhook', 'removeWebhook'].includes(String(payload.type))
-        ? AbortSignal.timeout(20000)
-        : undefined,
-    )
-    await refresh()
+    const post = () =>
+      request<Awaited<ReturnType<Action>>>(
+        '/api/action',
+        payload,
+        state.csrf,
+        ['saveRoutine', 'runRoutineNow', 'saveWebhook', 'removeWebhook'].includes(String(payload.type))
+          ? AbortSignal.timeout(20000)
+          : undefined,
+      )
+    const shown = preview(payload)
+    if (!shown) {
+      const result = await post()
+      await refresh()
+      return result
+    }
+    const drop = () => setPreviews((rows) => rows.filter((row) => row !== shown))
+    setPreviews((rows) => [...rows, shown])
+    let result
+    try {
+      // Quick taps on one reaction must reach the server in the order made.
+      if (payload.type === 'react') {
+        const turn = reacting.current.then(post)
+        reacting.current = turn.catch(() => {})
+        result = await turn
+      } else result = await post()
+    } catch (error) {
+      drop()
+      throw error
+    }
+    const caughtUp = refresh().finally(drop)
+    if (!finishesEarly(payload)) await caughtUp
     return result
   }
   const openHidden = () => show('hidden')
@@ -717,6 +762,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               deleteBot={deleteBot}
               last={last}
               unread={unread}
+              unsent={unsent}
               select={select}
               openHidden={openHidden}
               expanded={expanded}
@@ -774,6 +820,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               focus={current.focus}
               select={select}
               drafts={drafts}
+              outbox={outbox}
               canvases={canvases}
               pageSessions={pageSessions}
               importMemory={() => show('chat-import')}

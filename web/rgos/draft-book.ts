@@ -54,6 +54,10 @@ const blank = (): View => ({
   saving: new Set(),
   problems: new Map(),
 })
+// A message on its way out is kept beside the composer's own draft. Its key
+// names the chat first, so both are stored as drafts of the same chat.
+export const departure = (thread: string, id: string) => thread + '\n' + id
+const home = (key: string) => key.split('\n', 1)[0]
 const explain = (e: unknown) => (e instanceof DOMException ? dataError : failure(e))
 
 // A tab may hold its own unsent version of a conversation. Revision checks
@@ -262,13 +266,13 @@ export class DraftBook extends Map<string, Draft> {
       const prior = this.state.active.get(thread)
       let slot: Slot | undefined
       try {
-        if (draft) slot = await storeDraft(vault, thread, draft, prior, active)
+        if (draft) slot = await storeDraft(vault, home(thread), draft, prior, active)
         else if (prior) await removeDraft(prior)
       } catch (e) {
         // The storage event may arrive after this transaction. Never overwrite
         // another tab's revision and never strand this tab on a stale pointer.
         if (!(e instanceof ChangedDraft)) throw e
-        if (draft) slot = await storeDraft(vault, thread, draft, undefined, active)
+        if (draft) slot = await storeDraft(vault, home(thread), draft, undefined, active)
       }
       if (!active()) {
         if (required) throw Error('Draft saving changed. Check this draft before sending.')
@@ -279,7 +283,9 @@ export class DraftBook extends Map<string, Draft> {
       else current.delete(thread)
       const problems = new Map(this.state.problems)
       problems.delete(thread)
-      this.change({ active: current, problems })
+      // A copy that was just removed must not be offered again as saved.
+      const copies = slot ? this.state.copies : this.state.copies.filter((copy) => copy.id !== prior?.id)
+      this.change({ active: current, problems, copies })
       this.announce()
     }
     const task = (this.pending.get(thread) ?? Promise.resolve()).then(work)
@@ -299,6 +305,42 @@ export class DraftBook extends Map<string, Draft> {
       })
     this.pending.set(thread, handled)
     return required ? task : handled
+  }
+  // Hand a draft from the composer to its outgoing message, or back. The one
+  // stored copy goes with it, files included, so there is never a moment when
+  // a crash could lose it. Later edits to either wait for the handover.
+  move(from: string, to: string, draft: Draft) {
+    super.delete(from)
+    super.set(to, draft)
+    this.latest.set(from, (this.latest.get(from) || 0) + 1)
+    const waiting = [this.pending.get(from), this.pending.get(to)]
+    const moved = Promise.all(waiting).then(() => {
+      const slot = this.state.active.get(from)
+      if (slot) {
+        const active = new Map(this.state.active)
+        active.delete(from)
+        active.set(to, slot)
+        this.change({ active })
+      }
+      for (const key of [from, to]) {
+        if (this.pending.get(key) !== moved) continue
+        this.pending.delete(key)
+        const saving = new Set(this.state.saving)
+        saving.delete(key)
+        this.change({ saving })
+      }
+    })
+    this.pending.set(from, moved)
+    this.pending.set(to, moved)
+  }
+  // Whether the server has this message, even if its reply never arrived.
+  async accepted(thread: string, requestId: string) {
+    const receipt = await request<{ accepted: boolean }>(
+      '/api/draft-recovery',
+      { action: 'check', threadId: thread, requestId },
+      this.csrf,
+    )
+    return receipt.accepted
   }
   update(thread: string, draft?: Draft) {
     if (draft) super.set(thread, draft)
@@ -350,12 +392,7 @@ export class DraftBook extends Map<string, Draft> {
     if (draft.outgoing) {
       // Lost responses are checked by the original request ID. No text,
       // attachments or model call are part of a receipt check.
-      const receipt = await request<{ accepted: boolean }>(
-        '/api/draft-recovery',
-        { action: 'check', threadId: thread, requestId: draft.outgoing.id },
-        this.csrf,
-      )
-      if (receipt.accepted) {
+      if (await this.accepted(thread, draft.outgoing.id)) {
         if (this.epoch === epoch) await this.discard(slot)
         return
       }

@@ -246,14 +246,16 @@ try {
     fail = true
     await btn('Send').click()
     await expect(page.getByText(/Interrupted upload/)).toBeVisible()
-    await expect(chips).toHaveText(expected)
+    // The batch has left the composer. It stays in the chat until it is sent.
+    await expect(chips).toHaveCount(0)
+    await expect(page.locator('.out-file')).toHaveCount(5)
+    await expect(page.locator('.out-file').last()).toHaveText('and 96 more files')
     assert.deepEqual(sends, [])
     assert(requests.length < 20, 'worker pool must stop on failure')
     await expect.poll(() => inflight).toBe(0)
     assert.equal(peak, 3)
     assert.notEqual(finished[0], expected[0])
-    await btn('Send').click()
-    await expect(btn('Remove all')).toBeDisabled()
+    await btn('Send again').click()
     await expect(page.locator('.shared-batch')).toBeVisible({ timeout: 15000 })
     assert.equal(peak, 3)
     assert.equal(

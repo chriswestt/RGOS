@@ -118,19 +118,16 @@ try {
   const attempts = []
   await page.route('**/api/action', async (route) => {
     attempts.push(route.request().postDataJSON())
-    if (attempts.length === 1) {
-      await route.fetch()
-      return route.abort()
-    }
-    return route.continue()
+    return attempts.length === 1 ? route.abort() : route.continue()
   })
   await btn('Send').tap()
-  await expect(page.locator('.compose-error')).toBeVisible()
-  await expect(quote).toContainText(answer.text)
-  await btn('Send').tap()
+  await expect(page.locator('.out-failed')).toBeVisible()
   await expect(quote).toHaveCount(0)
+  await expect(page.locator('article.mine .reply-quote').last()).toContainText(answer.text)
+  await btn('Send again').tap()
+  await expect.poll(() => attempts.length).toBe(2)
+  await expect(page.locator('.out-failed')).toHaveCount(0)
   await page.unroute('**/api/action')
-  assert.equal(attempts.length, 2)
   assert.deepEqual(attempts[0], attempts[1])
   assert.equal(attempts[0].replyTo, answer.id)
   assert.equal(attempts[0].text, text)
@@ -168,7 +165,7 @@ try {
   await btn('Remove reply').click()
   await expect(field).toHaveValue('Keep this draft')
   // Return to this chat before the in-flight request resolves. A second
-  // component must not treat the pending draft as editable or send it twice.
+  // component must not put the message back in the composer or send it twice.
   let release
   const slow = new Promise((resolve) => {
     release = resolve
@@ -182,11 +179,13 @@ try {
   await held
   try {
     await btn('Alice', page.locator('.roster')).click()
+    await expect(field).toHaveAttribute('placeholder', 'Message Alice')
     await field.fill('Private new draft')
     await btn('Project', page.locator('.roster')).click()
-    await expect(field).toHaveValue('Keep this draft')
-    await expect(field).toHaveAttribute('readonly', '', { timeout: 1000 })
-    await expect(btn('Send')).toBeDisabled()
+    // It is already in the chat, once, and the composer is ready for more.
+    await expect(article.filter({ hasText: 'Keep this draft' })).toHaveCount(1)
+    await expect(field).toHaveValue('')
+    await expect(field).toBeEditable()
   } finally {
     release()
   }

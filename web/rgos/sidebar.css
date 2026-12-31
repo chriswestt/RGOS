@@ -17,7 +17,6 @@
   position: absolute;
   inset: 0 0 0 auto;
   width: 2px;
-  transition: background-color 120ms;
 }
 .sidebar-edge:is(:hover, :focus-visible, [data-dragging])::before {
   background: var(--blue);

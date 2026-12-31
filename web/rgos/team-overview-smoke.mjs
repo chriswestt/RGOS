@@ -149,8 +149,9 @@ try {
   await expect(button(otherTitle)).toBeVisible()
   await expect(button(qa.title)).toHaveCount(0)
   await button('Clear filters').tap()
-  await button('Bots').focus()
-  await page.keyboard.press('Enter')
+  // The dialog takes focus back from the button that just went away. Focus and
+  // press in one step, so that cannot land in between.
+  await button('Bots').press('Enter')
   const member = dialog.getByRole('region', { name: 'Lou', exact: true })
   await expect(button(qa.title, member)).toBeVisible()
   await expect(member).toContainText('1 working')
