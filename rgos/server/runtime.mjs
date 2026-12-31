@@ -48,8 +48,9 @@ const computerNotes = {
   computer_unlinked:
     'No computer is connected yet. On your Mac, open the RGOS folder and double-click “Connect Computer.command”, then choose Resume.',
   computer_offline: 'Your Mac isn’t reachable. Wake it and sign in, then choose Resume.',
+  computer_starting: 'Computer control is still starting on your Mac. Give it a minute, then choose Resume.',
   computer_permission:
-    'Your Mac is connected, but macOS hasn’t allowed control yet, or the screen is locked. Unlock it, allow computer_controller under Screen Recording and Accessibility in System Settings → Privacy & Security, then choose Resume.',
+    'Your Mac is connected, but macOS hasn’t allowed control yet, or the screen is locked. Unlock it, switch on RGOS Computer Control under both Screen Recording and Accessibility in System Settings → Privacy & Security, then choose Resume.',
   computer_busy: 'Another bot is using your computer. Choose Resume when it finishes.',
   computer_waiting: 'I waited for your OK and then let go of the computer. Choose Resume to pick this up again.',
   computer_model:

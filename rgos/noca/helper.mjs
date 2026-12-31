@@ -130,7 +130,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     key: settings.key,
     controller,
     notice: macNotice(),
-    restart: () =>
+    // The app wrapper restarts the controller itself, once access is allowed.
+    restart: settings.wrapped ? undefined : () =>
       execFile('/bin/launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${settings.controllerLabel}`], () => {}),
   })
 }

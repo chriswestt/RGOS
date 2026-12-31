@@ -18,7 +18,7 @@ You need an Apple silicon Mac and Node.js 24 or newer. RGOS itself can run on th
 
 1. On the Mac you want bots to use, double-click **Connect Computer.command** in the RGOS folder and type `y`.
 2. If RGOS isn’t reachable at the usual local address, enter your private `https://` address, then the code from **Computer → Connect a Mac**.
-3. System Settings opens twice, for **Screen Recording** and **Accessibility**. Drag `computer_controller` from the Finder window into each list and switch it on.
+3. System Settings opens twice, for **Screen Recording** and **Accessibility**. Switch on **RGOS Computer Control** in each list. Without Apple’s Swift tools the installer cannot build that small app. It then shows `computer_controller` in Finder to drag into each list instead.
 
 **Computer** in the sidebar shows **Ready**. Run the same file again to update or reconnect. To remove everything, run `node rgos/noca/install.mjs --remove`.
 

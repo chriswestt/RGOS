@@ -57,7 +57,7 @@ export function UsingComputer({
 
 const problems = {
   permission:
-    'Unlock the Mac, then allow computer_controller under Screen Recording and Accessibility in System Settings → Privacy & Security.',
+    'Unlock the Mac, then switch on RGOS Computer Control under Screen Recording and Accessibility in System Settings → Privacy & Security.',
   locked: 'Unlock the Mac to let bots use it.',
   starting: 'Starting on your Mac. This can take a minute.',
 }

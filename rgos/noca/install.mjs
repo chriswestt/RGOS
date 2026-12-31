@@ -56,17 +56,56 @@ export function plist({ label, args, env = {}, directory }) {
 export function places(home) {
   return {
     app: join(home, 'Applications', 'RGOS Computer Control'),
+    wrapper: join(home, 'Applications', 'RGOS Computer Control.app'),
     data: join(home, '.rgos', 'noca'),
     agents: join(home, 'Library', 'LaunchAgents'),
   }
 }
 
+// macOS shows permission prompts for an app, not for a loose program. Build one
+// on this Mac when Apple's Swift tools are present. Keep an unchanged copy, as
+// macOS forgets the permission when an app's code changes.
+export function wrap(wrapper) {
+  const source = fileURLToPath(new URL('Control.swift', import.meta.url))
+  const mark = createHash('sha256').update(readFileSync(source)).digest('hex')
+  const program = join(wrapper, 'Contents', 'MacOS', 'RGOSControl')
+  const info = join(wrapper, 'Contents', 'Info.plist')
+  try {
+    if (existsSync(program) && readFileSync(info, 'utf8').includes(mark)) return program
+    execFileSync('/usr/bin/xcode-select', ['-p'], { stdio: 'ignore' })
+    rmSync(wrapper, { recursive: true, force: true })
+    mkdirSync(join(wrapper, 'Contents', 'MacOS'), { recursive: true })
+    const values = {
+      CFBundleIdentifier: 'local.rgos.computer-control',
+      CFBundleName: 'RGOS Computer Control',
+      CFBundleDisplayName: 'RGOS Computer Control',
+      CFBundleExecutable: 'RGOSControl',
+      CFBundlePackageType: 'APPL',
+      CFBundleShortVersionString: '1.0',
+      LSMinimumSystemVersion: '13.0',
+      NSScreenCaptureUsageDescription: 'Lets your RGOS bots see the screen when you ask one to use this Mac.',
+      RGOSSource: mark,
+    }
+    writeFileSync(
+      info,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${Object.entries(values)
+        .map(([name, value]) => `<key>${name}</key><string>${xml(value)}</string>`)
+        .join('')}<key>LSUIElement</key><true/></dict></plist>\n`,
+    )
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', source, '-o', program], { stdio: 'ignore' })
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', wrapper], { stdio: 'ignore' })
+    return program
+  } catch {
+    rmSync(wrapper, { recursive: true, force: true })
+  }
+}
+
 // Put files in place without starting or changing any service.
-export function prepare({ home, archive, node = process.execPath }) {
+export function prepare({ home, archive, node = process.execPath, build = wrap }) {
   const bytes = readFileSync(archive)
   if (createHash('sha256').update(bytes).digest('hex') !== release.sha256)
     throw Error('The NOCA download does not match the expected checksum. Nothing was installed.')
-  const { app, data, agents } = places(home)
+  const { app, wrapper, data, agents } = places(home)
   const stage = mkdtempSync(join(tmpdir(), 'rgos-noca-'))
   try {
     execFileSync('/usr/bin/tar', [
@@ -106,11 +145,12 @@ export function prepare({ home, archive, node = process.execPath }) {
   )
   chmodSync(join(data, 'key.pem'), 0o600)
   mkdirSync(agents, { recursive: true })
+  const program = build(wrapper)
   const files = {
     controller: plist({
       label: labels.controller,
       directory: join(data, 'run'),
-      args: [join(app, 'computer_controller')],
+      args: [...(program ? [program] : []), join(app, 'computer_controller')],
       env: {
         HOME: home,
         PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
@@ -130,7 +170,7 @@ export function prepare({ home, archive, node = process.execPath }) {
   }
   for (const [name, text] of Object.entries(files))
     writeFileSync(join(agents, labels[name] + '.plist'), text, { mode: 0o644 })
-  return { app, data, agents }
+  return { app, data, agents, wrapped: !!program }
 }
 export function saveSettings(data, settings) {
   const target = join(data, 'settings.json')
@@ -171,7 +211,7 @@ async function main() {
   const args = process.argv.slice(2)
   const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
   const home = homedir()
-  const { app, data, agents } = places(home)
+  const { app, wrapper, data, agents } = places(home)
   if (process.platform !== 'darwin') throw Error('Run this on the Mac your bots should use.')
   if (process.getuid() === 0) throw Error('Run this without sudo, as the person who uses this Mac.')
   if (args.includes('--remove')) {
@@ -179,7 +219,8 @@ async function main() {
     for (const label of Object.values(labels)) rmSync(join(agents, label + '.plist'), { force: true })
     rmSync(data, { recursive: true, force: true })
     rmSync(app, { recursive: true, force: true })
-    console.log('Removed. In RGOS choose Computer → Disconnect, and remove computer_controller from Screen Recording and Accessibility in System Settings.')
+    rmSync(wrapper, { recursive: true, force: true })
+    console.log('Removed. In RGOS choose Computer → Disconnect, and remove RGOS Computer Control from Screen Recording and Accessibility in System Settings.')
     return
   }
   if (process.arch !== 'arm64') throw Error('NVIDIA only provides this for Apple silicon Macs (M1 or newer).')
@@ -215,9 +256,10 @@ This lets your RGOS bots see this Mac’s screen and use its mouse and keyboard,
       if (!response.ok) throw Error('Could not download NOCA. Check your connection and try again.')
       writeFileSync(archive, Buffer.from(await response.arrayBuffer()), { mode: 0o600 })
     }
+    let wrapped
     try {
       await stopServices()
-      prepare({ home, archive })
+      wrapped = prepare({ home, archive }).wrapped
     } finally {
       if (folder) rmSync(folder, { recursive: true, force: true })
     }
@@ -236,21 +278,23 @@ This lets your RGOS bots see this Mac’s screen and use its mouse and keyboard,
     }).catch(() => {
       throw Error('RGOS did not accept that code. Get a new one and open this again.')
     })
-    saveSettings(data, { url, key })
+    saveSettings(data, { url, key, wrapped })
     for (const name of ['controller', 'helper'])
       if (!(await launch('bootstrap', domain, join(agents, labels[name] + '.plist'))))
         throw Error('macOS did not start the ' + name + '. Log out, log in and open this again.')
-    console.log(`
-Connected. macOS now needs your permission, twice. A Finder window shows a file called computer_controller.
-`)
+    console.log('\nConnected. macOS now needs your permission, twice.')
     const settings = 'x-apple.systempreferences:com.apple.preference.security?Privacy_'
-    execFile('/usr/bin/open', ['-R', join(app, 'computer_controller')], () => {})
+    if (!wrapped) execFile('/usr/bin/open', ['-R', join(app, 'computer_controller')], () => {})
     for (const [pane, title] of [['ScreenCapture', 'Screen Recording'], ['Accessibility', 'Accessibility']]) {
       execFile('/usr/bin/open', [settings + pane], () => {})
-      await input.question(`${title}: drag computer_controller into the list and switch it on, then press Return here. `)
+      await input.question(
+        wrapped
+          ? `${title}: switch on RGOS Computer Control, then press Return here. `
+          : `${title}: drag computer_controller into the list and switch it on, then press Return here. `,
+      )
     }
     console.log('Checking…')
-    await launch('kickstart', '-k', domain + '/' + labels.controller)
+    if (!wrapped) await launch('kickstart', '-k', domain + '/' + labels.controller)
     const controller = createController({
       port,
       token: readFileSync(join(data, 'token'), 'utf8').split('\t')[0],

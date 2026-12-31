@@ -147,7 +147,7 @@ Both paths need the Tailscale setup from Stage 0 on the phone and the host.
 Offer this on every setup with an Apple silicon Mac, whether RGOS runs on that Mac or on a server. Explain it plainly: when asked, a bot can see this Mac’s screen and use its mouse and keyboard, and screenshots go to that bot’s AI provider. It needs Claude or ChatGPT from Stage 3.
 
 1. On the Mac, the person double-clicks **Connect Computer.command** in the RGOS folder and types `y`. For a server they enter `https://NAME`, then the code from **Computer → Connect a Mac**. If the Mac has no checkout, clone the repository there first. It needs no build.
-2. They allow `computer_controller` under **Screen Recording** and **Accessibility** when System Settings opens. Never change these permissions for them.
+2. They switch on **RGOS Computer Control** under **Screen Recording** and **Accessibility** when System Settings opens. Never change these permissions for them.
 
 **Check.** **Computer** shows the Mac as **Ready**, and “Use Noka to open Calculator and work out 12 × 7” does it. Moving the mouse makes the bot let go. [How it works and its limits](rgos/COMPUTERS.md#your-own-mac).
 

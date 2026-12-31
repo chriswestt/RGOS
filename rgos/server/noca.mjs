@@ -166,7 +166,7 @@ export function createComputerLink({ directory, changed = () => {}, now = Date.n
       if (!link) throw coded('computer_unlinked')
       if (session) throw coded('computer_busy')
       if (!online()) throw coded('computer_offline')
-      if (!ready) throw coded(problem === 'starting' ? 'computer_offline' : 'computer_permission')
+      if (!ready) throw coded(problem === 'starting' ? 'computer_starting' : 'computer_permission')
       const stopping = new AbortController()
       let over, question
       const current = {
