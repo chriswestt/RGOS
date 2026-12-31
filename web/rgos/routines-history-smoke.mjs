@@ -112,8 +112,9 @@ try {
   Date.now = realNow
   const baseline = calls
   // Nova's reply was created first, then filled in after Atlas answered.
-  const assignment = { ...first, id: crypto.randomUUID(), text: '@Atlas Check the opening time.' }
-  const answer = { ...first, id: crypto.randomUUID(), botId: teammate, text: 'I checked the schedule.' }
+  // The server marks the assignment and the teammate's reply, as it does for a real one.
+  const assignment = { ...first, id: crypto.randomUUID(), text: '@Atlas Check the opening time.', handoffTo: teammate }
+  const answer = { ...first, id: crypto.randomUUID(), botId: teammate, text: 'I checked the schedule.', handoffFrom: lead }
   const partial = { ...first, id: crypto.randomUUID(), status: 'stopped', text: 'Checking…' }
   server = createApp({
     runtime: {
