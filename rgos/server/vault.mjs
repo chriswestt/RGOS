@@ -13,11 +13,17 @@ const validLabel = (s) =>
   )
 const variableName = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/
 const fields = {
-  env: { variable: 96 },
+  env: { variable: 96, approval: 10 },
   login: { site: 200, username: 180 },
   contact: { name: 120, email: 180, phone: 40, address: 300, company: 120 },
   payment: { method: 40, last4: 4, email: 180 },
 }
+// Without the owner's own choice, keys that can move money wait for approval.
+const spendingName = /^(?:STRIPE|COINBASE|PAYPAL|LINK|WISE|MERCURY|BREX|RAMP)_|^WHOP_(?!ADS)/i
+const isGated = (row) =>
+  row.fields.approval
+    ? row.fields.approval === 'ask'
+    : row.kind === 'payment' || spendingName.test(row.fields.variable ?? '')
 const serverId = (s) => typeof s === 'string' && /^[1-9]\d{0,14}$/.test(s)
 const fold = (s) => (s ?? '').toLowerCase()
 // A saved web address is a setting. People may mention it freely.
@@ -63,6 +69,11 @@ function details(kind, data) {
     if (typeof field !== 'string' || field.length > limit || /[\p{Cc}\p{Cf}]/u.test(field))
       fail('Check the length and format of each field.')
     clean[key] = field.trim()
+  }
+  // Absent means the default, so it is not stored.
+  if (kind === 'env') {
+    if (!['', 'ask', 'auto'].includes(clean.approval)) fail('Approval is either ask or auto.')
+    if (!clean.approval) delete clean.approval
   }
   if (clean.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean.email)) fail('Enter a valid email address.')
   if (
@@ -204,6 +215,10 @@ export function createVault({ directory, key, fetcher = fetch }) {
     if (!validLabel(label)) fail('Choose a short display name without private numbers or keys.')
     const metadata = details(kind, input.fields === undefined ? {} : input.fields)
     if (kind === 'env' && !metadata.variable && variableName.test(label)) metadata.variable = label
+    // A save that says nothing about approval, such as a new key pasted into
+    // chat, keeps the owner's choice. An empty string returns to the default.
+    if (kind === 'env' && input.fields?.approval === undefined && previous?.fields.approval)
+      metadata.approval = previous.fields.approval
     const project = input.project ?? previous?.project ?? false
     if (
       typeof project !== 'boolean' ||
@@ -365,8 +380,26 @@ export function createVault({ directory, key, fetcher = fetch }) {
     load().find((r) => r.project && r.kind === 'env' && r.fields.variable === 'COMPOSIO_API_KEY')
   // For fixed connectors inside this worker only.
   const secret = (variable) => load().find((r) => r.kind === 'env' && r.fields.variable === variable)
+  const gated = (variable) => {
+    const row = secret(variable)
+    return !!row && isGated(row)
+  }
+  // What bots may know about the keys: never a value.
+  const names = () =>
+    load()
+      .filter((r) => r.kind === 'env' && r.fields.variable)
+      .map((r) => ({ variable: r.fields.variable, label: r.label, gated: isGated(r) }))
   const containsSecret = (text) =>
     typeof text === 'string' &&
     load().some((row) => row.value?.length >= 8 && !isAddress(row.value) && text.includes(row.value))
-  return { action, context, composioProject, secret, containsSecret, absorb: (text) => absorb(text, () => true) }
+  return {
+    action,
+    context,
+    composioProject,
+    secret,
+    gated,
+    names,
+    containsSecret,
+    absorb: (text) => absorb(text, () => true),
+  }
 }
