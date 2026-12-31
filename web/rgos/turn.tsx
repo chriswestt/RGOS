@@ -279,7 +279,18 @@ export const Turn = memo(function Turn({
   const detail = plan || (m.route && m.route.length > 1)
   const typing = m.status === 'working'
   const peer = bots.find((b) => b.id === (m.handoffTo ?? m.handoffFrom))
-  const routed = !!(peer || (bot && (group || outsider)) || m.formerBotName || (bot && before?.handoffFrom))
+  // Another bot asked this one for something. Its own chat says who asked, not
+  // what was said, and the answer reads like any other message here.
+  // The asking bot, and its task, may be gone by now.
+  const received = !group && (run ? run.threadId !== threadId : !!(m.handoffTo || m.handoffFrom))
+  const routed =
+    !received &&
+    !!(
+      peer ||
+      (bot && (group || outsider)) ||
+      m.formerBotName ||
+      (bot && before?.handoffFrom && before.botId !== m.botId)
+    )
   const showRoute = !typing && !own && routed && (!cont || !!peer || !!before?.handoffTo)
   const pause = m.status === 'paused' && run?.status === 'paused'
   const selected = !!focus
@@ -289,6 +300,27 @@ export const Turn = memo(function Turn({
   const quoted = own && m.context?.length === 1
   const replyable = repliable(m, run)
   const mailable = !group && !own && last && run?.threadId === threadId && replyable
+  if (received && m.handoffTo)
+    return (
+      <div className="turn" key={m.id}>
+        {day && <Day label={day} at={m.createdAt} />}
+        <details
+          className="teammate-message"
+          key={selected ? 'found' : 'closed'}
+          open={selected || undefined}
+          ref={anchor as RefObject<HTMLDetailsElement> | undefined}
+          tabIndex={selected ? -1 : undefined}
+          aria-current={selected ? 'location' : undefined}
+        >
+          <summary className="message-route" title={clock(m.createdAt)}>
+            Message from
+            {bot && <Avatar bot={bot} size={16} />}
+            <bdi>{bot?.name ?? m.formerBotName ?? 'Bot'}</bdi>
+          </summary>
+          <div className="msg">{selected ? highlight(m.text, focus.pattern) : m.text}</div>
+        </details>
+      </div>
+    )
   return (
     <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
       {day && <Day label={day} at={m.createdAt} />}

@@ -765,7 +765,14 @@ function claudeAgentInspector(write, allowed, onTool) {
     onTool(Object.hasOwn(claudeWebTools, name) ? claudeWebTools[name] : name.slice(claudeMcpPrefix.length))
   }
   return (event) => {
-    if (!event || ended || event.parent_tool_use_id != null) return false
+    if (!event || ended) return false
+    // A step that takes longer than 30 seconds says it is still running. That
+    // signal names its call as the parent, unlike everything a subagent sends.
+    if (event.type === 'tool_progress') {
+      const name = calls.get(event.parent_tool_use_id ?? event.tool_use_id)
+      return !!session && event.session_id === session && !!name && event.tool_name === name
+    }
+    if (event.parent_tool_use_id != null) return false
     if (event.type === 'system' && event.subtype === 'init') {
       const servers = event.mcp_servers ?? []
       if (
@@ -811,7 +818,14 @@ function claudeAgentInspector(write, allowed, onTool) {
         content.every((part) => part?.type === 'tool_result' && calls.has(part.tool_use_id))
       )
     }
-    if (event.type !== 'stream_event') return false
+    // A newer client may report something else. A plain notice, which holds no
+    // call, result or answer, is no reason to end the turn.
+    if (event.type !== 'stream_event')
+      return (
+        typeof event.type === 'string' &&
+        !/tool/i.test(event.type) &&
+        !['message', 'event', 'content', 'name', 'input', 'tool_name', 'tool_use_id'].some((key) => key in event)
+      )
     const e = event.event
     if (e?.type === 'content_block_start') {
       const block = e.content_block

@@ -365,6 +365,42 @@ test('without a vault a key is refused before anything is stored', async (t) => 
   assert.equal((await app.snapshot()).messages.length, 0)
 })
 
+test('a meeting picked from one of several accounts opens on the next read', async (t) => {
+  const { workspaceApps } = await import('./composio-project.mjs')
+  const vault = createVault(setup(t))
+  await vault.action({ action: 'save', kind: 'env', label: 'COMPOSIO_API_KEY', value: 'ak_' + 'mockCredentialForTests' }, valid)
+  const [row] = await vault.action({ action: 'list' }, valid)
+  let pinned
+  const fetcher = async (url, init) => {
+    const { pathname } = new URL(url)
+    if (pathname.endsWith('/tool_router/session')) {
+      const input = JSON.parse(init.body)
+      pinned = input.connected_accounts.fathom[0]
+      return Response.json({ session_id: 'trs_pinned', config: input })
+    }
+    if (pathname.endsWith('/proxy_execute')) {
+      const { endpoint } = JSON.parse(init.body)
+      const data = endpoint.includes('/summary')
+        ? { summary: { markdown_formatted: 'Notes of ' + pinned } }
+        : { items: [{ title: 'Budget', recording_start_time: '2026-12-08T08:00:00Z', recording_id: 32 }] }
+      return Response.json({ result_type: 'completed', status: 200, data })
+    }
+    const items = ['ca_one', 'ca_two'].map((id) => ({
+      id, user_id: 'user-A', toolkit: { slug: 'fathom' }, status: 'ACTIVE', is_disabled: false, auth_config: { is_disabled: false },
+    }))
+    return Response.json({ items })
+  }
+  const apps = workspaceApps({ vault, env: {}, fetcher })
+  await vault.action({ ...row, action: 'save', project: true }, valid)
+  const read = { action: 'read', slug: 'fathom' }
+  const [first, second] = (await apps.action(read)).choices.map((c) => c.handle)
+  const [{ selection }] = (await apps.action({ ...read, connection: second })).meetings
+  const { items } = await apps.action({ ...read, connection: second, selection })
+  assert.match(JSON.stringify(items), /Notes of ca_two/)
+  // The pick belongs to the account it came from.
+  await assert.rejects(apps.action({ ...read, connection: first, selection }), /changed/)
+})
+
 test('project mode is opt-in, paginated, masked and revocable across profiles', async (t) => {
   const { workspaceApps } = await import('./composio-project.mjs')
   const vault = createVault(setup(t))

@@ -140,6 +140,33 @@ export function createAgents({
 
   // Helpers finish on their own schedule. The asking bot waits here.
   const waiting = new Map()
+  const ownChat = (botId) =>
+    one('SELECT id FROM threads WHERE isGroup=0 AND members=?', JSON.stringify([botId]))?.id
+  // The owner's direct chat with a bot holds only that bot. A teammate works in
+  // its own chat, unless both are in the group where the owner asked.
+  const place = (thread, botId) => (thread.botIds.includes(botId) ? thread.id : (ownChat(botId) ?? thread.id))
+  // Build 57 kept these exchanges in the asking bot's direct chat. Move them,
+  // except where a later message of the owner quotes the answer.
+  transaction(() => {
+    for (const row of many(`SELECT m.id,m.rowid AS at,m.runId,m.threadId,m.botId,src.botId AS sender,j.task
+        FROM jobs j JOIN jobs p ON p.id=j.parent AND p.depth=0 JOIN messages m ON m.id=j.messageId
+        JOIN messages src ON src.id=p.messageId JOIN threads t ON t.id=m.threadId AND t.isGroup=0
+        WHERE j.depth=2 AND t.members NOT IN ('[]',json_array(m.botId))
+        AND NOT EXISTS(SELECT 1 FROM message_context WHERE sourceId=m.id)`)) {
+      const chat = ownChat(row.botId)
+      if (!chat || library?.isolated(row.botId)) continue
+      const request = one(
+        'SELECT id,text FROM messages WHERE runId=? AND threadId=? AND botId=? AND rowid<? ORDER BY rowid DESC LIMIT 1',
+        row.runId,
+        row.threadId,
+        row.sender,
+        row.at,
+      )
+      write('UPDATE messages SET threadId=? WHERE id=?', chat, row.id)
+      if (request?.text.startsWith('@') && request.text.endsWith(' ' + row.task))
+        write('UPDATE messages SET threadId=? WHERE id=?', chat, request.id)
+    }
+  })
   const team = {
     roster: () => roster().map(({ id, name, roleTitle }) => ({ id, name, ...(roleTitle && { roleTitle }) })),
     ask(ctx, botId, request) {
@@ -147,14 +174,17 @@ export function createAgents({
       const member = roster().find((bot) => bot.id === botId)
       if (!member) throw expose('That teammate is not on the team.')
       if (parent.parent) throw expose('A teammate who was asked for help cannot ask someone else.')
+      // An isolated bot takes nothing from others, so nothing is left in its chat.
+      if (library?.isolated(botId)) throw expose('That teammate works only with the owner. Do it yourself or tell the owner.')
+      const chat = place(ctx.thread, botId)
       const helper = transaction(() => {
         if (one('SELECT COUNT(*) AS n FROM jobs WHERE runId=?', parent.runId).n >= maxJobs)
           throw expose('This request has used all its teammate steps. Finish with what you have.')
-        message(ctx.thread.id, parent.runId, parent.botId, '@' + member.name + ' ' + request, 'done')
+        message(chat, parent.runId, parent.botId, '@' + member.name + ' ' + request, 'done')
         // Depth two: the teammate answers itself and cannot hand the work on.
-        return enqueue(ctx.thread.id, parent.runId, botId, request, null, member.order, parent.id, 2)
+        return enqueue(chat, parent.runId, botId, request, null, member.order, parent.id, 2)
       })
-      notify({ type: 'message', runId: parent.runId, threadId: ctx.thread.id })
+      notify({ type: 'message', runId: parent.runId, threadId: chat })
       // While it waits, this bot's place goes to the teammate.
       ctx.lend()
       const answer = new Promise((resolve, reject) => {
@@ -574,6 +604,9 @@ export function createAgents({
                 JSON.stringify(before.slice(-40)) +
                 '. If the owner wants it finished, check what is already in place first and never repeat a step that changed something.'
               : '',
+            job.parent
+              ? ''
+              : 'Do the owner’s request yourself. When they ask a question or want a plan, answer it: look things up, read any teammate’s folder under /workspace/agents, and say who would do what. Message a teammate only after the owner has told you to get work done that must happen in that teammate’s own chat, or named them. Never message one to check, confirm or gather something. Where your role says to route work to its owner, it means this.',
             'Before any purchase, subscription, payout or refund that is not ad spend, call request_approval and stop.' +
               (approvals ? '' : ' Everything else you may do now.'),
             approvals

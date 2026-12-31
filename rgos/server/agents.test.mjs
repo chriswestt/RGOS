@@ -152,7 +152,8 @@ test('a bot works with tools, and the owner sees what it did', async (t) => {
   assert.match(prompt, /Sign off as Alex\./)
   assert.doesNotMatch(prompt, /More|Notes/)
   assert.match(prompt, /Before any purchase, subscription, payout or refund that is not ad spend, call request_approval/)
-  assert.match(prompt, /call ask_teammate during the turn/)
+  assert.match(prompt, /Only work the owner told you to hand over goes to a teammate, through ask_teammate/)
+  assert.match(prompt, /Never message one to check, confirm or gather something/)
   assert.doesNotMatch(prompt, /Do not call external tools|optionally add "handoffs"|"steps":/)
   assert(prompt.indexOf('You have tools in this turn') > prompt.indexOf('The owner runs this team on full auto'))
   assert.match(listed.text, /Alex/)
@@ -201,6 +202,7 @@ test('a bot asks a teammate during its turn and uses the answer', async (t) => {
     if (/Private delegated task/.test(prompt)) {
       assert(!tools.mcp.tools.includes('ask_teammate'))
       assert.match(prompt, /Do this assignment yourself\./)
+      assert.doesNotMatch(prompt, /Never message one to check/)
       return 'The budget is 500.'
     }
     return run(async (call) => {
@@ -219,9 +221,79 @@ test('a bot asks a teammate during its turn and uses the answer', async (t) => {
     [f.botId, '@Bea What is the ad budget?'],
     [bea.botId, 'The budget is 500.'],
   ])
+  // The owner's chat with Alex holds nothing of it. Bea's own chat does.
+  const chats = (await f.messages(runId)).map((m) => m.threadId)
+  assert.deepEqual(chats, [f.threadId, f.threadId, bea.threadId, bea.threadId])
+  const [, , request, reply] = await f.messages(runId)
+  assert.equal(request.handoffTo, bea.botId)
+  assert.equal(reply.handoffFrom, f.botId)
   // The teammate's answer came back through the tool, so no second review turn runs.
   assert.equal(f.calls.length, 2)
   assert.equal(f.runtime.taskDetails(runId).status, 'done')
+})
+
+test('a teammate works in its own chat, and in the group when both are in it', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt))
+      return run(async (call) => {
+        await call('routine_create', { title: 'Morning', prompt: 'Say hi.', cron: '0 7 * * *', timezone: 'UTC' })
+        return 'Set up.'
+      })
+    return run(async (call) => (await call('ask_teammate', { teammate: 'Bea', request: 'Set up your routine.' })).text)
+  }
+  await f.ask('Have Bea set up her routine.')
+  const { routines } = await f.runtime.snapshot()
+  assert.deepEqual(routines.map((r) => r.threadId), [bea.threadId])
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Both', botIds: [f.botId, bea.botId] })
+  f.threadId = group.threadId
+  const runId = await f.ask('Have Bea do it again.')
+  assert.ok((await f.messages(runId)).every((m) => m.threadId === group.threadId))
+})
+
+test('a bot that works only with the owner gets nothing from a teammate', async (t) => {
+  let isolated
+  const library = { isolated: (id) => id === isolated, allows: () => true, find: () => [], close() {} }
+  const f = await team(t, { library })
+  const bea = await f.bot('Bea')
+  isolated = bea.botId
+  let heard
+  f.play = async ({ run }) =>
+    run(async (call) => (heard = await call('ask_teammate', { teammate: 'Bea', request: 'A private matter.' })).text)
+  const runId = await f.ask('Have Bea do it.')
+  assert.equal(heard.ok, false)
+  assert.match(heard.text, /works only with the owner/)
+  assert.ok((await f.messages(runId)).every((m) => m.threadId === f.threadId))
+})
+
+test('an exchange that build 57 left in the asking chat moves to the teammate', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { DatabaseSync } = await import('node:sqlite')
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-agents-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'chat.sqlite')
+  const f = await team(t, { path })
+  const bea = await f.bot('Bea')
+  f.play = async ({ prompt, run }) =>
+    /Private delegated task/.test(prompt)
+      ? 'Checked.'
+      : run(async (call) => (await call('ask_teammate', { teammate: 'Bea', request: 'Check it.' })).text)
+  const runId = await f.ask('Have Bea check it.')
+  f.runtime.close()
+  const db = new DatabaseSync(path)
+  db.prepare('UPDATE messages SET threadId=? WHERE runId=?').run(f.threadId, runId)
+  db.close()
+  const again = fixture(t, { path })
+  const moved = await again.messages(runId)
+  assert.deepEqual(moved.map((m) => [m.text, m.threadId]), [
+    ['Have Bea check it.', f.threadId],
+    ['Checked.', f.threadId],
+    ['@Bea Check it.', bea.threadId],
+    ['Checked.', bea.threadId],
+  ])
 })
 
 test('a teammate that fails is reported to the asking bot, which still finishes', async (t) => {

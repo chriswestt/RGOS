@@ -59,7 +59,7 @@ import type { PageSession } from './page-model'
 import { useDraftBook, clearOnSignOut } from './draft-book'
 import { Outbox } from './outbox'
 import { finishesEarly, preview, type Preview } from './optimistic'
-import { useUnread } from './unread'
+import { useTeammateUnread, useUnread } from './unread'
 import {
   HiddenChats,
   RosterList,
@@ -529,7 +529,10 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
   for (const m of state.messages) {
     if (m.text || m.attachments?.length) last.set(m.threadId, m)
   }
-  const unread = useRosterUnread(useUnread(known, thread?.id), thread?.id)
+  const results = useUnread(known, thread?.id)
+  const fromTeammates = useTeammateUnread(known, thread?.id)
+  const automatic = useMemo(() => new Set([...results, ...fromTeammates]), [results, fromTeammates])
+  const unread = useRosterUnread(automatic, thread?.id)
   const otherUnread = phoneRail && roster.list.some((t) => t.id !== thread?.id && unread.has(t.id))
   useLayoutEffect(() => {
     if (phoneRail) document.getElementById('roster-chat-' + current.id)?.scrollIntoView({ block: 'nearest' })

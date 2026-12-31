@@ -83,7 +83,11 @@ A turn records at most 500 steps. Steps beyond that still run but are not record
 
 ## Teammates and slots
 
-`ask_teammate` posts "@Name request" in the chat and runs the teammate's turn while the asker waits. The answer comes back as the tool result. The teammate does not see the asker's conversation. It cannot ask anyone else or raise a card. One request has at most 10 jobs, the first turn included. If a teammate fails, the asker hears why and carries on.
+`ask_teammate` is for work the owner told a bot to hand over, never for a question, a plan, a check or a second opinion. The exchange lives in the teammate's own direct chat: "Message from <bot>", with the words behind a click, then the teammate's answer. The owner's chat with the asking bot shows nothing of it, apart from "Asked <name>" in the list of steps, and the teammate's chat gets an unread dot. When both are in the group where the owner asked, it stays in the group. The teammate's turn runs while the asker waits, and its answer comes back as the tool result. The teammate does not see the asker's conversation. It keeps routines in its own chat, but cannot ask anyone else or raise a card. A bot the library isolates cannot be asked.
+
+The owner's own message to a teammate never waits for work it does for another bot.
+
+Claude Code reports `tool_progress` for every 30 seconds a step takes. The inspector in `providers.mjs` accepts it for a registered call. Rejecting it ended every Claude turn with a step over 30 seconds in build 57. One request has at most 10 jobs, the first turn included. If a teammate fails, the asker hears why and carries on.
 
 Only a few tool turns run at once: `RGOS_AGENT_SLOTS`, 1 to 8, default 2. Others wait for a place. A bot waiting on a teammate lends its place and takes one back afterwards.
 

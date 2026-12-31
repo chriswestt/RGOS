@@ -34,7 +34,7 @@ How far the code goes: the spending gate is enforced for gated Vault keys. Spend
 7. The client starts `mcp-shim.mjs`, which forwards each call over a socket to the worker.
 8. The worker checks the arguments. A step that changes something saves a receipt first.
 9. The tool runs, or becomes an approval card.
-10. `ask_teammate` runs the teammate's turn inside this one.
+10. `ask_teammate` runs the teammate's turn inside this one. The exchange is kept in the teammate's own chat, never in the owner's chat with the asking bot (owner decision, 2026-12-31).
 11. Each step shows live, then under the reply.
 12. The final answer is saved as usual. The bridge closes and the slot is freed.
 13. A turn that began a changing step is not retried. See [failure and restart](rgos/AGENTS-MODE.md#stop-failure-and-restart).

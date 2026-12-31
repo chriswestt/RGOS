@@ -117,17 +117,24 @@ function useOngoing({ runs, messages }: Snapshot) {
 function Preview({
   message,
   thread,
+  bots,
   status,
   running,
 }: {
   message?: Message
   thread: Thread
+  bots: Snapshot['bots']
   status: string
   running: boolean
 }) {
   // Bound Markdown parsing to the visible excerpt. The chat, search and
   // exports retain the complete source, including destinations and syntax.
-  const text = message?.text.slice(0, 768)
+  // A teammate's message says who it is from, never what it says.
+  const sender =
+    message?.handoffTo && message.botId && !thread.group && !thread.botIds.includes(message.botId)
+      ? (bots.find((b) => b.id === message.botId)?.name ?? 'a teammate')
+      : ''
+  const text = sender ? 'Message from ' + sender : message?.text.slice(0, 768)
   const preview = useMemo(() => (text ? plainText(text).replace(/\s+/g, ' ').trim() : ''), [text])
   const fallback =
     message?.attachments?.[0]?.name || (thread.group ? thread.botIds.length + ' bots' : 'New conversation')
@@ -272,7 +279,7 @@ export function RosterList({
             {expanded && (
               <span className="rail-text">
                 <strong>{t.title}</strong>
-                <Preview message={m} thread={t} running={running && !stuck} status={status} />
+                <Preview message={m} thread={t} bots={state.bots} running={running && !stuck} status={status} />
               </span>
             )}
             {expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
@@ -483,7 +490,7 @@ export function RosterList({
                     <Portrait thread={t} bots={state.bots} size={15} />
                     <strong dir="auto">{t.title}</strong>
                   </div>
-                  <Preview message={last.get(t.id)} thread={t} running={false} status="" />
+                  <Preview message={last.get(t.id)} thread={t} bots={state.bots} running={false} status="" />
                 </Tooltip.Popup>
               </Tooltip.Positioner>
             </Tooltip.Portal>

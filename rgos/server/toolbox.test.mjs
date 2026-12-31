@@ -478,6 +478,41 @@ test('works with the real Postiz planner, including a rejected plan', async () =
   assert.equal(run[0].files[0].id, 'f1')
 })
 
+test('a bot picks one of several accounts itself', async () => {
+  const seen = []
+  const choices = [
+    { handle: 'a'.repeat(32), label: 'Profile 1' },
+    { handle: 'b'.repeat(32), label: 'Profile 2' },
+  ]
+  let drafted
+  const { call } = setup({
+    integrations: {
+      async action(input) {
+        seen.push(input)
+        return input.connection ? { items: [{ title: 'Invoice' }] } : { choices }
+      },
+      async mailbox(handle) {
+        if (!handle) return { choices }
+        if (handle === choices[1].handle) throw Error('No access')
+        return { address: 'me@example.com', save: async () => (drafted = handle) && true }
+      },
+    },
+  })
+  const list = await call('app_read', { app: 'gmail', query: 'invoice' })
+  assert.equal(list.ok, true)
+  assert.match(list.content, /"account":"a{32}","label":"Profile 1","address":"me@example\.com"/)
+  assert.match(list.content, /"account":"b{32}","label":"Profile 2"\}/)
+  assert.match(list.content, /Call app_read again with the account you need/)
+  assert.equal(seen[0].connection, undefined)
+  assert.match((await call('app_read', { app: 'gmail', query: 'invoice', account: choices[0].handle })).content, /Invoice/)
+  assert.equal(seen[1].connection, choices[0].handle)
+  const unsure = await call('gmail_draft', { subject: 's', body: 'b' })
+  assert.match(unsure.content, /Nothing was saved\. .* ask the owner\. Never save it in more than one/)
+  assert.equal(drafted, undefined)
+  assert.equal((await call('gmail_draft', { subject: 's', body: 'b', account: choices[0].handle })).ok, true)
+  assert.equal(drafted, choices[0].handle)
+})
+
 test('builds a draft message and never claims an unconfirmed one', async () => {
   let raw
   const mailbox = (save) => ({ mailbox: async () => ({ address: 'me@example.com', save }) })

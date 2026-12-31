@@ -182,3 +182,79 @@ export function useUnread(state: Snapshot, selected?: string): ReadonlySet<strin
     return unread
   }, [byId, saved])
 }
+
+// A bot that asks a teammate for work leaves a message in the teammate's own
+// chat, while the run belongs to the chat where the owner asked. Keep the time
+// of the last such message seen in each chat, starting with everything so far.
+const seenKey = 'rgos.unread.teammates.v1'
+type Seen = Record<string, number>
+function decodeSeen(raw: string | null): Seen | null {
+  if (!raw || raw.length > 70000) return null
+  try {
+    const data = JSON.parse(raw)
+    if (data && typeof data === 'object' && Number.isFinite(data.from) && Object.values(data).every(Number.isFinite))
+      return data
+  } catch {
+    // Start again from the current messages.
+  }
+  return null
+}
+let fallback: string | null = null
+let stored = true
+function rawSeen() {
+  if (!stored) return fallback
+  try {
+    return localStorage.getItem(seenKey)
+  } catch {
+    stored = false
+    return fallback
+  }
+}
+const seenListeners = new Set<() => void>()
+function subscribeSeen(listener: () => void) {
+  seenListeners.add(listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    seenListeners.delete(listener)
+    window.removeEventListener('storage', listener)
+  }
+}
+function saveSeen(next: Seen) {
+  fallback = JSON.stringify(next)
+  try {
+    localStorage.setItem(seenKey, fallback)
+  } catch {
+    stored = false // Full or blocked. Kept for this page only.
+  }
+  seenListeners.forEach((listener) => listener())
+}
+
+export function useTeammateUnread(state: Snapshot, selected?: string): ReadonlySet<string> {
+  const raw = useSyncExternalStore(subscribeSeen, rawSeen)
+  const latest = useMemo(() => {
+    const origin = new Map(state.runs.map((run) => [run.id, run.threadId]))
+    const latest = new Map<string, number>()
+    for (const m of state.messages) {
+      const from = m.handoffTo && origin.get(m.runId)
+      if (from && from !== m.threadId) latest.set(m.threadId, Math.max(latest.get(m.threadId) ?? 0, m.createdAt))
+    }
+    return latest
+  }, [state.messages, state.runs])
+  const ready = state.threads.length > 0
+  useLayoutEffect(() => {
+    function acknowledge() {
+      if (!ready) return
+      const seen = decodeSeen(rawSeen())
+      if (!seen) return saveSeen({ from: Math.max(0, ...latest.values()) })
+      const at = selected && !document.hidden ? latest.get(selected) : undefined
+      if (selected && at && at > (seen[selected] ?? seen.from)) saveSeen({ ...seen, [selected]: at })
+    }
+    acknowledge()
+    document.addEventListener('visibilitychange', acknowledge)
+    return () => document.removeEventListener('visibilitychange', acknowledge)
+  }, [latest, raw, ready, selected])
+  return useMemo(() => {
+    const seen = decodeSeen(raw)
+    return new Set(seen ? [...latest].filter(([id, at]) => at > (seen[id] ?? seen.from)).map(([id]) => id) : [])
+  }, [latest, raw])
+}

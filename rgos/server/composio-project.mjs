@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { supported } from './app-reads.mjs'
-import { meetingReaders } from './app-meeting-reads.mjs'
+import { createMeetingReader, meetingReaders } from './app-meeting-reads.mjs'
 import { createIntegrations } from './integrations.mjs'
 import catalog from './composio-catalog.json' with { type: 'json' }
 
@@ -85,6 +85,9 @@ async function accounts(key, fetcher, signal, filters = {}) {
 
 export function workspaceApps({ vault, env = process.env, fetcher = fetch } = {}) {
   const local = createIntegrations({ env, fetch: fetcher })
+  // Every read opens the account afresh. One reader for all of them keeps a
+  // meeting the bot or owner just chose valid, and still bound to its account.
+  const readMeeting = createMeetingReader()
   const project = () => vault?.composioProject()
   async function inventory(row, signal, filters) {
     const result = await accounts(row.value, fetcher, signal, filters)
@@ -121,6 +124,7 @@ export function workspaceApps({ vault, env = process.env, fetcher = fetch } = {}
       throw issue('Check the private account and its sign-in configuration in Composio.')
     return createIntegrations({
       env: { COMPOSIO_API_KEY: row.value, RGOS_COMPOSIO_USER_ID: user },
+      readMeeting,
       // Verify again immediately before creating each pinned session,
       // including when a previously reviewed Gmail draft is approved.
       verifyAccount: async (target, signal) => {

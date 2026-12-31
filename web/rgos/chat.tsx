@@ -429,7 +429,8 @@ export function Chat({
     const runIds = new Set(rows.map((m) => m.runId))
     const related = new Map<string, Set<string>>()
     for (const m of state.messages) {
-      if (m.threadId === thread.id || !runIds.has(m.runId)) continue
+      // Work a teammate did for this bot stays in the teammate's chat.
+      if (m.threadId === thread.id || !runIds.has(m.runId) || m.handoffTo || m.handoffFrom) continue
       if (!related.has(m.runId)) related.set(m.runId, new Set())
       related.get(m.runId)!.add(m.threadId)
     }

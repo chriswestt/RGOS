@@ -194,6 +194,16 @@ function claudeAgent(input) {
   use(0,'t1',mode==='agent-name'?'Bash':'mcp__rgos__spike_echo')
   if (mode==='agent-fail-after') return transient()
   if (mode==='agent-hang-after') return hang()
+  // Measured on 2.1.358: one of these for every 30 seconds a step takes.
+  const beat=(call,tool_name)=>send('tool_progress',{tool_use_id:call+'-heartbeat-0',tool_name,parent_tool_use_id:call,
+    elapsed_time_seconds:30,heartbeat:true})
+  if (mode==='agent-beat-orphan') return beat('nope','mcp__rgos__spike_echo')
+  if (mode==='agent-beat-name') return beat('t1','Bash')
+  if (mode==='agent-beat-parent') return send('tool_progress',{tool_use_id:'t1',tool_name:'mcp__rgos__spike_echo',parent_tool_use_id:'nope'})
+  if (mode==='agent-unknown-tool') return send('tool_use',{name:'Bash',input:{}})
+  if (mode==='agent-unknown-call') return send('something_new',{message:{content:[{type:'tool_use',id:'t9',name:'Bash',input:{}}]}})
+  beat('t1','mcp__rgos__spike_echo')
+  send('something_new',{note:'a later client'})
   answer('t1')
   use(0,'t2','WebSearch')
   answer('t2')
@@ -689,7 +699,7 @@ test('Claude agent mode allows the listed tools through a private MCP config', a
 test('Claude agent mode denies anything outside the allow-list', async (t) => {
   const f = await setup(t)
   f.enable()
-  for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent']) {
+  for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent', 'beat-orphan', 'beat-name', 'beat-parent', 'unknown-tool', 'unknown-call']) {
     await f.mode('claude', 'agent-' + mode)
     await assert.rejects(
       runWithFallback(['claude', 'chatgpt'], 'check', { tools: { web: true, mcp: bridge() } }),

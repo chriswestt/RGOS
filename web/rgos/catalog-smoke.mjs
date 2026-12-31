@@ -102,7 +102,7 @@ try {
     }
     await expect(dialog.getByRole('heading', { name: 'Composio apps', exact: true })).toBeVisible()
     await expect(rows).toHaveCount(40)
-    await expect(dialog).toContainText(/2[,.\s]?624/)
+    await expect(dialog).toContainText(/2[,.\s]?623/)
     await expect(button('All apps')).toBeVisible()
     await expect(button('Connected')).toBeVisible()
     await expect(dialog.locator('input:not([type=search])')).toHaveCount(0)

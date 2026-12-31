@@ -53,6 +53,18 @@ const asking = exchange('Renew the plan', {
     keys: ['STRIPE_API_KEY'],
   },
 })
+// Alex asked Eva for work. It belongs to Alex's task, and shows only in Eva's chat.
+const eva = { id: crypto.randomUUID(), name: 'Eva', instructions: '', order: PROVIDERS }
+const evaChat = { id: crypto.randomUUID(), title: 'Eva', botIds: [eva.id], group: false, updatedAt: Date.now() }
+data.bots.push(eva)
+data.threads.push(evaChat)
+function pass(request, answer) {
+  const shared = { threadId: evaChat.id, runId: work.runId, createdAt: Date.now(), provider: null, status: 'done' }
+  data.messages.push(
+    { ...shared, id: crypto.randomUUID(), botId: bot.id, text: '@Eva ' + request, handoffTo: eva.id },
+    { ...shared, id: crypto.randomUUID(), botId: eva.id, text: answer, handoffFrom: bot.id },
+  )
+}
 exchange('Find the news', { progress: { phase: 'tool', note: 'Running a command', started: Date.now() } }, 'working')
 
 const listeners = new Set()
@@ -120,6 +132,40 @@ try {
   })
   await page.goto(origin + '/n/' + thread.id)
   const sent = (type) => posted.filter((payload) => payload.type === type)
+
+  const evaRow = page.locator('#roster-chat-' + evaChat.id)
+  await expect(evaRow).toBeVisible()
+  pass('Set up the secret plan.', 'The routines are set up.')
+  notify()
+  // The owner hears of it from the sidebar, without the words.
+  await expect(evaRow).toHaveAttribute('data-unread', 'true')
+  const mine = page.locator('.transcript')
+  await expect(mine).toContainText('Do the work')
+  for (const words of ['secret plan', 'The routines are set up', 'Eva']) await expect(mine).not.toContainText(words)
+  await evaRow.click()
+  await expect(mine).toContainText('The routines are set up.')
+  await expect(mine.locator('.message-route')).toHaveCount(1)
+  await expect(mine.locator('.message-route')).toContainText('Message from')
+  await expect(mine.locator('.message-route bdi')).toHaveText(['Alex'])
+  if (process.env.RGOS_SCREENSHOTS)
+    await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/teammate-chat.png', animations: 'disabled' })
+  await expect(mine.getByText('secret plan')).toBeHidden()
+  await expect(evaRow).not.toHaveAttribute('data-unread', 'true')
+  await mine.locator('.message-route').click()
+  await expect(mine.getByText('secret plan')).toBeVisible()
+  await mine.locator('.message-route').click()
+  // The words stay closed after the asking bot and its task are deleted.
+  const kept = { bots: data.bots, runs: data.runs }
+  data.bots = [eva]
+  data.runs = data.runs.filter((run) => run.id !== work.runId)
+  notify()
+  await expect(mine.locator('.message-route bdi')).toHaveText(['Bot'])
+  await expect(mine.getByText('secret plan')).toBeHidden()
+  Object.assign(data, kept)
+  notify()
+  await expect(mine.locator('.message-route bdi')).toHaveText(['Alex'])
+  await page.locator('#roster-chat-' + thread.id).click()
+  await expect(mine).toContainText('Do the work')
 
   const trail = page.getByRole('button', { name: 'Did 6 things · 1 did not work', exact: true })
   const list = page.locator('.action-trail ol')
