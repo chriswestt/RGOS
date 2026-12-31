@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createVisuals } from './visuals.mjs'
 import { createApp, validateAccess } from './http.mjs'
 import { createComputerConnection } from './computer.mjs'
+import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createAvatar } from './avatar.mjs'
 import { createIntegrations } from './integrations.mjs'
@@ -32,6 +33,11 @@ delete process.env.RGOS_ORGO_COMPUTER_ID
 process.emit('rgos:orgo', ({ key, id }) => {
   orgo = { key, id }
 })
+let vaultKey = process.env.RGOS_VAULT_KEY
+delete process.env.RGOS_VAULT_KEY
+process.emit('rgos:vault', (key) => {
+  vaultKey = key
+})
 const origin = process.env.RGOS_ORIGIN
 const secret = process.env.RGOS_OWNER_KEY
 const port = process.env.RGOS_PORT || '4317'
@@ -42,15 +48,7 @@ if (!existsSync(join(dist, 'index.html'))) throw Error('Run npm run build in rgo
 const data = process.env.RGOS_DATA_DIR || join(homedir(), '.rgos', 'data')
 const listeners = new Set()
 const server = createServer()
-let subscriptions,
-  runtime,
-  work,
-  push,
-  phone,
-  storage,
-  computer,
-  attachments,
-  scheduler
+let subscriptions, runtime, work, push, phone, storage, computer, attachments, scheduler
 
 function onChange(event) {
   for (const fn of listeners) fn()
@@ -125,7 +123,14 @@ server.listen(Number(port), '127.0.0.1', () => {
   push = createPush({ path: join(data, 'push.sqlite'), contact: process.env.RGOS_PUSH_CONTACT })
   attachments = createAttachments({ directory: data, storage })
   work = createWorkService({ path: join(data, 'tasks.sqlite') })
+  const key =
+    typeof vaultKey === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(vaultKey)
+      ? Buffer.from(vaultKey, 'base64')
+      : undefined
+  const vault = createVault({ directory: data, key })
+  vaultKey = undefined
   runtime = createRuntime({
+    vaultContext: vault?.context,
     work,
     path: join(data, 'chat.sqlite'),
     availability,
@@ -145,8 +150,13 @@ server.listen(Number(port), '127.0.0.1', () => {
   } catch {
     console.warn('Could not inspect interrupted Studio work. Check private storage permissions.')
   }
-  const { image, status } = createVisuals({ app: process.env.RGOS_IMAGES_APP, directory: data, ffmpegDirs: [] })
+  const { image, status } = createVisuals({
+    app: process.env.RGOS_IMAGES_APP,
+    directory: data,
+    ffmpegDirs: [],
+  })
   const services = {
+    vault,
     macAlerts: process.listenerCount('rgos:task-alert') > 0,
     visuals: { image, status },
     ocr: createOCR({ binary: process.env.RGOS_OCR_BIN || null }),

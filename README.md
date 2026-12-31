@@ -33,6 +33,8 @@ Open [RGOS](http://127.0.0.1:4317). If RGOS already runs on this Mac, use one co
 
 Your chats and memory live in your local data folder, normally `~/.rgos/data`. Signing in on another machine or cloning this repo does not transfer accounts, notes or chats. Keep secrets, personal notes and databases out of Git.
 
+For passwords and API keys, open **+ → Shared vault** in any chat. All bots on this installation share the entry names and connected actions. [Vault setup and recovery](rgos/VAULT.md)
+
 ## Verify a checkout
 
 After setup, run `npm --prefix rgos run check:mvp` from the repository root. It checks types, runs automated tests, builds the app and exercises concurrent sessions and encrypted recovery on temporary data. Use a development machine with at least 2 GiB free. This command never starts the personal server. For browser and Mac tests, see [additional checks](rgos/README.md#first-install-and-checks).

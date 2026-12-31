@@ -172,6 +172,7 @@ export function createApp({
   suggest,
   designAvatar,
   macAlerts,
+  vault,
   attachments,
   studio,
   exports: videoExports,
@@ -282,7 +283,10 @@ export function createApp({
       // The chat app does not register any video handlers. Do not accept
       // media or advertise a workspace when those services are absent.
       if (
-        (!studio && !videoExports && !suggest && (path === '/api/studio' || path.startsWith('/api/studio/'))) ||
+        (!studio &&
+          !videoExports &&
+          !suggest &&
+          (path === '/api/studio' || path.startsWith('/api/studio/'))) ||
         (path === '/api/visuals/video' && !visuals?.video)
       )
         return json(res, 404, { error: 'Missing resource.' })
@@ -410,6 +414,7 @@ export function createApp({
           ...(subscriptions?.usage && { planUsage: true }),
           ...(hostedControls && { ownerComputer: true }),
           ...(videoExports ? { backgroundExports: true } : {}),
+          ...(vault && { vaultEnabled: true }),
           ...(!external && macAlerts ? { macAlerts: true } : {}),
           ...(phone ? { canPair: true, sharing: phone.active() } : {}),
           ...(pairing ? { phoneAlerts: push.hasDevices() } : {}),
@@ -609,6 +614,21 @@ export function createApp({
       if (headers['x-csrf-token'] !== csrf) {
         // The shared PWA client drops a stale cached token on this code.
         return json(res, 403, { code: 'csrf_invalid', error: 'Access denied.' })
+      }
+      if (path === '/api/vault') {
+        if (!vault || req.url !== path) return deny()
+        try {
+          const data = await input(req, 64 * 1024)
+          const valid = () => signedIn() && !res.destroyed
+          if (!valid()) return signIn()
+          const items = await vault.action(data, valid)
+          if (!valid()) return signIn()
+          return json(res, 200, items)
+        } catch (error) {
+          return json(res, 400, {
+            error: error.vaultError ? error.message : 'Vault unavailable. Check access and try again.',
+          })
+        }
       }
       if (path === '/api/sessions/revoke') {
         if (!owner || req.url !== path) return deny()

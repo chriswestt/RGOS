@@ -46,3 +46,7 @@ credentials.json
 *.app/
 *.dmg
 *.zip
+
+# Installation-specific secrets
+vault.enc
+vault.enc.*

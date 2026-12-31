@@ -43,6 +43,7 @@ function configure() {
   try {
     const {
       channel,
+      vaultKey,
       COMPOSIO_API_KEY: key,
       RGOS_COMPOSIO_USER_ID: user,
       ORGO_API_KEY: computerKey,
@@ -60,6 +61,7 @@ function configure() {
       // exactly once. Even a subprocess inheriting process.env never gets it.
       process.once('rgos:orgo', (receive) => receive({ key: computerKey, id: computerId }))
     }
+    if (vaultKey) process.once('rgos:vault', receive => receive(vaultKey))
     connect(channel)
     if (key === undefined && user === undefined) return
     if (typeof key !== 'string' || typeof user !== 'string') throw Error()

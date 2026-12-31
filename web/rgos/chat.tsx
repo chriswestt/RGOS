@@ -36,6 +36,7 @@ import {
   Copy,
   Download,
   History,
+  LockKeyhole,
   EyeOff,
   Link2,
   LoaderCircle,
@@ -71,6 +72,7 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
+import { SharedVault, vaultPaste } from './vault'
 import { Avatar, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
@@ -306,6 +308,7 @@ export function Chat({
   const wrongModel =
     (!!model && !allowed.includes(model)) ||
     (!!comparison && (groupAuto || comparison.models.some((id) => !allowed.includes(id))))
+  const [vault, setVault] = useState<string>()
   const [text, setText] = useState(draft?.text || '')
   const [skipSkills, skipAutomaticSkills] = useState(!!draft?.skipSkills)
   const previewText = useDeferredValue(text)
@@ -2729,6 +2732,9 @@ export function Chat({
               </p>
             )}
           </div>
+          {vault !== undefined && (
+            <SharedVault initial={vault} enabled={!!state.vaultEnabled} csrf={state.csrf} close={() => setVault(undefined)} />
+          )}
           <form
             className="composer"
             onSubmit={(e) => {
@@ -2777,6 +2783,11 @@ export function Chat({
                 <BookOpenText />
                 Read a document
               </Menu.Item>
+              {state.vaultEnabled && (
+                <Menu.Item disabled={pending || listening} onClick={() => setVault('')}>
+                  <LockKeyhole /> Shared vault
+                </Menu.Item>
+              )}
               {state.skills && (
                 <Menu.Item disabled={!canUseSkill} onClick={() => openSkills()}>
                   <BookOpenCheck />
@@ -2862,6 +2873,12 @@ export function Chat({
               placeholder={listening ? 'Listening…' : 'Message ' + thread.title}
               aria-label="Message"
               onPaste={(e) => {
+                const value = vaultPaste(e.clipboardData.getData('text/plain'), text.slice(0, e.currentTarget.selectionStart))
+                if (value !== undefined) {
+                  e.preventDefault()
+                  setVault(value)
+                  return
+                }
                 if (e.clipboardData.files.length) {
                   e.preventDefault()
                   addFiles(Array.from(e.clipboardData.files))

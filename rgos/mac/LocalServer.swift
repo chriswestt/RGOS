@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import Security
 
 // Don't follow a redirect from an unrelated server listening on our port.
 private final class Loopback: NSObject, URLSessionTaskDelegate {
@@ -144,6 +145,33 @@ final class LocalServer {
         let pipe = Pipe()
         let channel = UUID().uuidString
         var startup = ["channel": channel]
+        #if !RGOS_TESTING
+        let item = PrivateItem(service: "local.rgos.launcher.vault", label: "RGOS Shared Vault")
+        do {
+            if let key = try item.read() {
+                if key.count == 32 { startup["vaultKey"] = key.base64EncodedString() }
+            } else if !FileManager.default.fileExists(atPath: home.appendingPathComponent(".rgos/data/vault.enc").path) {
+                var bytes = [UInt8](repeating: 0, count: 32)
+                guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+                    throw Composio.Problem.keychain
+                }
+                // A concurrent first launch must never overwrite the winning key.
+                let fields: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrAccount as String: "owner",
+                    kSecAttrService as String: item.service,
+                    kSecAttrLabel as String: item.label,
+                    kSecValueData as String: Data(bytes)
+                ]
+                let status = SecItemAdd(fields as CFDictionary, nil)
+                guard status == errSecSuccess || status == errSecDuplicateItem,
+                      let key = try item.read(), key.count == 32 else { throw Composio.Problem.keychain }
+                startup["vaultKey"] = key.base64EncodedString()
+            }
+        } catch {
+            record("Shared vault unavailable")
+        }
+        #endif
         do {
             if let entry = try await settings.load() {
                 startup["COMPOSIO_API_KEY"] = entry.key

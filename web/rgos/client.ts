@@ -155,6 +155,7 @@ export type Snapshot = {
   remote: boolean
   sessionControls?: boolean
   sessionAlerts?: boolean
+  vaultEnabled?: boolean
   macAlerts?: boolean
   canPair?: boolean
   sharing?: boolean
