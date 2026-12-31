@@ -72,7 +72,7 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
-import { SharedVault, vaultPaste } from './vault'
+import { SharedVault, vaultPaste, type VaultSeed } from './vault'
 import { Avatar, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
@@ -308,7 +308,7 @@ export function Chat({
   const wrongModel =
     (!!model && !allowed.includes(model)) ||
     (!!comparison && (groupAuto || comparison.models.some((id) => !allowed.includes(id))))
-  const [vault, setVault] = useState<string>()
+  const [vault, setVault] = useState<VaultSeed>()
   const [text, setText] = useState(draft?.text || '')
   const [skipSkills, skipAutomaticSkills] = useState(!!draft?.skipSkills)
   const previewText = useDeferredValue(text)
@@ -2733,7 +2733,7 @@ export function Chat({
             )}
           </div>
           {vault !== undefined && (
-            <SharedVault initial={vault} enabled={!!state.vaultEnabled} csrf={state.csrf} close={() => setVault(undefined)} />
+            <SharedVault initial={vault} clearPaste={() => setVault({})} enabled={!!state.vaultEnabled} csrf={state.csrf} close={() => setVault(undefined)} />
           )}
           <form
             className="composer"
@@ -2784,7 +2784,7 @@ export function Chat({
                 Read a document
               </Menu.Item>
               {state.vaultEnabled && (
-                <Menu.Item disabled={pending || listening} onClick={() => setVault('')}>
+                <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
                   <LockKeyhole /> Shared vault
                 </Menu.Item>
               )}

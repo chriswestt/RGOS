@@ -9,6 +9,7 @@ import {
   Layers2,
   Keyboard,
   Monitor,
+  Vault,
   PanelLeft,
   Plus,
   Search,
@@ -41,6 +42,7 @@ import { connectAnswers } from './live-answer'
 import { useTheme } from './theme'
 import { useTaskAlerts } from './notifications'
 import type { Destination } from './connections'
+import { SharedVault } from './vault'
 import { Chat, chatPath, type MessageFocus } from './chat'
 import type { PageSession } from './page-model'
 import { useDraftBook, clearOnSignOut } from './draft-book'
@@ -72,6 +74,7 @@ const Settings = lazyPanel('Settings', () => import('./settings'))
 const Routines = lazyPanel('Routines', () => import('./routines'))
 
 type Modal =
+  | 'vault'
   | 'new'
   | 'create'
   | 'edit'
@@ -695,6 +698,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               {!mobile && railButton('New conversation', <Plus />, create)}
               {!expanded && railButton('Search', <Search />, showNew)}
               {railButton('Connect apps', <Blocks />, () => connect())}
+              {state.vaultEnabled && railButton('Vault', <Vault />, () => show('vault'))}
               {railButton('Computer', <Monitor />, () => connect('computer'))}
               {railButton('Settings', <Cog />, settings)}
             </div>
@@ -741,6 +745,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           )}
         </div>
       )}
+      {modal === 'vault' && <SharedVault enabled={!!state.vaultEnabled} csrf={state.csrf} close={close} />}
       {modal === 'connections' && (
         <Suspense
           fallback={

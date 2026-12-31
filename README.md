@@ -33,7 +33,7 @@ Open [RGOS](http://127.0.0.1:4317). If RGOS already runs on this Mac, use one co
 
 Your chats and memory live in your local data folder, normally `~/.rgos/data`. Signing in on another machine or cloning this repo does not transfer accounts, notes or chats. Keep secrets, personal notes and databases out of Git.
 
-For passwords and API keys, open **+ → Shared vault** in any chat. All bots on this installation share the entry names and connected actions. [Vault setup and recovery](rgos/VAULT.md)
+Open **Vault** in the sidebar or **+ → Shared vault** in any chat to organize logins, payment references, contacts and environment secrets. All bots on this installation share the entry names and connected actions. [Vault setup and recovery](rgos/VAULT.md)
 
 ## Verify a checkout
 

@@ -54,7 +54,7 @@ test('Hetzner verifies the fixed endpoint, checks the session and shares no resp
   const chat = { task: 'How is Example Cloud?' }
   for (const kind of ['webhook', 'reference', 'visual', 'boardTask', 'specialists', 'pageEdit'])
     assert.equal(await vault.context({ ...chat, [kind]: true }), undefined)
-  assert.equal(called, 2)
+  assert.equal(called, 1)
   assert.match(await vault.context(chat), /running/)
   const bad = createVault({
     ...options,
@@ -88,4 +88,100 @@ test('Hetzner verifies the fixed endpoint, checks the session and shares no resp
   }
   assert.ok(!JSON.stringify(prompts).includes(token))
   assert.ok(!JSON.stringify(await app.snapshot()).includes(token))
+})
+
+test('categories persist, names are shared without private details, and changes check revisions', async (t) => {
+  const options = setup(t)
+  const vault = createVault(options)
+  const add = (kind, label, fields, extra = {}) =>
+    vault.action({ action: 'save', kind, label, fields, ...extra }, valid)
+  const login = (
+    await add(
+      'login',
+      'portal.example.org',
+      { username: 'owner@example.org' },
+      { value: 'hidden passphrase' },
+    )
+  )[0]
+  await add('contact', 'Delivery (office)', {
+    name: 'Example Customer',
+    phone: '555-0101',
+    address: 'Example address',
+  })
+  const card = (await add('payment', 'Travel', { method: 'Visa', last4: '3210' })).at(-1)
+  const other = (await add('payment', 'Wallet', { method: 'Online', email: 'pay@example.org' })).at(-1)
+  await vault.action({ action: 'default', id: card.id, revision: 1 }, valid)
+  await vault.action({ action: 'default', id: other.id, revision: 1 }, valid)
+  await assert.rejects(vault.action({ action: 'default', id: login.id }, valid))
+  await assert.rejects(add('payment', 'Invalid', { method: 'Test', last4: '12345678' }))
+  await assert.rejects(add('payment', 'Invalid', { method: 'Test', last4: '4321', cvv: '000' }))
+  await assert.rejects(add('env', 'Invalid', { variable: 'BAD-NAME' }, { value: 'demo' }))
+  await assert.rejects(
+    add('login', 'Invalid', { site: 'user:pass@example.org', username: 'test' }, { value: 'test-data' }),
+  )
+  await add('env', 'Cloud access', { variable: 'SERVICE_DEMO_KEY' }, { value: 'local-only' })
+  const rows = await createVault(options).action({ action: 'list' }, valid)
+  assert.deepEqual(
+    rows.filter((r) => r.preferred).map((r) => r.id),
+    [other.id],
+  )
+  assert.ok(!JSON.stringify(rows).includes('hidden passphrase'))
+  const prompt = await vault.context({ task: 'List the vault' })
+  for (const sensitive of [
+    'hidden passphrase',
+    'owner@example.org',
+    'Example Customer',
+    '555-0101',
+    'Example address',
+    '3210',
+    'pay@example.org',
+    'local-only',
+  ]) {
+    assert.ok(!prompt.includes(sensitive))
+    assert.ok(!readFileSync(join(options.directory, 'vault.enc')).includes(sensitive))
+  }
+  assert.match(prompt, /SERVICE_DEMO_KEY/)
+  assert.match(await vault.context({ task: 'Find Delivery (office)' }), /contact/)
+  const edit = {
+    action: 'save',
+    id: login.id,
+    revision: login.revision,
+    kind: 'login',
+    label: 'Portal',
+    fields: login.fields,
+  }
+  const changed = await vault.action(edit, valid)
+  assert.equal(changed[0].revision, 2)
+  await assert.rejects(vault.action(edit, valid))
+  await assert.rejects(vault.action({ action: 'remove', id: login.id, revision: 1 }, valid))
+  await vault.action({ action: 'remove', id: other.id, revision: 2 }, valid)
+  assert.ok(!(await vault.action({ action: 'list' }, valid)).some((r) => r.preferred))
+})
+
+test('legacy secret remains available after an upgrade, rename and restart', async (t) => {
+  const options = setup(t)
+  const { createCipheriv } = await import('node:crypto')
+  const { writeFileSync } = await import('node:fs')
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', options.key, iv)
+  const encrypted = Buffer.concat([
+    cipher.update(JSON.stringify([{ id: 'legacy', label: 'Demo service', server: '42', value: token }])),
+    cipher.final(),
+  ])
+  writeFileSync(join(options.directory, 'vault.enc'), Buffer.concat([iv, cipher.getAuthTag(), encrypted]))
+  let used = false
+  options.fetcher = async (_url, opts) => {
+    used = opts.headers.Authorization === 'Bearer ' + token
+    return { ok: true, json: async () => ({ server: { id: 42, status: 'running' } }) }
+  }
+  const vault = createVault(options)
+  const [old] = await vault.action({ action: 'list' }, valid)
+  assert.equal(old.kind, 'env')
+  assert.equal(old.value, undefined)
+  await vault.action(
+    { ...old, action: 'save', label: 'Renamed', fields: { variable: 'EXAMPLE_TOKEN' } },
+    valid,
+  )
+  assert.match(await createVault(options).context({ task: 'Check EXAMPLE_TOKEN' }), /running/)
+  assert.equal(used, true)
 })

@@ -3,7 +3,17 @@ import { openSync, closeSync, fsyncSync, writeFileSync, readFileSync, renameSync
 import { join } from 'node:path'
 
 const validLabel = (s) =>
-  typeof s === 'string' && /^[a-zA-Z][a-zA-Z0-9 ._-]{0,39}$/.test(s) && !/\S{25}/.test(s)
+  typeof s === 'string' &&
+  s === s.trim() &&
+  /^[\p{L}\d_][\p{L}\p{M}\d ._()'’@+&-]{0,79}$/u.test(s) &&
+  !/(?:\d[ -]?){13,}|[A-Za-z0-9-]{48,}|^(?:sk[-_]|ghp_|github_pat_|xox[baprs]-)[\w.-]{10,}/i.test(s)
+const variableName = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/
+const fields = {
+  env: { variable: 96 },
+  login: { site: 200, username: 180 },
+  contact: { name: 120, email: 180, phone: 40, address: 300, company: 120 },
+  payment: { method: 40, last4: 4, email: 180 },
+}
 const serverId = (s) => typeof s === 'string' && /^[1-9]\d{0,14}$/.test(s)
 const fold = (s) => s.toLowerCase()
 const fail = (message) => {
@@ -20,6 +30,66 @@ const states = new Set([
   'deleting',
   'unknown',
 ])
+
+function normalize(row) {
+  // The first release stored single-line secrets without categories.
+  if (row.kind) return row
+  return {
+    ...row,
+    kind: 'env',
+    revision: 1,
+    fields: { variable: variableName.test(row.label) ? row.label : '' },
+  }
+}
+
+function details(kind, data) {
+  const spec = fields[kind]
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    Object.keys(data).some((k) => !Object.hasOwn(spec, k))
+  )
+    fail('Check the fields for this category.')
+  const clean = {}
+  for (const [key, limit] of Object.entries(spec)) {
+    const field = data[key] ?? ''
+    if (typeof field !== 'string' || field.length > limit || /[\p{Cc}\p{Cf}]/u.test(field))
+      fail('Check the length and format of each field.')
+    clean[key] = field.trim()
+  }
+  if (clean.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean.email)) fail('Enter a valid email address.')
+  if (
+    kind === 'env' &&
+    clean.variable &&
+    (!variableName.test(clean.variable) ||
+      /^(?:ghp_|github_pat_|sk_|xox[baprs]_)[a-zA-Z0-9_]{12,}$/i.test(clean.variable))
+  )
+    fail('Variable names use letters, numbers and underscores and cannot start with a number.')
+  if (kind === 'login' && clean.site && /[@?#]/.test(clean.site))
+    fail('Enter only the website, without sign-in information or query parameters.')
+  if (kind === 'login' && !clean.username) fail('Enter an email or username.')
+  if (kind === 'contact' && !Object.values(clean).some(Boolean))
+    fail('Enter at least one piece of contact information.')
+  if (
+    kind === 'payment' &&
+    (!clean.method ||
+      !/^(?:\d{4})?$/.test(clean.last4) ||
+      (!clean.last4 && !clean.email) ||
+      Object.values(clean).some((v) => /(?:\d[ -]?){13,}/.test(v)))
+  )
+    fail(
+      'Enter the provider and either the last four digits or an account email. Never enter a full card number.',
+    )
+  return clean
+}
+
+function findCurrent(rows, input) {
+  const row = rows.find((r) => r.id === input.id)
+  if (!row || (input.revision !== undefined && row.revision !== input.revision))
+    fail('This entry changed. Reopen the vault and try again.')
+  return row
+}
 
 // One encrypted file per installation. No endpoint exports a value or permits
 // a caller-supplied URL, HTTP method, header or command.
@@ -38,7 +108,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
     cipher.setAuthTag(file.subarray(12, 28))
     const bytes = Buffer.concat([cipher.update(file.subarray(28)), cipher.final()])
     try {
-      return JSON.parse(bytes.toString())
+      return JSON.parse(bytes.toString()).map(normalize)
     } finally {
       bytes.fill(0)
     }
@@ -65,7 +135,17 @@ export function createVault({ directory, key, fetcher = fetch }) {
     }
     if (JSON.stringify(load()) !== JSON.stringify(rows)) fail('Could not confirm this save. Check the vault.')
   }
-  const list = (rows) => rows.map(({ id, label, server }) => ({ id, label, server }))
+  // Only the owner-facing endpoint sees contact and account details.
+  const list = (rows) =>
+    rows.map(({ id, kind, label, server, fields, revision, preferred }) => ({
+      id,
+      kind,
+      label,
+      server,
+      fields,
+      revision,
+      preferred: !!preferred,
+    }))
   async function status(row, signal) {
     const response = await fetcher('https://api.hetzner.cloud/v1/servers/' + row.server, {
       method: 'GET',
@@ -80,29 +160,63 @@ export function createVault({ directory, key, fetcher = fetch }) {
   }
   async function action(input, valid) {
     if (input.action === 'list') return list(load())
+    if (!valid()) throw Error()
+    const before = load()
     if (input.action === 'remove') {
-      const rows = load()
-      const next = rows.filter((row) => row.id !== input.id)
-      if (!valid() || next.length === rows.length) throw Error()
+      const item = findCurrent(before, input)
+      const next = before.filter((row) => row !== item)
       write(next)
       return list(next)
     }
-    const { label, value, server } = input
+    if (input.action === 'default') {
+      if (input.id !== '' && findCurrent(before, input).kind !== 'payment') fail('Choose a payment method.')
+      for (const row of before)
+        if (row.kind === 'payment' && !!row.preferred !== (row.id === input.id)) {
+          row.preferred = row.id === input.id
+          row.revision++
+        }
+      write(before)
+      return list(before)
+    }
+    if (input.action !== 'save') throw Error()
+    const previous = input.id === undefined ? undefined : findCurrent(before, input)
+    const { label, kind = 'env', server = '' } = input
     if (
-      input.action !== 'save' ||
-      !validLabel(label) ||
-      label !== label.trim() ||
-      typeof value !== 'string' ||
-      !value.trim() ||
-      value.length > 8192 ||
-      value.includes('\0') ||
-      (value.includes(label) && label.length >= 8) ||
-      label.includes(value) ||
-      !(server === '' || serverId(server))
+      typeof kind !== 'string' ||
+      !Object.hasOwn(fields, kind) ||
+      (previous && (previous.kind !== kind || input.revision !== previous.revision))
     )
-      fail('Use a short service name, a separate value and a valid server ID if required.')
-    const row = { id: randomUUID(), label, value, server }
-    if (server) {
+      throw Error()
+    if (!validLabel(label)) fail('Choose a short display name without private numbers or keys.')
+    const metadata = details(kind, input.fields === undefined ? {} : input.fields)
+    if (kind === 'env' && !metadata.variable && variableName.test(label)) metadata.variable = label
+    const credential = kind === 'env' || kind === 'login'
+    const value = input.value === undefined ? previous?.value : input.value
+    if (
+      credential &&
+      (typeof value !== 'string' ||
+        !value.trim() ||
+        value.length > 8192 ||
+        /[\0\r\n]/.test(value) ||
+        label.includes(value) ||
+        Object.values(metadata).some((v) => v === value))
+    )
+      fail('Enter a separate, single-line secret value.')
+    if (!credential && input.value !== undefined) throw Error()
+    if (server !== '' && (kind !== 'env' || !serverId(server))) fail('Check the numeric Hetzner server ID.')
+    if (server && server !== previous?.server && input.value === undefined)
+      fail('Enter a Read token to connect this server.')
+    const row = {
+      id: previous?.id ?? randomUUID(),
+      kind,
+      label,
+      fields: metadata,
+      server,
+      revision: (previous?.revision ?? 0) + 1,
+      ...(credential ? { value } : {}),
+      ...(previous?.preferred ? { preferred: true } : {}),
+    }
+    if (server && (server !== previous?.server || input.value !== undefined)) {
       if (!/^[a-zA-Z0-9_-]{32,256}$/.test(value)) fail('Check the Hetzner token format.')
       try {
         await status(row)
@@ -110,13 +224,18 @@ export function createVault({ directory, key, fetcher = fetch }) {
         fail('Hetzner could not verify this server and token. Nothing was saved.')
       }
     }
-    // Re-read after the network wait so parallel saves cannot clobber one another.
+    // Revalidate the selected entry after any network wait.
     const rows = load()
     if (!valid()) throw Error()
-    if (rows.length >= 100) fail('The vault holds up to 100 entries.')
-    if (rows.some((item) => fold(item.label) === fold(label)))
-      fail('This name is already in use. Choose another name.')
-    rows.push(row)
+    if (previous) findCurrent(rows, input)
+    if (!previous && rows.length >= 100) fail('The vault holds up to 100 entries.')
+    const others = rows.filter((r) => r.id !== row.id && r.kind === kind)
+    if (others.some((r) => fold(r.label) === fold(label)))
+      fail('This name is already in use in this category.')
+    if (kind === 'env' && metadata.variable && others.some((r) => r.fields.variable === metadata.variable))
+      fail('This variable is already in use.')
+    if (previous) rows[rows.findIndex((r) => r.id === row.id)] = row
+    else rows.push(row)
     write(rows)
     return list(rows)
   }
@@ -127,14 +246,23 @@ export function createVault({ directory, key, fetcher = fetch }) {
       const rows = load()
       const catalog = /\bvault\b/.test(task)
       const hetzner = /\bhetzner\b/.test(task)
-      const named = rows.filter((r) =>
-        new RegExp('(?:^|[^a-z0-9])' + fold(r.label).replaceAll('.', '[.]') + '(?:$|[^a-z0-9])').test(task),
+      const named = rows.filter((row) =>
+        [row.label, row.fields.variable].some(
+          (name) =>
+            name &&
+            new RegExp(
+              '(?:^|[^a-z0-9_])' + fold(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^a-z0-9_])',
+            ).test(task),
+        ),
       )
       const matched = named.length ? named : rows.filter((r) => hetzner && r.server)
       if (!catalog && !matched.length && !hetzner) return
       const visible = catalog ? rows : matched
       const data = visible.map((row) => ({
         label: row.label,
+        kind: row.kind,
+        ...(row.kind === 'env' && row.fields.variable ? { variable: row.fields.variable } : {}),
+        ...(row.preferred ? { preferred: true } : {}),
         use: row.server ? 'Hetzner status' : 'stored only',
       }))
       const targets = matched.filter((r) => r.server)
@@ -144,7 +272,8 @@ export function createVault({ directory, key, fetcher = fetch }) {
         try {
           result = await status(target, signal)
         } catch {}
-        if (!load().some((r) => r.id === target.id)) return 'Vault changed. Check again.'
+        if (!load().some((r) => r.id === target.id && r.revision === target.revision))
+          return 'Vault changed. Check again.'
         data[visible.indexOf(target)].status = result
       }
       return (

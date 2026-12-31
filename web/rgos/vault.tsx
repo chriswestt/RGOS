@@ -1,225 +1,605 @@
 import { useState, useEffect, useRef } from 'react'
-import { LockKeyhole, Trash2 } from 'lucide-react'
-import { Panel } from './panels'
+import { Menu } from '@base-ui/react/menu'
+import { Dialog } from '@base-ui/react/dialog'
+import {
+  ChevronDown,
+  ChevronRight,
+  CreditCard,
+  Globe,
+  Search,
+  Terminal,
+  UserRound,
+  Vault,
+  X,
+} from 'lucide-react'
+import { Frame } from './panels'
+import { Popup } from './marks'
 import { request, failure } from './client'
-import './memory-import.css'
+import './vault.css'
 
-type Entry = { id: string; label: string; server: string }
+const categories = {
+  login: { title: 'Logins', single: 'Login', icon: Globe },
+  payment: { title: 'Payments', single: 'Payment method', icon: CreditCard },
+  contact: { title: 'Contact info', single: 'Contact info', icon: UserRound },
+  env: { title: 'Env secrets', single: 'Env secret', icon: Terminal },
+}
+type Kind = keyof typeof categories
+const kinds = Object.keys(categories) as Kind[]
+type Entry = {
+  id: string
+  kind: Kind
+  label: string
+  fields: Record<string, string>
+  server: string
+  preferred: boolean
+  revision: number
+}
+export type VaultSeed = { value?: string; variable?: string; login?: boolean }
+type Page = { mode: 'list' } | { mode: 'detail'; item: Entry } | { mode: 'form'; kind: Kind; item?: Entry }
+type Props = {
+  csrf: string
+  initial?: VaultSeed
+  clearPaste?: () => void
+  close: () => void
+  enabled: boolean
+}
 
 // Run before the browser mutates the textarea or the draft book sees input.
-export function vaultPaste(paste: string, prefix: string) {
+export function vaultPaste(paste: string, prefix: string): VaultSeed | undefined {
   const raw = paste.trim()
   if (!raw) return
+  const pair = /^(?:export\s+)?([A-Z_][A-Z0-9_]{1,95})\s*=\s*(.+)$/.exec(raw)
+  if (pair) return { variable: pair[1], value: pair[2].replace(/^(['"])(.*)\1$/, '$2') }
+  if (/^(?:export\s+)?[A-Z_][A-Z0-9_]{1,95}[ \t]*=/m.test(raw) && /[\r\n]/.test(raw)) return { value: paste }
   const named =
     /^(?:[\w.-]+[ _-])?(?:password|passwd|passcode|token|secret|api[ _-]?key|access[ _-]?token|client[ _-]?secret|authorization)\s*(?::|=|\bis\b)\s*(?:Bearer\s+)?(.+)$/i.exec(
       raw,
     )
-  if (named) return named[1]
+  if (named) return { value: named[1], login: /^(?:password|passwd|passcode)\b/i.test(raw) }
   if (
     /(?:^|[^a-zA-Z0-9_-])[a-zA-Z0-9_-]{64}(?:$|[^a-zA-Z0-9_-])/.test(raw) ||
     /^(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|rgwh_)[\w.-]{10,}$/.test(raw) ||
     /(?:password|passcode|secret|token|api[ _-]?key|\/vault)\s*[:=]?\s*$/i.test(prefix)
   )
-    return raw.length === 64 ? raw : paste
+    return {
+      value: raw.length === 64 ? raw : paste,
+      login: /(?:password|passcode)\s*[:=]?\s*$/i.test(prefix),
+    }
   if (
     /\b(?:password|token|secret|api[ _-]?key)\s*[:=]\s*\S+|\b(?:sk-|ghp_|github_pat_|Bearer\s+)\S{12,}|-----BEGIN [^-]*PRIVATE KEY-----/i.test(
       raw,
     )
   )
-    return paste
+    return { value: paste }
 }
 
-export function SharedVault({
-  csrf,
+const fields: Record<Kind, [string, string, string, number][]> = {
+  login: [
+    ['site', 'Website', 'example.com', 200],
+    ['username', 'Username', 'Email or username', 180],
+  ],
+  contact: [
+    ['name', 'Full name', 'Name', 120],
+    ['email', 'Email', 'Email address', 180],
+    ['phone', 'Phone', 'Phone number', 40],
+    ['company', 'Company', 'Organization', 120],
+    ['address', 'Address', 'Street, city and postal code', 300],
+  ],
+  payment: [
+    ['method', 'Provider', 'Card brand or wallet', 40],
+    ['last4', 'Last four', '1234', 4],
+    ['email', 'Account', 'Wallet email', 180],
+  ],
+  env: [['variable', 'Variable', 'SERVICE_API_KEY', 96]],
+}
+function subtitle(item: Entry) {
+  const f = item.fields
+  switch (item.kind) {
+    case 'payment':
+      return f.last4 ? '•••• ' + f.last4 : f.email
+    case 'login':
+      return f.username
+    case 'contact':
+      return f.name || f.email || f.phone || f.company || f.address
+    case 'env':
+      return f.variable !== item.label ? f.variable : ''
+  }
+}
+
+function Badge({ item }: { item: Entry }) {
+  const Icon = categories[item.kind].icon
+  const letters =
+    item.kind === 'login'
+      ? (item.fields.site || item.label)
+          .replace(/^https?:\/\/(www\.)?/i, '')
+          .slice(0, 1)
+          .toUpperCase()
+      : ''
+  return (
+    <span aria-hidden className={'vt-icon vt-' + item.kind} data-tint={item.label.charCodeAt(0) % 5}>
+      {letters || <Icon size={15} strokeWidth={1.6} />}
+    </span>
+  )
+}
+
+function Editor({
+  kind,
+  item,
   initial,
-  close,
-  enabled,
+  save,
+  cancel,
+  busy,
 }: {
-  csrf: string
-  initial: string
-  close: () => void
-  enabled: boolean
+  kind: Kind
+  item?: Entry
+  initial?: VaultSeed
+  save: (input: object) => void
+  cancel: () => void
+  busy: boolean
 }) {
-  const generation = useRef(0)
-  const [entries, list] = useState<Entry[]>([])
-  const [label, name] = useState('')
-  const [hetzner, connect] = useState(false)
-  const [server, select] = useState('')
+  const [hetzner, connect] = useState(!!item?.server)
+  const credential = kind === 'env' || kind === 'login'
+  const multiple = /[\r\n]/.test(initial?.value || '')
+  return (
+    <form
+      className="vt-form"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const form = new FormData(e.currentTarget)
+        const read = (key: string) => String(form.get(key) ?? '').trim()
+        const value = form.get('value')
+        const siteName = read('site')
+          .replace(/^https?:\/\//i, '')
+          .split(/[/?#]/)[0]
+        const label = read('label') || read('variable') || siteName || read('name') || read('method')
+        save({
+          action: 'save',
+          kind,
+          label,
+          ...(item && { id: item.id, revision: item.revision }),
+          server: hetzner ? read('server') : '',
+          fields: Object.fromEntries(fields[kind].map(([k]) => [k, read(k)])),
+          ...(credential && value ? { value } : {}),
+        })
+      }}
+    >
+      <fieldset disabled={busy}>
+        <div className="vt-box vt-table">
+          <label>
+            <span>Entry name</span>
+            <input
+              name="label"
+              maxLength={80}
+              defaultValue={item?.label}
+              required={kind === 'contact' || kind === 'payment'}
+              placeholder={
+                kind === 'env'
+                  ? 'Optional display name'
+                  : kind === 'login'
+                    ? 'Defaults to website'
+                    : 'Display name'
+              }
+            />
+          </label>
+          {fields[kind].map(([key, title, hint, max]) => (
+            <label key={key}>
+              <span>{title}</span>
+              <input
+                name={key}
+                aria-label={title}
+                placeholder={hint}
+                maxLength={max}
+                autoCapitalize="none"
+                spellCheck={false}
+                type={key === 'email' ? 'email' : 'text'}
+                inputMode={key === 'last4' ? 'numeric' : key === 'phone' ? 'tel' : undefined}
+                pattern={
+                  key === 'last4' ? '[0-9]{4}' : key === 'variable' ? '[A-Za-z_][A-Za-z0-9_]*' : undefined
+                }
+                required={
+                  key === 'username' ||
+                  key === 'method' ||
+                  (key === 'variable' && (!item || !!item.fields.variable))
+                }
+                defaultValue={item?.fields[key] ?? (key === 'variable' ? initial?.variable : '')}
+              />
+            </label>
+          ))}
+          {credential && (
+            <label>
+              <span>{kind === 'login' ? 'Password' : 'Value'}</span>
+              <input
+                type="password"
+                name="value"
+                autoComplete="new-password"
+                aria-label={kind === 'login' ? 'Password' : 'API key or password'}
+                defaultValue={multiple ? '' : initial?.value}
+                required={!item}
+                maxLength={8192}
+                placeholder={item ? 'Leave blank to keep current value' : 'Paste here'}
+              />
+            </label>
+          )}
+        </div>
+        {multiple && <p role="alert">Paste one value at a time. The original text stayed out of chat.</p>}
+        {kind === 'env' && (
+          <>
+            <label className="vt-check">
+              <input type="checkbox" checked={hetzner} onChange={(e) => connect(e.target.checked)} /> Connect
+              Hetzner server status
+            </label>
+            {hetzner && (
+              <label className="vt-box vt-server">
+                <span>Hetzner server ID</span>
+                <input
+                  name="server"
+                  required
+                  inputMode="numeric"
+                  pattern="[1-9][0-9]{0,14}"
+                  placeholder="Numeric ID"
+                  defaultValue={item?.server}
+                />
+              </label>
+            )}
+          </>
+        )}
+        <p className="vt-help">
+          {kind === 'payment'
+            ? 'Enter the last four digits or a wallet email. This saves a reference only and cannot authorize purchases.'
+            : hetzner
+              ? 'Use a Read token. Saving verifies the server with Hetzner. All agents can check its status.'
+              : kind === 'env'
+                ? 'All agents can see the entry and variable names. Values stay encrypted and are never added to model environments.'
+                : 'All agents can see the entry name. Account and contact details stay out of prompts.'}
+        </p>
+        <div className="vt-actions">
+          <button type="button" onClick={cancel}>
+            Cancel
+          </button>
+          <button className="vt-primary" type="submit">
+            {busy ? 'Saving…' : item ? 'Save changes' : 'Save to vault'}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  )
+}
+
+export function SharedVault({ csrf, initial, clearPaste, close, enabled }: Props) {
+  const [rows, setRows] = useState<Entry[]>([])
+  const [tab, select] = useState<Kind | 'all'>('all')
+  const [page, setPage] = useState<Page>(
+    initial?.value ? { mode: 'form', kind: initial.login ? 'login' : 'env' } : { mode: 'list' },
+  )
+  const [query, search] = useState<string | null>(null)
   const [busy, lock] = useState(false)
+  const [loading, wait] = useState(enabled)
+  const [error, warn] = useState('')
   const [notice, notify] = useState('')
-  const [problem, warn] = useState('')
-  const [removing, remove] = useState('')
-  const secret = useRef<HTMLInputElement>(null)
-  const multiline = /[\r\n]/.test(initial)
+  const [confirm, remove] = useState(false)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const active = useRef<AbortController | null>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const tabs = useRef<HTMLDivElement>(null)
+  const listing = page.mode === 'list'
+  const searching = query !== null
   useEffect(() => {
     if (!enabled) return
-    const current = ++generation.current
-    const ctrl = new AbortController()
-    request<Entry[]>('/api/vault', { action: 'list' }, csrf, ctrl.signal)
-      .then((rows) => {
-        if (!ctrl.signal.aborted && current === generation.current) list(rows)
+    const controller = new AbortController()
+    active.current = controller
+    request<Entry[]>('/api/vault', { action: 'list' }, csrf, controller.signal)
+      .then((entries) => {
+        if (!controller.signal.aborted) setRows(entries)
       })
       .catch(() => {
-        if (!ctrl.signal.aborted && current === generation.current) warn('Could not open the vault.')
+        if (!controller.signal.aborted) warn('Could not open the vault. Check access and reopen it.')
       })
-    return () => ctrl.abort()
+      .finally(() => {
+        if (!controller.signal.aborted) wait(false)
+      })
+    return () => active.current?.abort()
   }, [csrf, enabled])
-  async function change(id?: string) {
+  useEffect(() => {
+    if (searching && listing) searchInput.current?.focus()
+  }, [searching, listing])
+  useEffect(() => {
+    tabs.current
+      ?.querySelector('[aria-pressed=true]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (body.current) body.current.scrollTop = 0
+  }, [tab, listing, query])
+  function navigate(next: Page) {
     if (busy) return
-    generation.current++
+    setPage(next)
+    warn('')
+    notify('')
+    remove(false)
+  }
+  function back() {
+    if (page.mode === 'form' && page.item) navigate({ mode: 'detail', item: page.item })
+    else if (initial?.value) close()
+    else navigate({ mode: 'list' })
+  }
+  async function change(input: object, message: string, category?: Kind) {
+    if (busy || loading) return
+    active.current?.abort()
+    const controller = new AbortController()
+    active.current = controller
     lock(true)
     warn('')
     notify('')
     try {
-      const rows = await request<Entry[]>(
-        '/api/vault',
-        id
-          ? { action: 'remove', id }
-          : {
-              action: 'save',
-              label: label.trim(),
-              value: secret.current?.value,
-              server: hetzner ? server.trim() : '',
-            },
-        csrf,
-      )
-      list(rows)
-      remove('')
-      if (!id) {
-        if (secret.current) {
-          secret.current.value = ''
-          secret.current.defaultValue = ''
-        }
-        name('')
-        select('')
-        connect(false)
+      const entries = await request<Entry[]>('/api/vault', input, csrf, controller.signal)
+      if (controller.signal.aborted) return
+      setRows(entries)
+      setPage({ mode: 'list' })
+      remove(false)
+      notify(message)
+      if (category) {
+        select(category)
+        search(null)
       }
-      notify(
-        id
-          ? 'Removed from this vault. The provider credential is unchanged.'
-          : 'Saved for all agents. No chat message was created.',
-      )
-    } catch (error) {
-      warn(failure(error))
+      if (initial?.value) clearPaste?.()
+    } catch (e) {
+      if (!controller.signal.aborted) warn(failure(e))
     } finally {
-      lock(false)
+      if (!controller.signal.aborted) lock(false)
     }
   }
+  const payments = rows.filter((r) => r.kind === 'payment')
+  const filtered = rows.filter((r) =>
+    [r.label, ...Object.values(r.fields)].some((v) =>
+      v.toLowerCase().includes(query?.trim().toLowerCase() || ''),
+    ),
+  )
+  const count = (kind: Kind | 'all') =>
+    kind === 'all' ? filtered.length : filtered.filter((r) => r.kind === kind).length
+  const visible = filtered
+    .filter((r) => tab === 'all' || r.kind === tab)
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }))
+  const title =
+    page.mode === 'list'
+      ? 'Vault'
+      : page.mode === 'form'
+        ? (page.item ? 'Edit ' : 'Add ') + categories[page.kind].single.toLowerCase()
+        : page.item.label
+  const item = page.mode === 'detail' ? page.item : null
   return (
-    <Panel
-      title="Shared vault"
-      description="All current and future agents can see entry names and use connected actions. Secret values stay out of chat."
-      close={close}
-      locked={busy}
-    >
-      <div className="mi-panel">
+    <Frame locked={busy} close={close}>
+      <div className={'vt ' + (listing ? 'vt-listing' : 'vt-compact')}>
+        <Dialog.Title className="vt-heading">
+          {item && <Badge item={item} />}
+          <span>{title}</span>
+        </Dialog.Title>
         {!enabled ? (
           <p role="alert">
-            Vault unavailable. Your paste was kept out of chat. Unlock the Mac Keychain and restart RGOS, or
-            configure the worker’s vault key.
+            Vault unavailable. Your paste stayed out of chat. Unlock Keychain and restart RGOS or configure
+            the worker’s vault key.
           </p>
         ) : (
           <>
-            {notice && <p role="status">{notice}</p>}
-            {problem && <p role="alert">{problem}</p>}
-            {entries.length > 0 && (
-              <section>
-                <h3>Saved on this installation</h3>
-                {entries.map((item) => (
-                  <div className="mi-actions" key={item.id}>
-                    <span style={{ flex: 1 }}>
-                      {item.label} · {item.server ? 'Hetzner status' : 'Stored only'}
-                    </span>
-                    {removing === item.id ? (
+            {listing && (
+              <>
+                <div className="vt-tools">
+                  <div ref={tabs} className="vt-tabs" role="group" aria-label="Vault categories">
+                    {(['all', ...kinds] as const).map((k) => (
+                      <button
+                        key={k}
+                        aria-pressed={tab === k}
+                        onClick={() => {
+                          select(k)
+                          notify('')
+                        }}
+                      >
+                        {k === 'all' ? 'All' : categories[k].title} <span>{count(k)}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    aria-label={searching ? 'Close search' : 'Search vault'}
+                    className="vt-search"
+                    onClick={() => search(searching ? null : '')}
+                  >
+                    {searching ? <X size={15} /> : <Search size={15} />}
+                  </button>
+                  <Popup
+                    variant="vt-menu"
+                    label="Add item"
+                    side="bottom"
+                    className="vt-add vt-primary"
+                    button={
                       <>
-                        <button className="pill" disabled={busy} onClick={() => remove('')}>
-                          Cancel
+                        Add item <ChevronDown size={14} />
+                      </>
+                    }
+                  >
+                    {kinds.map((k) => {
+                      const Icon = categories[k].icon
+                      return (
+                        <Menu.Item key={k} onClick={() => navigate({ mode: 'form', kind: k })}>
+                          <Icon />
+                          {categories[k].single}
+                        </Menu.Item>
+                      )
+                    })}
+                  </Popup>
+                </div>
+                {searching && (
+                  <input
+                    className="vt-find"
+                    ref={searchInput}
+                    type="search"
+                    placeholder="Search vault"
+                    aria-label="Search vault"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        search(null)
+                      }
+                    }}
+                  />
+                )}
+              </>
+            )}
+            {notice && (
+              <p className="vt-note" role="status">
+                {notice}
+              </p>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <div className="vt-body" ref={body}>
+              {listing && (
+                <>
+                  {tab === 'payment' && (
+                    <div className="vt-box vt-default">
+                      <div>
+                        Default payment method<p>For reference only. You approve every purchase.</p>
+                      </div>
+                      <select
+                        aria-label="Default payment method"
+                        value={payments.find((r) => r.preferred)?.id || ''}
+                        disabled={!payments.length || busy}
+                        onChange={(e) => {
+                          const id = e.target.value
+                          void change(
+                            { action: 'default', id, revision: payments.find((r) => r.id === id)?.revision },
+                            'Payment preference saved.',
+                          )
+                        }}
+                      >
+                        <option value="">Choose a payment method</option>
+                        {payments.map((r) => (
+                          <option value={r.id} key={r.id}>
+                            {r.label} · {subtitle(r)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {loading ? (
+                    <p role="status">Opening vault…</p>
+                  ) : visible.length ? (
+                    <div className="vt-box vt-items">
+                      {tab === 'payment' && <div className="vt-saved">Saved</div>}
+                      {visible.map((r) => (
+                        <button key={r.id} onClick={() => navigate({ mode: 'detail', item: r })}>
+                          <Badge item={r} />
+                          <span className="vt-copy">
+                            <span>{r.label}</span>
+                            {subtitle(r) && (
+                              <small className={r.kind === 'env' ? 'vt-mono' : ''}>{subtitle(r)}</small>
+                            )}
+                          </span>
+                          {r.preferred && <small>Default</small>}
+                          <ChevronRight size={16} strokeWidth={1.5} />
                         </button>
-                        <button className="pill" disabled={busy} onClick={() => void change(item.id)}>
-                          Confirm removal
+                      ))}
+                    </div>
+                  ) : (
+                    !error && (
+                      <div className="vt-box vt-empty">
+                        <Vault size={26} strokeWidth={1.4} />
+                        <strong>
+                          {query
+                            ? 'No matches'
+                            : tab === 'all'
+                              ? 'Your vault is empty'
+                              : 'No ' + categories[tab].title.toLowerCase() + ' yet'}
+                        </strong>
+                        <p>
+                          {query
+                            ? 'Try another name or category.'
+                            : 'Choose Add item to save an entry for all agents.'}
+                        </p>
+                      </div>
+                    )
+                  )}
+                </>
+              )}
+              {page.mode === 'form' && (
+                <Editor
+                  busy={busy || loading}
+                  initial={initial}
+                  kind={page.kind}
+                  item={page.item}
+                  save={(input) =>
+                    void change(
+                      input,
+                      page.item ? 'Changes saved.' : 'Saved for all agents. No chat message was created.',
+                      page.kind,
+                    )
+                  }
+                  cancel={back}
+                />
+              )}
+              {item && (
+                <>
+                  <dl className="vt-box vt-table">
+                    {fields[item.kind].map(([key, title]) =>
+                      item.fields[key] ? (
+                        <div key={key}>
+                          <dt>{title}</dt>
+                          <dd className={item.kind === 'env' ? 'vt-mono' : ''}>{item.fields[key]}</dd>
+                        </div>
+                      ) : null,
+                    )}
+                    {(item.kind === 'env' || item.kind === 'login') && (
+                      <div>
+                        <dt>{item.kind === 'env' ? 'Value' : 'Password'}</dt>
+                        <dd className="vt-mask" aria-label="Hidden">
+                          ••••••••••••
+                        </dd>
+                      </div>
+                    )}
+                    {item.server && (
+                      <div>
+                        <dt>Hetzner status</dt>
+                        <dd>Server {item.server}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {confirm && (
+                    <p className="vt-help">Remove this entry for all agents? This cannot be undone.</p>
+                  )}
+                  <div className="vt-actions">
+                    <button
+                      disabled={busy}
+                      className="vt-remove"
+                      onClick={() =>
+                        confirm
+                          ? void change(
+                              { action: 'remove', id: item.id, revision: item.revision },
+                              'Entry removed.',
+                            )
+                          : remove(true)
+                      }
+                    >
+                      {confirm ? 'Confirm removal' : 'Remove'}
+                    </button>
+                    {confirm ? (
+                      <button disabled={busy} onClick={() => remove(false)}>
+                        Cancel
+                      </button>
+                    ) : (
+                      <>
+                        <button onClick={() => navigate({ mode: 'form', kind: item.kind, item })}>
+                          Edit
+                        </button>
+                        <button className="vt-primary" onClick={back}>
+                          Done
                         </button>
                       </>
-                    ) : (
-                      <button
-                        className="pill"
-                        aria-label={'Remove ' + item.label}
-                        disabled={busy}
-                        onClick={() => remove(item.id)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
                     )}
                   </div>
-                ))}
-              </section>
-            )}
-            <label>
-              Entry name
-              <input
-                className="rp-input"
-                value={label}
-                onChange={(e) => name(e.target.value)}
-                autoComplete="off"
-                placeholder="Service or account nickname"
-                maxLength={40}
-              />
-            </label>
-            {multiline && (
-              <p role="alert">
-                Paste just the single-line secret in the field below. The original text was kept out of chat.
-              </p>
-            )}
-            <label>
-              API key or password
-              <input
-                className="rp-input"
-                autoComplete="new-password"
-                spellCheck={false}
-                type="password"
-                ref={secret}
-                defaultValue={multiline ? '' : initial}
-              />
-            </label>
-            <label className="mi-actions">
-              <input type="checkbox" checked={hetzner} onChange={(e) => connect(e.target.checked)} />
-              Connect Hetzner server status
-            </label>
-            {hetzner ? (
-              <>
-                <label>
-                  Hetzner server ID
-                  <input
-                    inputMode="numeric"
-                    className="rp-input"
-                    value={server}
-                    onChange={(e) => select(e.target.value)}
-                    placeholder="Numeric ID from the server overview"
-                  />
-                </label>
-                <p className="rp-detail">
-                  Use a Read token. Saving verifies it with Hetzner. Agents can check this server’s power
-                  state.
-                </p>
-              </>
-            ) : (
-              <p className="rp-detail">
-                Only the name is visible to agents. This value is stored without a connected action.
-              </p>
-            )}
-            <p className="rp-detail">
-              Keep a recovery copy in your password manager. Chat backups exclude vault entries.
-            </p>
-            <button
-              className="pill primary"
-              disabled={busy || !label.trim() || (hetzner && !server.trim())}
-              onClick={() => void change()}
-            >
-              <LockKeyhole size={16} />
-              {busy ? 'Working…' : 'Save to vault'}
-            </button>
+                </>
+              )}
+            </div>
           </>
         )}
       </div>
-    </Panel>
+    </Frame>
   )
 }
