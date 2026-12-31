@@ -204,6 +204,61 @@ test('Composio scopes sessions to the host owner, keeps credentials private and 
   account.user_id = 'other'
   await assert.rejects(status(), /Could not verify/)
 })
+test('concurrent expired directory requests share a fresh session and keep the original lookup', async () => {
+  let opened = 0
+  const paths = []
+  const service = createIntegrations({
+    env,
+    fetch: async (url, init) => {
+      if (url.endsWith('/session')) {
+        assert.equal(JSON.parse(init.body).user_id, env.RGOS_COMPOSIO_USER_ID)
+        return Response.json({ session_id: 'trs_' + ++opened })
+      }
+      const { pathname, search } = new URL(url)
+      assert.equal(init.method, 'GET')
+      paths.push(pathname.split('/').at(-2) + search)
+      if (pathname.includes('/trs_1/'))
+        return new Response('private', { status: search.includes('limit') ? 410 : 404 })
+      return Response.json({ items: [item] })
+    },
+  })
+  const [page, status] = await Promise.all([
+    service.action({ action: 'list', search: 'Calendar', connected: true }),
+    service.action({ action: 'status', slug: item.slug }),
+  ])
+  assert.equal(status.slug, item.slug)
+  assert.deepEqual(page.items, [status])
+  assert.equal(opened, 2)
+  assert.deepEqual(
+    paths.sort(),
+    ['trs_1', 'trs_2'].flatMap((id) => [
+      id + '?limit=40&search=Calendar&is_connected=true',
+      id + '?toolkits=googlecalendar',
+    ]),
+  )
+})
+
+test('directory recovery stops after one renewal and never replays a sign-in request', async () => {
+  let expired = true
+  let sessions = 0
+  let links = 0
+  const service = createIntegrations({
+    env,
+    fetch: async (url) => {
+      if (url.endsWith('/session')) return Response.json({ session_id: 'trs_' + ++sessions })
+      if (url.endsWith('/link')) links++
+      else if (!expired) return Response.json({ items: [item] })
+      return new Response('private-upstream', { status: 410 })
+    },
+  })
+  await assert.rejects(service.action({ action: 'list' }), /Could not verify/)
+  assert.equal(sessions, 2)
+  expired = false
+  await assert.rejects(service.action({ action: 'connect', slug: item.slug }), /Could not verify/)
+  assert.equal(links, 1)
+  assert.equal(sessions, 3)
+})
+
 test('Composio rejects untrusted authorization targets and keeps upstream errors private', async () => {
   const { service, data } = fixture()
   for (const url of [

@@ -38,6 +38,7 @@ type Session = {
   turns: number
   timer?: number
   mic?: Recognizer
+  reviewing?: boolean
   pending?: string
   reading?: string
   started: number
@@ -157,11 +158,16 @@ export default function VoiceMode({
   )
 
   useLayoutEffect(() => {
-    const away = () => pause('Voice stops when you leave this screen. Sent messages stay in chat.')
+    // Review has already released the mic and disabled automatic sending.
+    // Keep the owner's unsent edits in this panel when they switch apps.
+    const interrupt = (reason: string) => {
+      if (!current.current?.reviewing) pause(reason)
+    }
+    const away = () => interrupt('Voice stops when you leave this screen. Sent messages stay in chat.')
     const visibility = () => {
       if (document.hidden) away()
     }
-    const offline = () => pause('Connection lost. Check the chat before starting again.')
+    const offline = () => interrupt('Connection lost. Check the chat before starting again.')
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pagehide', away)
     window.addEventListener('rgos:window-hidden', away)
@@ -220,6 +226,7 @@ export default function VoiceMode({
     if (current.current !== session || document.hidden || blocked || session.pending || session.mic) return
     words = words.trim()
     if (!words || words.length > 16000) return
+    session.reviewing = false
     session.pending = 'sending'
     stopPending(false)
     session.turns++
@@ -291,6 +298,7 @@ export default function VoiceMode({
         } else {
           if (session.auto) explain('Check what the microphone picked up before sending.')
           session.auto = false
+          session.reviewing = true
           handsFree(false)
           setStage('review')
         }

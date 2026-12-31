@@ -252,6 +252,20 @@ try {
   await expect(dialog.getByRole('textbox')).toHaveValue('Draft words')
   await dialog.getByRole('textbox').fill('Edited voice message')
   await snap('review')
+  // Switching apps, locking the phone or losing connectivity must stop a
+  // live take, but should leave an already reviewed draft alone.
+  const beforeSwitch = await log()
+  await sim('hide', true)
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('rgos:window-hidden'))
+  })
+  await sim('hide', false)
+  await sim('late')
+  await status('Review your message')
+  await expect(dialog.getByRole('textbox')).toHaveValue('Edited voice message')
+  assert.deepEqual(await log(), beforeSwitch)
   assert.equal(sent.length, 0)
   queue.push('Only my own **answer**.')
   await click('Send')

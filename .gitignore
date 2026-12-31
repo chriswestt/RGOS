@@ -30,3 +30,19 @@ access/
 rgos-kit/
 *.bundle
 data/
+
+# Keep local accounts, signed builds and recovery copies off public remotes.
+*.age
+*.age.*
+.backup-password
+RGOS Recovery */
+attachments/
+.codex/
+.claude/
+.gemini/
+.grok/
+auth.json
+credentials.json
+*.app/
+*.dmg
+*.zip

@@ -26,6 +26,7 @@ const proxyHeaders = {
 const validSlug = (s) =>
   typeof s === 'string' && s.length <= 128 && /^(?:[a-z0-9]|_[0-9])[a-z0-9_-]*$/.test(s)
 const issue = (message) => Object.assign(Error(message), { expose: true })
+class DirectoryExpired extends Error {}
 const accountIssues = {
   multiple:
     'RGOS needs exactly one active private connection for this app. Check which account to keep in Composio.',
@@ -60,7 +61,8 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
     })
     checkReader(reader)
     if (response.redirected) throw Error()
-    if (response.status === 404 || response.status === 410) session = undefined
+    if ((response.status === 404 || response.status === 410) && !data && path.includes('/toolkits?'))
+      throw new DirectoryExpired()
     if (response.status === 401 || response.status === 403)
       throw issue('Check the Composio project key and its permissions on the host.')
     if (response.status === 429) throw issue('Composio is busy. Try again later.')
@@ -69,10 +71,10 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
   }
   const request = (path, data, reader) => api('/tool_router/session' + path, data, reader)
 
-  async function open() {
+  function open() {
     if (!session || Date.now() >= until) {
       until = Date.now() + 5 * 60_000
-      session = request('', {
+      const opening = request('', {
         user_id: user,
         instant: false,
         workbench: { enable: false },
@@ -85,11 +87,30 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
           return '/' + session_id
         })
         .catch((error) => {
-          session = undefined
+          if (session === opening) session = undefined
           throw error
         })
+      session = opening
     }
     return session
+  }
+
+  // A directory session can expire while the owner signs in. Renew once
+  // for toolkit GETs only. Never replay link creation or proxy operations.
+  async function toolkits(query, reader, retry = true) {
+    checkReader(reader)
+    const current = open()
+    const path = await current
+    try {
+      const page = await request(path + '/toolkits?' + query, undefined, reader)
+      return { path, page }
+    } catch (error) {
+      if (!(error instanceof DirectoryExpired)) throw error
+      // Another request may have already replaced the same stale session.
+      if (session === current) session = undefined
+      if (!retry) throw error
+      return toolkits(query, reader, false)
+    }
   }
 
   function toolkit(item) {
@@ -121,9 +142,7 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
   async function lookup(slug, reader) {
     // open() is shared with other sessions. A cancelled reader cannot
     // cancel their directory setup or continue after it resolves.
-    checkReader(reader)
-    const path = await open()
-    const page = await request(path + '/toolkits?toolkits=' + encodeURIComponent(slug), undefined, reader)
+    const { path, page } = await toolkits('toolkits=' + encodeURIComponent(slug), reader)
     const matches = page.items.filter((item) => item.slug === slug)
     if (matches.length > 1) throw issue(accountIssues.multiple)
     const row = matches[0]
@@ -283,7 +302,7 @@ export function createIntegrations({ env = process.env, fetch = globalThis.fetch
         if (search.trim()) params.set('search', search.trim())
         if (cursor) params.set('cursor', cursor)
         if (connected) params.set('is_connected', 'true')
-        const page = await request((await open()) + '/toolkits?' + params)
+        const { page } = await toolkits(params, reader)
         if (!Array.isArray(page.items) || page.items.length > 50) throw Error()
         const next = page.next_cursor
         return {
