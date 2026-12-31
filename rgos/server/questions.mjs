@@ -6,7 +6,7 @@ export const questionGuide = [
   'If a missing decision would materially change the result, ask the owner before proceeding.',
   'Write a brief introduction in "text" and add "questions":[{"question":"Which channels?","multiSelect":true,"allowSkip":true,"options":[{"label":"Email","description":"Reach existing subscribers","recommended":true},"Social"]}].',
   'Ask 1 to 5 short questions with 1 to 6 distinct choices. Default is one selection plus a custom alternative. Set allowFreeText:false for fixed choices. A short description, one recommended option and danger:true for a risky choice are optional.',
-  'Do not ask for passwords, keys or sensitive data. Do not include steps or handoffs with questions. Otherwise answer directly.',
+  'Never use a question card to collect a password, key or other sensitive data. Do not include steps or handoffs with questions. Otherwise answer directly.',
 ].join(' ')
 
 const clean = (s, n) =>

@@ -11,7 +11,7 @@ const clean = (value, max) =>
     ? value.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
     : ''
 const topic =
-  /\b(?:postiz|instagram|insta|tiktok|linkedin|facebook|threads|youtube|twitter|bluesky|reels?|captions?|socials?|social media|content calendar|posting|posts?|publish(?:ed|ing)?|schedul\w*|queue[ds]?)\b/i
+  /\b(?:postiz|instagram|insta|tiktok|linkedin|facebook|threads|youtube|twitter|bluesky|reels?|captions?|socials?|social media|content calendar|posting|posts?|publish(?:ed|ing)?|schedul\w*|queue[ds]?|channels?)\b/i
 const settingNames = /^[a-z][a-zA-Z0-9_]{0,40}$/
 
 export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
@@ -92,7 +92,7 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
       if (signal?.aborted) return
       return {
         prompt:
-          'RGOS is connected to the owner’s Postiz, but it did not answer just now' +
+          'RGOS has a Postiz key saved, but Postiz did not answer just now' +
           (error.code === 401 ? ' because the saved key was rejected' : '') +
           '. Say so plainly. Do not guess what is scheduled.',
       }
