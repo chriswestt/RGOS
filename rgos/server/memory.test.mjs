@@ -1,0 +1,344 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { DatabaseSync } from 'node:sqlite'
+import { createRuntime } from './runtime.mjs'
+
+function fixture(t, answer = () => 'OK') {
+  const tmp = mkdtempSync(join(tmpdir(), 'rgos-memory-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const path = join(tmp, 'chat.sqlite')
+  let app, prompt
+  function open(memoryOptions = { env: {} }) {
+    app?.close()
+    app = createRuntime({
+      path,
+      memoryOptions,
+      availability: async () => ({}),
+      runWithFallback: async ([provider], message) => {
+        prompt = message
+        return { provider, text: answer(message) }
+      },
+    })
+    return app
+  }
+  t.after(() => app?.close())
+  open()
+  async function ask(threadId, text, model = 'claude') {
+    const { runId } = await app.action({ type: 'send', threadId, requestId: randomUUID(), text, model })
+    for (let n = 0; n < 50; n++) {
+      const state = await app.snapshot()
+      if (state.runs.find((r) => r.id === runId)?.status === 'done') return { state, prompt }
+      await delay(2)
+    }
+    assert.fail('run did not complete')
+  }
+  const bot = async (name) => await app.action({ type: 'createBot', name, order: ['claude', 'gemini'] })
+  return { open, ask, bot, path }
+}
+function envFor(threadId) {
+  return {
+    RGOS_OE_URL: 'https://engine.example',
+    RGOS_OE_THREADS: JSON.stringify({ [threadId]: { workspace: 'ada', key: 'test-only-key' } }),
+  }
+}
+async function later(ask, id) {
+  for (let i = 0; i < 16; i++) await ask(id, 'Unrelated note ' + i)
+}
+
+test('credential labels block connected saves and implicit reuse across providers', async (t) => {
+  const { open, ask, bot } = fixture(t, (message) => (message.includes('Lakehouse') ? 'BareEcho_456' : 'OK'))
+  const { threadId } = await bot('Ada')
+  const calls = []
+  open({
+    env: envFor(threadId),
+    fetch: async (url) => {
+      calls.push(url)
+      return Response.json({ results: [] })
+    },
+  })
+  for (const label of [
+    'OPENAI_API_KEY',
+    'DATABASE_PASSWORD',
+    'access_token',
+    'client_secret',
+    'RGOS_SECRET',
+  ]) {
+    const result = await ask(threadId, 'Remember Lakehouse ' + label + '=TestOnly_123')
+    assert.match(result.state.messages.at(-1).text, /Skipped connected memory/)
+  }
+  assert.deepEqual(calls, [])
+  open()
+  await ask(threadId, 'secret DM only')
+  const { prompt } = await ask(threadId, 'What was the Lakehouse decision?', 'gemini')
+  assert.doesNotMatch(prompt, /TestOnly_123|BareEcho_456/)
+  assert.match(prompt, /secret DM only/)
+})
+
+test('credential exchange stays out of recall when only its unmarked reply fits the recent window', async (t) => {
+  let replies = 0
+  const { open, ask, bot, path } = fixture(t, () => (++replies === 1 ? 'BareEcho_456' : 'OK'))
+  const { threadId } = await bot('Ada')
+  await ask(threadId, 'The Lighthouse password is TestOnly_123')
+  for (let i = 0; i < 15; i++) await ask(threadId, 'Ordinary note ' + i)
+  const db = new DatabaseSync(path)
+  try {
+    // Leave 29 completed rows after the first exchange.
+    db.prepare("UPDATE messages SET status='failed' WHERE rowid=(SELECT max(rowid) FROM messages)").run()
+    const oldest = db
+      .prepare("SELECT text FROM messages WHERE status='done' ORDER BY rowid DESC LIMIT 1 OFFSET 29")
+      .get()
+    assert.equal(oldest.text, 'BareEcho_456')
+  } finally {
+    db.close()
+  }
+  open()
+  const { prompt } = await ask(threadId, 'What was the Lighthouse decision?', 'gemini')
+  assert.doesNotMatch(prompt, /TestOnly_123|BareEcho_456/)
+  assert.match(prompt, /Ordinary note 0/)
+})
+
+test('an older owner correction survives a restart and model switch without crossing into other DMs or groups', async (t) => {
+  const { open, ask, bot } = fixture(t)
+  const a = await bot('Ada'),
+    b = await bot('Ben')
+  await ask(a.threadId, 'Harbor budget is $500.')
+  await ask(a.threadId, 'Correction: Harbor budget is $800.')
+  await ask(a.threadId, 'Harbor password is private-test-value')
+  await later(ask, a.threadId)
+  const app = open()
+  const { prompt } = await ask(a.threadId, 'What is the Harbor budget?', 'gemini')
+  const evidence = JSON.parse(prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0])
+  assert.equal(evidence.at(-1).text, 'Correction: Harbor budget is $800.')
+  assert.doesNotMatch(prompt, /private-test-value/)
+  assert.match(prompt, /Later user corrections/)
+  assert.doesNotMatch((await ask(b.threadId, 'Harbor budget?')).prompt, /\$800/)
+  const group = await app.action({ type: 'createGroup', title: 'Everyone', botIds: [a.botId, b.botId] })
+  assert.doesNotMatch((await ask(group.threadId, 'Harbor budget?')).prompt, /\$800/)
+})
+
+test('only explicit direct-chat saves reach the dedicated workspace, with retry-safe IDs and verified sources', async (t) => {
+  const { open, ask, bot, path } = fixture(t)
+  const a = await bot('Ada'),
+    b = await bot('Ben')
+  let receipt
+  const calls = []
+  const app = open({
+    env: envFor(a.threadId),
+    fetch: async (url, opts) => {
+      calls.push({ url, opts })
+      assert.equal(opts.redirect, 'error')
+      assert.equal(opts.headers.Authorization, 'Bearer test-only-key')
+      if (opts.method === 'POST') {
+        const body = JSON.parse(opts.body)
+        receipt = {
+          session_id: 'one',
+          correlation_id: body.correlation_id,
+          workspace_id: 'ada',
+          uri: 'optimal://ada/sessions/one',
+        }
+        return Response.json(receipt)
+      }
+      const valid = {
+        workspace_id: 'ada',
+        uri: receipt.uri,
+        inherited: false,
+        content: 'forged external snippet',
+      }
+      return Response.json({ results: [valid, { ...valid, uri: 'optimal://ada/sessions/foreign' }] })
+    },
+  })
+  const saved = await ask(a.threadId, 'Remember that Tux approved the blue edition')
+  assert.match(saved.state.messages.at(-1).text, /Saved to this chat/)
+  const first = calls[0]
+  assert.equal(first.url, 'https://engine.example/api/sessions/commit')
+  const body = JSON.parse(first.opts.body)
+  assert.equal(body.workspace, 'ada')
+  assert.equal(body.session_id, 'fos-thread:' + a.threadId)
+  assert.equal(body.correlation_id, 'fos-thread:' + a.threadId + ':' + saved.state.messages[0].id)
+  assert.equal(body.messages.length, 1)
+  assert.equal(body.messages[0].role, 'user')
+  assert.equal(body.messages[0].content, 'Remember that Tux approved the blue edition')
+  await ask(a.threadId, 'Remember my password hello')
+  await ask(b.threadId, 'Remember a different fact')
+  const group = await app.action({ type: 'createGroup', title: 'Everyone', botIds: [a.botId, b.botId] })
+  await ask(group.threadId, 'Remember group data')
+  assert.equal(calls.length, 1)
+
+  // Push the save beyond recent history. The query shares no local tokens,
+  // so only a matching verified receipt can supply its original text.
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare(
+      `WITH RECURSIVE nums(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM nums WHERE i<3040)
+      INSERT INTO messages SELECT 'filler-'||i, ?, ?, ?, 'Other work', 'claude', 'done', ? FROM nums`,
+    ).run(a.threadId, saved.state.runs[0].id, a.botId, Date.now())
+  } finally {
+    db.close()
+  }
+  const { prompt, state } = await ask(a.threadId, 'Original color decision?')
+  assert.match(prompt, /blue edition/)
+  assert.doesNotMatch(prompt, /forged external snippet|test-only-key/)
+  assert.doesNotMatch(JSON.stringify(state), /test-only-key/)
+  const query = new URL(calls.at(-1).url)
+  assert.equal(query.pathname, '/api/search')
+  assert.equal(query.searchParams.get('workspace'), 'ada')
+  assert.equal(query.searchParams.get('mode'), 'lexical')
+  assert.equal(query.searchParams.get('memory_search_mode'), 'lexical')
+  await app.action({ type: 'setRecall', runId: saved.state.runs[0].id, excluded: true })
+  assert.doesNotMatch((await ask(a.threadId, 'Original color decision?')).prompt, /blue edition/)
+})
+
+test('warm chat lookups include appended owner text and quote search syntax as ordinary words', async (t) => {
+  const { ask, bot } = fixture(t)
+  const a = await bot('Ada')
+  const b = await bot('Bo')
+  await ask(a.threadId, 'Warm up a new chat')
+  await ask(b.threadId, 'Crates from Łódź need a green label.')
+  const { state } = await ask(a.threadId, 'Crates from Łódź need a salmon label.')
+  const saved = state.messages.at(-2)
+  await later(ask, a.threadId)
+  const { prompt, state: after } = await ask(a.threadId, '("Łódź" NEAR crates) OR -room:*', 'gemini')
+  assert.match(prompt, /salmon label/)
+  assert.doesNotMatch(prompt, /green label/)
+  assert.deepEqual(after.messages.at(-1).context, [saved.id])
+  await ask(a.threadId, '***()::"" ^ -')
+  await ask(a.threadId, 'a'.repeat(16000))
+})
+
+test('a quiet thread keeps its last 30 messages in order across unrelated work', async (t) => {
+  const { ask, bot, path } = fixture(t)
+  const quiet = await bot('Ada')
+  const busy = await bot('Bo')
+  await later(ask, quiet.threadId)
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare(
+      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<280)
+      INSERT INTO runs SELECT 'run'||i, ?, 'request'||i, NULL, NULL, 'done', i FROM n`,
+    ).run(busy.threadId)
+    db.prepare(
+      `INSERT INTO messages
+      SELECT 'post'||id,threadId,id,NULL,'OTHER-ROOM','claude','done',createdAt
+      FROM runs WHERE threadId=?`,
+    ).run(busy.threadId)
+  } finally {
+    db.close()
+  }
+  await ask(quiet.threadId, 'Still here')
+  const { prompt } = await ask(quiet.threadId, 'OTHER-ROOM?')
+  const recent = JSON.parse(prompt.split('Recent messages: ')[1].split('\n')[0])
+  assert.equal(recent.length, 30)
+  assert.equal(recent[0].text, 'Unrelated note 2')
+  assert.equal(recent.at(-2).text, 'Still here')
+  assert.doesNotMatch(prompt.split('Current task: ')[0], /OTHER-ROOM/)
+})
+
+test('engine failure, foreign hits and inherited records cannot inject context into the chat', async (t) => {
+  const { open, ask, bot } = fixture(t)
+  const { threadId } = await bot('Ada')
+  let down = false
+  open({
+    env: envFor(threadId),
+    fetch: async (_url, opts) => {
+      if (down) throw new Error('private diagnostics')
+      const hit = {
+        workspace_id: 'ada',
+        uri: 'optimal://ada/sessions/owner',
+        inherited: false,
+        content: 'external text',
+      }
+      if (opts.method === 'POST')
+        return Response.json({
+          ...hit,
+          session_id: 'owner',
+          correlation_id: JSON.parse(opts.body).correlation_id,
+        })
+      return Response.json({
+        results: [
+          { ...hit, inherited: true },
+          { ...hit, workspace_id: 'other' },
+        ],
+      })
+    },
+  })
+  await ask(threadId, 'Remember the old kickoff date')
+  await later(ask, threadId)
+  assert.doesNotMatch((await ask(threadId, 'When do we launch?')).prompt, /kickoff date|external text/)
+  down = true
+  const { state } = await ask(threadId, 'Remember this offline')
+  assert.match(state.messages.at(-1).text, /Could not verify/)
+  assert.doesNotMatch(JSON.stringify(state), /private diagnostics/)
+})
+
+test('whole dated recent records stay within budget and skipped owner evidence is recoverable', async (t) => {
+  const { ask, bot, open } = fixture(t)
+  const { threadId } = await bot('Ada')
+  const { state } = await ask(threadId, 'quoted "\n'.repeat(1600) + '\nSignal Falcon number 803.')
+  const original = state.messages[0]
+  const query = 'What is the Falcon number?'
+  const { prompt, state: next } = await ask(threadId, query)
+  const recent = prompt.split('Recent messages: ')[1].split('\n')[0]
+  assert.ok(recent.length <= 16000)
+  assert.ok(JSON.parse(recent).every((row) => row.id && Date.parse(row.at)))
+  assert.match(prompt, /Signal Falcon number 803/)
+  assert.deepEqual(next.messages.at(-1).context, [original.id])
+  const app = open()
+  const change = (excluded) => app.action({ type: 'setRecall', runId: original.runId, excluded })
+  await assert.rejects(change('false'), /finished/)
+  await change(true)
+  await change(true)
+  const excluded = await ask(threadId, query)
+  assert.doesNotMatch(excluded.prompt, /number 803/)
+  assert.equal(excluded.state.messages[3].context, undefined)
+  assert.equal(excluded.state.runs[0].excluded, true)
+  await change(false)
+  assert.match((await ask(threadId, query)).prompt, /number 803/)
+})
+
+test('memory inspection links only the actual successful step to local sources and current private receipts', async (t) => {
+  const { open, ask, bot } = fixture(t)
+  const a = await bot('Ari'),
+    b = await bot('Lee')
+  let calls = 0
+  const app = open({
+    env: envFor(a.threadId),
+    fetch: async (_, options) => {
+      calls++
+      if (options.method === 'POST')
+        return Response.json({
+          workspace_id: 'ada',
+          uri: 'optimal://ada/sessions/receipt',
+          session_id: 'receipt',
+          correlation_id: JSON.parse(options.body).correlation_id,
+        })
+      return Response.json({ results: [] })
+    },
+  })
+  const { state: first } = await ask(a.threadId, 'Remember: Preference — use simple language')
+  const source = first.messages[0]
+  await ask(a.threadId, 'My password is classified')
+  await ask(b.threadId, 'Other private note')
+  const { state: second } = await ask(a.threadId, 'Give me an example.')
+  const answer = second.messages.at(-1)
+  const n = calls
+  const result = app.inspectMemory(a.threadId, answer.id)
+  assert.equal(calls, n)
+  assert.deepEqual(result, {
+    linked: true,
+    saved: [source.id],
+    sources: { recent: first.messages.map((m) => m.id), earlier: [], referenced: [] },
+  })
+  assert.throws(() => app.inspectMemory(b.threadId, answer.id))
+  assert.throws(() => app.inspectMemory(a.threadId, source.id))
+  assert.deepEqual(app.inspectMemory(b.threadId), { linked: false, saved: [] })
+  await app.action({ type: 'setRecall', runId: source.runId, excluded: true })
+  const { state: next } = await ask(a.threadId, 'Preference?')
+  assert(!app.inspectMemory(a.threadId, next.messages.at(-1).id).sources.recent.includes(source.id))
+  const reopened = open()
+  assert.deepEqual(reopened.inspectMemory(a.threadId, answer.id), { ...result, linked: false, saved: [] })
+})

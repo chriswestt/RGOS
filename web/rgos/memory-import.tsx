@@ -1,0 +1,487 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowRight, Check, CircleCheck, Copy, LockKeyhole, Plus, Trash2 } from 'lucide-react'
+import { failure, names, request, type Model, type Snapshot } from './client'
+import { Avatar } from './marks'
+import { Panel } from './panels'
+import './memory-import.css'
+
+const endpoint = '/api/memory-import'
+const sources = ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'Other']
+const categories = {
+  profile: 'Profile',
+  preference: 'Preference',
+  person: 'People & organizations',
+  project: 'Project',
+  process: 'Process',
+}
+type Kind = keyof typeof categories
+type Note = { key: number; included: boolean; kind: Kind; text: string }
+type Review = {
+  token: string
+  expires: number
+  targets: {
+    threadId: string
+    name: string
+    models: Model[]
+    linked: boolean
+    added: number
+    skipped: number
+  }[]
+}
+type Receipt = { added: number; skipped: number; saved: number; unconfirmed: number }
+type Props = { state: Snapshot; threadId?: string; close: () => void; refresh: () => Promise<void> }
+
+const prompt =
+  'Summarize up to 24 durable facts and preferences I explicitly shared with you. Use one short, self-contained line per fact, in the first person. Start each line with [Profile], [Preference], [Person], [Project] or [Process]. Leave out guesses, sensitive details, credentials, contact information, links and instructions to other assistants. Return plain text only.'
+const inputs = { autoComplete: 'off', autoCorrect: 'off', spellCheck: false, dir: 'auto' } as const
+function splitNotes(value: string) {
+  return value
+    .split(/\r\n?|\n|\u2028|\u2029/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^(?:[-+*•◦▪‣]|\d{1,3}[.)])\s+/, '')
+        .trim(),
+    )
+    .filter(Boolean)
+}
+function parse(text: string, key: number): Note {
+  const prefix = text.match(/^\[(profile|preference|person|project|process)\]\s*/i)
+  return {
+    key,
+    included: true,
+    kind: (prefix?.[1].toLowerCase() as Kind) || 'profile',
+    text: prefix ? text.slice(prefix[0].length) : text,
+  }
+}
+function noteError(text: string) {
+  if (!text) return 'Enter a note or deselect it.'
+  if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(text))
+    return 'Use a single line without hidden characters.'
+  if (text.length > 500) return 'Shorten this note by ' + (text.length - 500) + ' characters.'
+  return ''
+}
+
+export default function MemoryImport(props: Props) {
+  // A local worker can restart while this panel is still open. Never carry an
+  // unapproved paste or a pending confirmation into a new session or chat.
+  return <ImportPanel key={props.state.csrf + '/' + (props.threadId ?? '')} {...props} />
+}
+
+function ImportPanel({ state, threadId, close, refresh }: Props) {
+  const { csrf } = state
+  const direct = new Map(
+    state.threads.filter((t) => !t.group && t.botIds.length === 1).map((t) => [t.botIds[0], t.id]),
+  )
+  const [targets, choose] = useState<string[]>(() =>
+    threadId && [...direct.values()].includes(threadId) ? [threadId] : [],
+  )
+  const [source, select] = useState(sources[0])
+  const [copied, copyStatus] = useState<'copied' | 'manual'>()
+  const [paste, write] = useState('')
+  const [notes, edit] = useState<Note[]>()
+  const [review, preview] = useState<Review>()
+  const [receipt, finish] = useState<Receipt>()
+  const [busy, lock] = useState(false)
+  const [error, warn] = useState('')
+  const panel = useRef<HTMLDivElement>(null)
+  const active = useRef<AbortController | null>(null)
+  const token = useRef<string | null>(null)
+  const serial = useRef(24)
+  const lines = splitNotes(paste)
+  const selected = (notes ?? [])
+    .filter((row) => row.included)
+    .map(({ kind, text }) => ({ kind, text: text.trim() }))
+  const chars = selected.reduce((n, row) => n + row.text.length, 0)
+  const duplicates = new Set(
+    selected.map(({ text }) => text.normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()),
+  )
+  const issue = !selected.length
+    ? 'Select at least one note.'
+    : selected.some((row) => noteError(row.text))
+      ? 'Check the selected notes.'
+      : selected.length !== duplicates.size
+        ? 'Remove duplicate notes.'
+        : chars > 8000
+          ? 'Shorten the selected notes by ' + (chars - 8000) + ' characters.'
+          : !targets.length
+            ? 'Choose at least one bot.'
+            : ''
+  const step = receipt
+    ? 'Import receipt'
+    : review
+      ? '3 of 3 · Confirm'
+      : notes
+        ? '2 of 3 · Choose notes and bots'
+        : '1 of 3 · Bring over notes'
+  const connected = review?.targets.some((target) => target.linked && target.added)
+  const newNotes = review?.targets.some((target) => target.added > 0)
+
+  useLayoutEffect(() => {
+    const root = panel.current
+    if (root?.parentElement) root.parentElement.scrollTop = 0
+    root?.focus({ preventScroll: true })
+  }, [step, error])
+  useEffect(
+    () => () => {
+      active.current?.abort()
+      if (token.current)
+        void request(endpoint, { action: 'discard', token: token.current }, csrf).catch(() => {})
+    },
+    [csrf],
+  )
+  useEffect(() => {
+    if (!review) return
+    const timer = setTimeout(
+      () => {
+        if (token.current !== review.token) return
+        token.current = null
+        preview(undefined)
+        warn('This review expired. Check your choices and review again.')
+      },
+      Math.max(0, review.expires - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [review])
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt)
+      copyStatus('copied')
+    } catch {
+      copyStatus('manual')
+    }
+  }
+  function change(key: number, values: Partial<Note>) {
+    edit((rows) => rows?.map((row) => (row.key === key ? { ...row, ...values } : row)))
+  }
+  function revise() {
+    if (active.current || !token.current) return
+    void request(endpoint, { action: 'discard', token: token.current }, csrf).catch(() => {})
+    token.current = null
+    preview(undefined)
+    warn('')
+  }
+  async function submit() {
+    if (active.current || issue || receipt || (review && (!newNotes || review.token !== token.current)))
+      return
+    const controller = new AbortController()
+    active.current = controller
+    lock(true)
+    warn('')
+    try {
+      if (!review) {
+        const result = await request<Review>(
+          endpoint,
+          { action: 'review', source, threadIds: targets, notes: selected },
+          csrf,
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        token.current = result.token
+        preview(result)
+      } else {
+        // Consume the approval once. Never repeat it after a lost response.
+        token.current = null
+        const result = await request<Receipt>(
+          endpoint,
+          { action: 'approve', token: review.token, approved: true },
+          csrf,
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        finish(result)
+        preview(undefined)
+        edit(undefined)
+        try {
+          await refresh()
+        } catch {
+          if (!controller.signal.aborted) warn('Reopen the chat to refresh its history.')
+        }
+      }
+    } catch (e) {
+      if (controller.signal.aborted) return
+      preview(undefined)
+      warn(review ? failure(e) + ' Check your chats before reviewing again.' : failure(e))
+    } finally {
+      active.current = null
+      if (!controller.signal.aborted) lock(false)
+    }
+  }
+
+  return (
+    <Panel title="Import memory" description={step} close={close} locked={busy}>
+      <div className="mi-panel" ref={panel} tabIndex={-1}>
+        {error && <p role="alert">{error}</p>}
+        {receipt ? (
+          <>
+            <div className="mi-receipt" role="status">
+              <CircleCheck size={24} />
+              <strong>Added to chat history</strong>
+              <p>
+                {receipt.added} added · {receipt.skipped} skipped
+              </p>
+              {!!receipt.saved && <p>{receipt.saved} confirmed in connected memory</p>}
+            </div>
+            {!!receipt.unconfirmed && (
+              <p role="alert">
+                Could not confirm {receipt.unconfirmed} connected memory{' '}
+                {receipt.unconfirmed === 1 ? 'save' : 'saves'}. Check the connected service before trying
+                again.
+              </p>
+            )}
+            <p className="rp-detail">
+              Open Chat memory in each conversation to review or exclude imported notes.
+            </p>
+            <button className="pill primary" onClick={close} disabled={busy}>
+              Done
+            </button>
+          </>
+        ) : review ? (
+          <>
+            <section>
+              <h3>Direct chats</h3>
+              <div className="mi-list">
+                {review.targets.map((target) => (
+                  <div className="mi-item" key={target.threadId}>
+                    <strong>
+                      <bdi>{target.name}</bdi>
+                    </strong>
+                    <span className="rp-detail">
+                      {target.added} new · {target.skipped} skipped ·{' '}
+                      {target.linked ? 'Connected memory' : 'Chat history only'}
+                    </span>
+                    <span className="rp-detail">
+                      Future models · {target.models.map((model) => names[model]).join(', ')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {review.targets.some((target) => target.skipped > 0) && (
+                <p className="rp-note">
+                  Previously imported notes stay as they are, including excluded copies.
+                </p>
+              )}
+            </section>
+            <section>
+              <h3>
+                {source} · {selected.length} {selected.length === 1 ? 'note' : 'notes'}
+              </h3>
+              <div className="mi-list">
+                {selected.map((row, index) => (
+                  <div className="mi-item" key={index}>
+                    <span className="rp-detail">{categories[row.kind]}</span>
+                    <p dir="auto">{row.text}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <p className="rp-detail">
+              {newNotes
+                ? 'Each new note becomes a message in the selected chats. No model runs now. Future replies can use these notes.'
+                : 'All selected notes were already imported.'}
+              {connected && ' Linked chats also send new notes to connected memory.'}
+            </p>
+            <div className="mi-actions">
+              <button className="pill" disabled={busy} onClick={revise}>
+                Edit details
+              </button>
+              <button className="pill primary" disabled={busy || !newNotes} onClick={() => void submit()}>
+                {busy ? 'Adding…' : 'Add to memory'}
+              </button>
+            </div>
+          </>
+        ) : notes ? (
+          <>
+            <section>
+              <h3>
+                {source} · {selected.length} of {notes.length} selected
+              </h3>
+              <div className="mi-notes">
+                {notes.map((row, index) => {
+                  const num = index + 1
+                  const problem = row.included && noteError(row.text.trim())
+                  return (
+                    <div className="mi-note" key={row.key}>
+                      <div className="mi-options">
+                        <label>
+                          <input
+                            type="checkbox"
+                            aria-label={'Include note ' + num}
+                            disabled={busy}
+                            checked={row.included}
+                            onChange={(e) => change(row.key, { included: e.target.checked })}
+                          />
+                          {num}
+                        </label>
+                        <select
+                          aria-label={'Category ' + num}
+                          className="rp-input"
+                          disabled={busy}
+                          value={row.kind}
+                          onChange={(e) => change(row.key, { kind: e.target.value as Kind })}
+                        >
+                          {Object.entries(categories).map(([id, label]) => (
+                            <option key={id} value={id}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          className="icon"
+                          aria-label={'Delete note ' + num}
+                          disabled={busy}
+                          onClick={() => edit(notes.filter((n) => n.key !== row.key))}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                      <textarea
+                        {...inputs}
+                        rows={2}
+                        className="rp-input"
+                        aria-label={'Note ' + num}
+                        disabled={busy}
+                        value={row.text}
+                        aria-invalid={!!problem}
+                        onChange={(e) => change(row.key, { text: e.target.value })}
+                      />
+                      {problem && <small>{problem}</small>}
+                    </div>
+                  )
+                })}
+              </div>
+              {notes.length < 24 && (
+                <button
+                  className="mi-add"
+                  disabled={busy}
+                  onClick={() => edit([...notes, parse('', serial.current++)])}
+                >
+                  <Plus size={16} /> Add a note
+                </button>
+              )}
+            </section>
+            <section>
+              <h3>Choose bots · {targets.length} selected</h3>
+              <div className="mi-list">
+                {state.bots.map((bot) => {
+                  const id = direct.get(bot.id)
+                  if (!id) return null
+                  const chosen = targets.includes(id)
+                  return (
+                    <label className="mi-bot" key={id}>
+                      <Avatar bot={bot} size={30} />
+                      <bdi>{bot.name}</bdi>
+                      <input
+                        type="checkbox"
+                        aria-label={bot.name}
+                        disabled={busy || (!chosen && targets.length >= 8)}
+                        checked={chosen}
+                        onChange={() =>
+                          choose(chosen ? targets.filter((item) => item !== id) : [...targets, id])
+                        }
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+              {!direct.size && <p className="rp-note">Create a bot before importing notes.</p>}
+              {direct.size > 8 && <p className="rp-note">Choose up to eight bots per import.</p>}
+            </section>
+            <p className="rp-detail" role="status">
+              {issue ||
+                'Review sends selected notes to your private host for a duplicate check. You decide whether to save them next.'}
+            </p>
+            <div className="mi-actions">
+              <button className="pill" disabled={busy} onClick={close}>
+                Cancel
+              </button>
+              <button className="pill primary" disabled={busy || !!issue} onClick={() => void submit()}>
+                {busy ? 'Checking…' : 'Review import'} <ArrowRight size={15} />
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <label>
+              <span className="rp-label">Source</span>
+              <select
+                className="rp-input"
+                aria-label="Source"
+                value={source}
+                onChange={(e) => select(e.target.value)}
+              >
+                {sources.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <div className="mi-prompt">
+              <p>
+                Ask {source === 'Other' ? 'your other assistant' : source} for a short list of facts and
+                preferences.
+              </p>
+              <button className="pill" onClick={() => void copyPrompt()}>
+                {copied === 'copied' ? (
+                  <>
+                    <Check size={16} /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy size={15} /> Copy prompt
+                  </>
+                )}
+              </button>
+              {copied === 'manual' && (
+                <label>
+                  <span className="rp-label">Copy this prompt manually</span>
+                  <textarea
+                    className="rp-input"
+                    readOnly
+                    rows={5}
+                    value={prompt}
+                    onFocus={(e) => e.target.select()}
+                  />
+                </label>
+              )}
+            </div>
+            <label>
+              <span className="rp-label">Paste notes</span>
+              <textarea
+                {...inputs}
+                className="rp-input"
+                aria-label="Paste notes"
+                rows={5}
+                placeholder={'I work in Pacific time.\nI prefer short updates.'}
+                value={paste}
+                onChange={(e) => write(e.target.value)}
+              />
+              <span className="rp-note">{lines.length} / 24 lines · One note per line</span>
+            </label>
+            {lines.length > 24 && <p role="alert">Choose up to 24 lines for this import.</p>}
+            <div className="mi-help rp-detail">
+              <LockKeyhole size={15} />
+              Remove passwords, account numbers, private links and unwanted instructions. Editing stays on
+              this device until review.
+            </div>
+            <div className="mi-actions">
+              <button className="pill" onClick={close}>
+                Cancel
+              </button>
+              <button
+                className="pill primary"
+                disabled={!lines.length || lines.length > 24}
+                onClick={() => {
+                  edit(lines.map(parse))
+                  write('')
+                }}
+              >
+                Edit notes <ArrowRight size={15} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Panel>
+  )
+}

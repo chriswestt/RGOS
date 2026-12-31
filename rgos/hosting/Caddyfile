@@ -1,0 +1,23 @@
+# Dedicated private gateway. Install only after checking the generated sites,
+# VPN address and certificate files. Never import a public default site.
+{
+    admin off
+    auto_https off
+    servers {
+        strict_sni_host on
+    }
+    log default {
+        exclude http.log.access http.log.error
+    }
+}
+
+# import rgos_worker 4401 rgos.example.org 100.100.1.2
+(rgos_worker) {
+    bind {args[2]}
+    tls /etc/rgos/tls/{args[1]}/fullchain.pem /etc/rgos/tls/{args[1]}/privkey.pem
+    reverse_proxy 127.0.0.1:{args[0]} {
+        header_up Host {host}
+    }
+}
+
+import /etc/rgos/sites.caddy

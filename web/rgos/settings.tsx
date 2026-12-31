@@ -1,0 +1,909 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
+import { Select } from '@base-ui/react/select'
+import {
+  BellRing,
+  Check,
+  Bot as BotIcon,
+  ChartNoAxesColumn,
+  ChevronDown,
+  ChevronRight,
+  Command,
+  Copy,
+  CornerDownLeft,
+  Import,
+  LogOut,
+  Mic,
+  Monitor,
+  Palette,
+  Plus,
+  Search,
+  Settings as Cog,
+  ShieldCheck,
+  UserRound,
+  Vault,
+} from 'lucide-react'
+import { currentPushState, turnOnPush, turnOffPush, PUSH_LINES, type PushState } from '@/pwa/push'
+import { onUpdateReady, swRegistration, updateWaiting } from '@/pwa/register'
+import { localAlerts, localAlertState, testLocalAlert, toggleLocalAlerts } from './notifications'
+import {
+  models,
+  names,
+  request,
+  failure,
+  type Action,
+  type Model,
+  type Bot,
+  type Snapshot,
+  type Thread,
+} from './client'
+import { ProviderLogo } from './marks'
+import { lastAttempt } from './provider-outcome'
+import { setGroupColor, setPreferences, swatches, usePreferences } from './preferences'
+import { Frame, Switch } from './panels'
+import { AlertControls } from './alert-controls'
+import { PhoneSettings } from './phone'
+import { Team } from './team'
+import Readiness from './readiness'
+import { RecoverySettings } from './draft-recovery'
+import {
+  canChooseInput,
+  listInputs,
+  recordingInput,
+  selectRecordingInput,
+  type RecordingInput,
+} from './microphone'
+import type { DraftBook } from './draft-book'
+import { TaskUsage } from './usage'
+import { PlanUsage } from './plan-usage'
+import { FindSettings, type SettingsTab } from './settings-find'
+import { SignedInDevices } from './sessions'
+import './settings.css'
+
+declare const __RGOS_VERSION__: string
+
+function Choice<T extends string>({
+  label,
+  value,
+  options,
+  change,
+}: {
+  label: string
+  value: T
+  options: ReadonlyArray<readonly [string, T]>
+  change: (value: T) => void
+}) {
+  return (
+    <div className="rp-row">
+      <span className="rp-grow">{label}</span>
+      <Select.Root<T>
+        value={value}
+        onValueChange={(next) => {
+          if (next) change(next)
+        }}
+      >
+        <Select.Trigger aria-label={label} className="rp-select">
+          {value.startsWith('#') && <span className="rp-dot" style={{ background: value }} />}
+          {options.find(([, id]) => id === value)?.[0]} <ChevronDown size={15} />
+        </Select.Trigger>
+        <Select.Portal>
+          <Select.Positioner align="end" sideOffset={5} alignItemWithTrigger={false} className="rp-position">
+            <Select.Popup className="rp-menu">
+              <Select.List>
+                {options.map(([title, id]) => (
+                  <Select.Item className="rp-option" key={id} value={id}>
+                    {id.startsWith('#') && <span className="rp-dot" style={{ background: id }} />}
+                    <Select.ItemText>{title}</Select.ItemText>
+                    <Select.ItemIndicator>
+                      <Check size={15} />
+                    </Select.ItemIndicator>
+                  </Select.Item>
+                ))}
+              </Select.List>
+            </Select.Popup>
+          </Select.Positioner>
+        </Select.Portal>
+      </Select.Root>
+    </div>
+  )
+}
+function Section({ title, children, phone }: { title: string; children: ReactNode; phone?: boolean }) {
+  return (
+    <section className="rp-section" data-phone={phone} data-setting={title}>
+      <h3 tabIndex={-1}>{title}</h3>
+      <div className="rp-card">{children}</div>
+    </section>
+  )
+}
+
+function About() {
+  const [copy, setCopy] = useState<'busy' | 'manual' | 'copied'>()
+  const manual = useRef<HTMLInputElement>(null)
+  const [registration, setRegistration] = useState<ServiceWorkerRegistration>()
+  const [update, setUpdate] = useState<'checking' | 'ready' | 'current' | 'failed'>()
+  useEffect(() => {
+    let active = true
+    const off = onUpdateReady(() => setUpdate('ready'))
+    void swRegistration().then((reg) => {
+      const url = new URL('/sw.js', location.origin).href
+      if (active && reg?.active?.scriptURL === url && navigator.serviceWorker.controller?.scriptURL === url) {
+        setRegistration(reg)
+        if (reg.waiting) setUpdate('ready')
+      }
+    }).catch(() => {})
+    return () => {
+      active = false
+      off()
+    }
+  }, [])
+  useEffect(() => {
+    if (copy === 'manual') {
+      manual.current?.focus()
+      manual.current?.select()
+      manual.current?.closest('.rg-about')?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [copy])
+  async function copyVersion() {
+    setCopy('busy')
+    try {
+      await navigator.clipboard.writeText(__RGOS_VERSION__)
+      setCopy('copied')
+    } catch {
+      setCopy('manual')
+    }
+  }
+  useEffect(() => {
+    if (!registration || update !== 'checking') return
+    let active = true
+    let installing: ServiceWorker | null = null
+    function changed() {
+      if (!active) return
+      if (updateWaiting() || registration?.waiting) setUpdate('ready')
+      else if (installing?.state === 'redundant') setUpdate('failed')
+      else if (!installing || installing.state === 'activated') setUpdate('current')
+    }
+    void registration.update().then(() => {
+      if (!active) return
+      installing = registration.installing
+      installing?.addEventListener('statechange', changed)
+      changed()
+    }).catch(() => {
+      if (active) setUpdate('failed')
+    })
+    return () => {
+      active = false
+      installing?.removeEventListener('statechange', changed)
+    }
+  }, [registration, update])
+  return (
+    <Section title="About">
+      <div className="rp-row rg-about">
+        <div className="rp-grow">
+          <span>App version</span>
+          {copy === 'manual' ? (
+            <input ref={manual} readOnly aria-label="Version to copy" value={__RGOS_VERSION__}
+              onClick={(e) => e.currentTarget.select()} />
+          ) : <span className="rp-detail">{__RGOS_VERSION__}</span>}
+          <span className="rp-detail" role="status">
+            {copy === 'manual' ? 'Select the version and copy it manually.' : copy === 'copied' ? 'Version copied.' : ''}
+          </span>
+        </div>
+        <button type="button" className="icon" title="Copy version" aria-label="Copy version"
+          disabled={copy === 'busy'} onClick={copyVersion}>
+          {copy === 'copied' ? <Check size={16} /> : <Copy size={16} />}
+        </button>
+      </div>
+      {registration && (
+        <div className="rp-row rg-about">
+          <div className="rp-grow">
+            <button type="button" disabled={update === 'checking' || update === 'ready'}
+              onClick={() => setUpdate('checking')}>Check for updates</button>
+            <span className="rp-detail" role="status">
+              {update === 'ready' ? 'Close Settings and choose Update available.'
+                : update === 'checking' ? 'Checking this host…'
+                  : update === 'failed' ? 'Couldn’t check this host. Try again.'
+                    : update === 'current' ? 'No newer app version found on this host.'
+                      : 'Checks the web app on this host.'}
+            </span>
+          </div>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function Microphone() {
+  const [input, setInput] = useState(recordingInput)
+  const [devices, setDevices] = useState<RecordingInput[]>()
+  const [error, warn] = useState('')
+  const [checking, wait] = useState(false)
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => pending.current?.abort(), [])
+  if (!canChooseInput() && !input) return null
+  const missing = input && devices && !devices.some((device) => device.id === input.id)
+  async function check(grant = false) {
+    if (pending.current || document.hidden) return
+    const controller = new AbortController()
+    pending.current = controller
+    const signal = controller.signal
+    const hide = () => {
+      if (!document.hidden) return
+      controller.abort()
+      pending.current = null
+      wait(false)
+    }
+    document.addEventListener('visibilitychange', hide, { signal })
+    wait(true)
+    warn('')
+    try {
+      const inputs = await listInputs(grant, signal)
+      if (signal.aborted) return
+      setDevices(inputs)
+      if (grant && !inputs.length) warn('No named microphones available. Check your browser and audio settings.')
+    } catch {
+      if (!signal.aborted) warn('Couldn’t check microphones. Review browser permissions and try again.')
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null
+        if (!signal.aborted) wait(false)
+      }
+      controller.abort()
+    }
+  }
+  function choose(device?: RecordingInput) {
+    selectRecordingInput(device)
+    setInput(device)
+  }
+  return (
+    <Section title="Recording microphone">
+      <div className="rp-row rg-input-check">
+        <Mic size={17} />
+        <span className="rp-grow" role="status">
+          <bdi>{input?.name ?? 'System default'}</bdi>
+          {missing && <span className="rp-detail">Unavailable. Choose another input before recording.</span>}
+        </span>
+        <button type="button" disabled={checking} onClick={() => void check()}>
+          {checking ? 'Checking…' : 'Check devices'}
+        </button>
+      </div>
+      {(!!devices?.length || input) && (
+        <div className="rg-input-options" role="group" aria-label="Recording microphone">
+          {[undefined, ...(devices ?? (input ? [input] : []))].map((device) => (
+            <label key={device ? 'mic-' + device.id : 'system'}>
+              <input
+                name="recording-input"
+                type="radio"
+                checked={device?.id === input?.id}
+                disabled={checking}
+                onChange={() => choose(device)}
+              />
+              <bdi>{device?.name ?? 'System default'}</bdi>
+            </label>
+          ))}
+        </div>
+      )}
+      {devices?.length === 0 && (
+        <div className="rp-row rg-input-grant">
+          <span className="rp-detail">
+            Your browser may hide device names. Allow access to briefly open the system microphone and check
+            again. No audio is recorded.
+          </span>
+          <button type="button" className="pill" disabled={checking} onClick={() => void check(true)}>
+            Allow microphone access
+          </button>
+        </div>
+      )}
+      {error && <div className="rp-row" role="alert">{error}</div>}
+      <div className="rp-row">
+        <span className="rp-detail">
+          This microphone is used for voice notes until you reload the tab. Browser dictation, live
+          transcripts and calls use the system input.
+        </span>
+      </div>
+    </Section>
+  )
+}
+
+function Appearance({ thread, state, edit }: Pick<SettingsProps, 'thread' | 'state' | 'edit'>) {
+  const p = usePreferences()
+  const bot = state.bots.find((item) => item.id === thread?.botIds[0])
+  return (
+    <>
+      <Section title="Appearance">
+        <Choice
+          label="Theme"
+          value={p.theme}
+          options={
+            [
+              ['Dark', 'dark'],
+              ['Light', 'light'],
+              ['System', 'system'],
+            ] as const
+          }
+          change={(theme) => setPreferences({ theme })}
+        />
+        <Choice
+          label="Accent"
+          value={p.accent}
+          options={[['Bot color', 'bot'], ...swatches]}
+          change={(accent) => setPreferences({ accent })}
+        />
+        <Choice
+          label="Text size"
+          value={p.textSize}
+          options={
+            [
+              ['Small', 'small'],
+              ['Default', 'default'],
+              ['Large', 'large'],
+            ] as const
+          }
+          change={(textSize) => setPreferences({ textSize })}
+        />
+        {thread && (
+          <>
+            {thread.group ? (
+              <Choice
+                label="Group color"
+                value={p.groupColors[thread.id] || 'auto'}
+                options={[['First bot', 'auto'], ...swatches]}
+                change={(hex) => setGroupColor(thread.id, hex)}
+              />
+            ) : bot ? (
+              <button
+                className="rp-row"
+                type="button"
+                aria-label="Change bot color"
+                onClick={() => edit(bot)}
+              >
+                <Palette size={16} />
+                <span className="rp-grow">Bot color</span>
+                <span className="rp-chat-name" dir="auto">
+                  {bot.name}
+                </span>
+                <ChevronRight size={15} />
+              </button>
+            ) : null}
+            <div className="rp-chat-preview" role="img" aria-label="Chat color preview">
+              <span>Reply</span>
+              <strong>Your message</strong>
+            </div>
+          </>
+        )}
+      </Section>
+      <p className="rp-tip">
+        Accent sets the color of app controls. Your messages and Send button use{' '}
+        {thread?.group ? 'this group’s color on this device.' : 'the bot’s color.'}
+      </p>
+      <Section title="Input">
+        <div className="rp-row">
+          <span className="rp-grow">Render Markdown in composer</span>
+          <Switch label="Render Markdown in composer" value={p.previewMarkdown} change={()=>setPreferences({previewMarkdown:!p.previewMarkdown})}/>
+        </div>
+        <div className="rp-row">
+          <span className="rp-grow">Check spelling while typing</span>
+          <Switch
+            label="Check spelling while typing"
+            value={p.spellcheck}
+            change={() => setPreferences({ spellcheck: !p.spellcheck })}
+          />
+        </div>
+        <div className="rp-row">
+          <span className="rp-grow">
+            Send message with{' '}
+            <span className="rp-keys">
+              <kbd>
+                <Command size={11} />
+              </kbd>
+              <kbd>
+                <CornerDownLeft size={11} />
+              </kbd>
+            </span>
+          </span>
+          <Switch
+            label="Send message with Command and Enter"
+            value={p.cmdEnter}
+            change={() => setPreferences({ cmdEnter: !p.cmdEnter })}
+          />
+        </div>
+      </Section>
+    </>
+  )
+}
+
+const tabs = [
+  ['General', Cog],
+  ['Account', UserRound],
+  ['Usage', ChartNoAxesColumn],
+  ['Bots', BotIcon],
+  ['Permissions', ShieldCheck],
+  ['Connections', Vault],
+] as const
+type Tab = SettingsTab | 'Find settings'
+type SettingsProps = {
+  importMemory: () => void
+  thread?: Thread
+  action: Action
+  drafts: DraftBook
+  group: () => void
+  shortcuts:()=>void
+  select: (id: string, focus?: { id: string; fromPanel?: boolean }) => void
+  state: Snapshot
+  close: () => void
+  connect: (id?: Model | 'computer') => void
+  edit: (bot?: Bot) => void
+}
+
+function Usage({ state, select }: Pick<SettingsProps, 'state' | 'select'>) {
+  const free = state.storage?.freeBytes
+  return (
+    <>
+      <TaskUsage state={state} select={select} />
+      <Section title="Chat server">
+        <div className="rp-row">
+          <span className="rp-grow">Free storage</span>
+          {free == null ? 'Unavailable' : (free / 2 ** 30).toFixed(1) + ' GiB'}
+        </div>
+      </Section>
+      <p className="rp-tip">
+        Task counts come from this workspace. Open General for subscription limits.
+      </p>
+    </>
+  )
+}
+
+// A paired phone can retain an expired PushSubscription after a 404/410,
+// or one from an earlier pairing. Do not re-post it or renew automatically.
+async function releaseStaleSubscription() {
+  try {
+    const manager = (await swRegistration())?.pushManager
+    if (!manager) throw Error()
+    const previous = await manager.getSubscription()
+    if (previous) {
+      await previous.unsubscribe()
+      if (await manager.getSubscription()) throw Error()
+    }
+  } catch {
+    throw Error('Couldn’t renew alerts. Check notification settings and try again.')
+  }
+}
+
+export default function Settings({
+  importMemory,
+  thread,
+  action,
+  state,
+  close,
+  connect,
+  edit,
+  select,
+  group,
+  shortcuts,
+  drafts,
+}: SettingsProps) {
+  const [tab, setTab] = useState<Tab>('General')
+  const page = useRef<HTMLDivElement>(null)
+  const [checks, showChecks] = useState(false)
+  useEffect(() => {
+    function find(event: KeyboardEvent) {
+      const popup = page.current?.closest('.rp-settings')
+      if (!popup || !(event.target instanceof Element) || event.target.closest('[role="dialog"]') !== popup) return
+      if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'f') return
+      event.preventDefault()
+      setTab('Find settings')
+      page.current?.querySelector<HTMLInputElement>('.pref-searchbar input')?.select()
+    }
+    document.addEventListener('keydown', find)
+    return () => document.removeEventListener('keydown', find)
+  }, [])
+  function locate({ tab, section }: { tab: SettingsTab; section?: string }) {
+    // Give the dialog a stable target before removing the focused search
+    // result. Otherwise its focus manager can steal focus from the new page.
+    const trigger = page.current?.closest('.rp-settings')?.querySelector<HTMLElement>('.pref-find-button')
+    trigger?.focus({ preventScroll: true })
+    setTab(tab)
+    requestAnimationFrame(() => {
+      if (trigger && document.activeElement !== trigger) return
+      const selector = section === 'limits' ? '.pu-section h3' : '[data-setting="' + section + '"] > h3'
+      const heading = page.current?.querySelector<HTMLElement>(selector) ??
+        page.current?.querySelector<HTMLElement>('.rp-title')
+      if (!heading) return
+      heading.focus({ preventScroll: true })
+      heading.scrollIntoView({ block: 'start' })
+    })
+  }
+  function jump(target: Tab | 'Phone') {
+    showChecks(false)
+    if (target !== 'Phone') setTab(target)
+    // Wait for the nested popup to restore focus before moving to setup.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const item = page.current?.querySelector<HTMLElement>(
+          target === 'Phone' ? '[data-phone] button' : '.rp-title',
+        )
+        item?.focus({ preventScroll: true })
+        item?.scrollIntoView({ block: 'center' })
+      }),
+    )
+  }
+  const local = localAlerts(state)
+  const [device, setPush] = useState<PushState>()
+  // A successful registration can arrive before the host's next snapshot.
+  // Trust it only for this render's snapshot, without retaining chat history.
+  const [registered, markRegistered] = useState<WeakSet<Snapshot>>()
+  const reconnectPhone = state.phoneAlerts === false && device === 'on'
+  const reconnectHost = state.sessionAlerts === false && device === 'on' && !registered?.has(state)
+  const push = reconnectPhone || reconnectHost ? 'off' : device
+  const [testResult, setTestResult] = useState('')
+  const [error, setError] = useState('')
+  const [working, setWorking] = useState(false)
+  const [confirmLogout, showLogout] = useState(false)
+  const signOut = useRef<HTMLButtonElement>(null)
+  function cancelLogout() {
+    showLogout(false)
+    setError('')
+    requestAnimationFrame(() => signOut.current?.focus({ preventScroll: true }))
+  }
+  useEffect(() => {
+    let current = true
+    function check() {
+      if (!current) return
+      void (local ? localAlertState() : currentPushState())
+        .then((value) => {
+          if (current) setPush(value)
+        })
+        .catch((e) => {
+          if (current) setError(failure(e))
+        })
+    }
+    check()
+    window.addEventListener('focus', check)
+    if (local) {
+      window.addEventListener('storage', check)
+      void navigator.serviceWorker?.ready.then(check).catch(() => {})
+    }
+    return () => {
+      current = false
+      window.removeEventListener('focus', check)
+      window.removeEventListener('storage', check)
+    }
+  }, [local, state.phoneAlerts, state.sessionAlerts])
+  const unavailable = push === 'needs-home-screen' || push === 'unsupported' || push === 'denied'
+  async function testAlert() {
+    if ((!local && state.phoneAlerts === undefined) || working || push !== 'on') return
+    setWorking(true)
+    setTestResult('')
+    try {
+      if (local) await testLocalAlert(state)
+      else await request('/api/v1/notifications/push/test', {}, state.csrf)
+      setTestResult('Test sent. Check this device’s notifications. Delivery isn’t confirmed here.')
+    } catch {
+      setTestResult('Couldn’t show the test. Check browser and system notification settings.')
+    } finally {
+      setWorking(false)
+    }
+  }
+  const perform = async (logout = false) => {
+    if (working) return
+    setWorking(true)
+    setError('')
+    setTestResult('')
+    try {
+      if (logout) {
+        if (push === 'on' || push === 'denied') {
+          try {
+            setPush(await turnOffPush())
+          } catch (error) {
+            if (state.phoneAlerts === undefined && !state.sessionControls) throw error
+          }
+        }
+        await request('/api/logout', {}, state.csrf)
+        await drafts.disable()
+        location.reload()
+      } else if (local) {
+        setPush(await toggleLocalAlerts(push !== 'on'))
+      } else if (push === 'on') {
+        setPush(await turnOffPush())
+        markRegistered(undefined)
+      } else if (state.publicKey) {
+        if (reconnectPhone) await releaseStaleSubscription()
+        const next = await turnOnPush(state.publicKey)
+        markRegistered(next === 'on' && state.sessionAlerts === false ? new WeakSet([state]) : undefined)
+        setPush(next)
+      }
+    } catch (e) {
+      setError(failure(e))
+    } finally {
+      setWorking(false)
+    }
+  }
+  const nativeMac = local && /\bRGOSMac\/1\b/.test(navigator.userAgent)
+  const notifications = nativeMac ? (
+    <Section title="Notifications">
+      <div className="rp-row">
+        <span className="rp-grow">
+          Mac task alerts
+          <span className="rp-detail">
+            {state.macAlerts
+              ? 'Choose which chats can notify you, hide names and test a recent chat. Keep RGOS running when you close the window.'
+              : 'This server was started separately. Quit that server and reopen RGOS to enable Mac alerts.'}
+          </span>
+        </span>
+        {state.macAlerts && (
+          <button type="button" className="pill" data-mac-action="alerts">
+            <BellRing size={16} /> Manage alerts
+          </button>
+        )}
+      </div>
+    </Section>
+  ) : (
+    <Section title="Notifications">
+      <div className="rp-row">
+        <span className="rp-grow">
+          Task alerts
+          <span className="rp-detail">
+            {push && unavailable
+              ? PUSH_LINES[push].replaceAll('FounderOS', 'RGOS')
+              : reconnectPhone
+                ? 'This phone’s alert connection ended. Turn on Task alerts again and send a test.'
+                : reconnectHost && state.publicKey
+                  ? 'Turn on Task alerts again for this sign-in.'
+                  : local
+                    ? 'Get alerts when tasks finish or need attention. Keep an RGOS window open. Chat text stays private.'
+                    : state.publicKey || push === 'on'
+                      ? 'Get notified on this device when a task finishes or needs attention.'
+                      : 'Set up Web Push on the host to enable alerts.'}
+          </span>
+        </span>
+        <Switch
+          label="Task alerts"
+          value={push === 'on'}
+          disabled={working || !push || unavailable || (!local && !state.publicKey && push !== 'on')}
+          change={() => void perform()}
+        />
+      </div>
+      {local && state.macAlerts && (
+        <div className="rp-row">
+          <span className="rp-grow">
+            When the window is closed
+            <span className="rp-detail">
+              Choose RGOS → Mac task alerts → Enable Mac alerts in the Mac menu bar. Use one alert method to
+              avoid duplicates. Mac mute settings are separate.
+            </span>
+          </span>
+        </div>
+      )}
+      {push === 'on' && <AlertControls state={state} working={working} />}
+      {(local || state.phoneAlerts !== undefined) && push === 'on' && (
+        <>
+          <button type="button" className="rp-row" disabled={working} onClick={() => void testAlert()}>
+            <BellRing size={16} />
+            Test alert
+          </button>
+          {testResult && (
+            <div role="status" className="rp-row">
+              <span className="rp-detail">{testResult}</span>
+            </div>
+          )}
+        </>
+      )}
+    </Section>
+  )
+  return (
+    <Frame settings close={close}>
+      <nav className="rp-rail" aria-label="Settings">
+        <strong className="pref-rail-title" aria-hidden="true">Settings</strong>
+        <button
+          type="button"
+          className="pref-find-button"
+          aria-label="Find settings"
+          title="Find settings"
+          aria-current={tab === 'Find settings' ? 'page' : undefined}
+          onClick={() => {
+            setTab('Find settings')
+            page.current?.querySelector<HTMLInputElement>('.pref-searchbar input')?.select()
+          }}
+        >
+          <Search size={17} /><span>Find settings</span>
+        </button>
+        {tabs.map(([name, Icon]) => (
+          <button
+            type="button"
+            key={name}
+            title={name}
+            aria-label={name}
+            aria-current={tab === name ? 'page' : undefined}
+            onClick={() => setTab(name)}
+          >
+            <Icon size={17} strokeWidth={1.8} /><span>{name}</span>
+          </button>
+        ))}
+      </nav>
+      <div ref={page} className="rp-page" key={tab}>
+        <Dialog.Title tabIndex={-1} className="rp-title">{tab}</Dialog.Title>
+        {tab === 'Find settings' && (
+          <FindSettings
+            sessions={state.sessionControls === true}
+            limits={!!state.planUsage && models.some(id => state.providers[id]?.ready || state.providers[id]?.quotaHold)}
+            jump={locate}
+          />
+        )}
+        {tab === 'General' && (
+          <>
+            {state.planUsage && <PlanUsage state={state} connect={connect} />}
+            <Section title="Setup">
+              <button type="button" className="rp-row" aria-label="Launch checks" onClick={() => showChecks(true)}>
+                <ShieldCheck size={17} />
+                <span className="rp-grow">
+                  Launch checks
+                  <span className="rp-detail">Review models, apps, storage and device support.</span>
+                </span>
+                <ChevronRight size={15} />
+              </button>
+            </Section>
+            {checks && <Readiness state={state} close={() => showChecks(false)} go={jump} />}
+            <Appearance thread={thread} state={state} edit={edit} />
+            <Microphone />
+            <Section title="Navigation"><button className="rp-row" onClick={shortcuts}><span className="rp-grow">Keyboard shortcuts</span><ChevronRight size={15}/></button></Section>
+            {notifications}
+            <Section title="Drafts">
+              <RecoverySettings book={drafts} threads={state.threads} remote={state.remote} select={select} />
+            </Section>
+            <Section title="Install on iPhone" phone>
+              {state.canPair ? (
+                <PhoneSettings state={state} />
+              ) : (
+                <div className="rp-row">
+                  <span className="rp-detail">
+                    Open your private HTTPS link in Safari. Tap Share, then Add to Home Screen. Launch RGOS
+                    from its icon.
+                  </span>
+                </div>
+              )}
+            </Section>
+            <About />
+          </>
+        )}
+        {tab === 'Account' && (
+          <>
+            <Section title="Workspace">
+              <div className="rp-row">
+                <span className="rp-grow">Session</span>
+                {state.remote ? 'Signed in' : 'Local access'}
+              </div>
+              <div className="rp-row">
+                <span className="rp-grow">Host</span>
+                <span className="rp-detail">{location.hostname}</span>
+              </div>
+              {state.remote && (
+                <button
+                  ref={signOut}
+                  type="button"
+                  className="rp-row"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setError('')
+                    showLogout(true)
+                  }}
+                  disabled={working}
+                >
+                  <LogOut size={17} />
+                  Sign out
+                </button>
+              )}
+            </Section>
+            {state.sessionControls === true && <SignedInDevices key={state.csrf} csrf={state.csrf} />}
+            <p className="rp-tip">
+              Theme and input settings stay on this device. Turn on Sync avatar in bot settings to share a
+              bot’s icon and color with your other devices.
+            </p>
+          </>
+        )}
+        {tab === 'Usage' && <Usage state={state} select={select} />}
+        {tab === 'Bots' && (
+          <>
+            <Section title="Memory">
+              <button type="button" className="rp-row" aria-label="Import memory" onClick={importMemory}>
+                <Import size={17} />
+                <span className="rp-grow">
+                  Import memory
+                  <span className="rp-detail">Bring notes from another assistant to the bots you choose.</span>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            </Section>
+            <Team action={action} state={state} select={select} group={group} edit={edit} />
+          </>
+        )}
+        {tab === 'Permissions' && (
+          <>
+            {notifications}
+            <Section title="Bot access">
+              <button type="button" className="rp-row" onClick={() => setTab('Bots')}>
+                <span className="rp-grow">
+                  Allowed models
+                  <span className="rp-detail">Choose which subscriptions each bot can use.</span>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+              <div className="rp-row">
+                <span className="rp-grow">
+                  Chat history
+                  <span className="rp-detail">
+                    Use the message menu to exclude a request, its replies and later versions from future
+                    recall. The chat, earlier copies and connected memory stay intact.
+                  </span>
+                </span>
+              </div>
+            </Section>
+          </>
+        )}
+        {tab === 'Connections' && (
+          <>
+            <Section title="Subscriptions">
+              {models.map((id) => {
+                const provider = state.providers[id]
+                const attempt = lastAttempt(provider)
+                return (
+                  <button type="button" className="rp-row" key={id} onClick={() => connect(id)}>
+                    <ProviderLogo id={id} size={19} />
+                    <span className="rp-grow">
+                      {names[id]} · {provider.ready ? 'Signed in' : 'Not connected'}
+                      {attempt && (
+                        <span className="rp-detail">
+                          Last attempt · {attempt.label} · <time dateTime={attempt.iso}>{attempt.time}</time>
+                        </span>
+                      )}
+                    </span>
+                    <ChevronRight size={16} />
+                  </button>
+                )
+              })}
+            </Section>
+            <Section title="Apps and devices">
+              <button type="button" className="rp-row" onClick={() => connect('computer')}>
+                <Monitor size={18} />
+                <span className="rp-grow">Shared computer</span>
+                <ChevronRight size={16} />
+              </button>
+              <button type="button" className="rp-row" onClick={() => connect()}>
+                <Plus size={18} />
+                Connect apps
+              </button>
+            </Section>
+          </>
+        )}
+        {error && !confirmLogout && <div role="alert">{error}</div>}
+      </div>
+      {state.remote && confirmLogout && (
+        <Frame close={cancelLogout} locked={working}>
+          <div className="rp-heading">
+            <Dialog.Title className="rp-title">Sign out of RGOS?</Dialog.Title>
+          </div>
+          <div className="rp-body">
+            <Dialog.Description className="rp-detail" style={{ margin: '0 0 16px' }}>
+              You’ll lose unsent drafts, their attachments and draft recovery copies for this login.
+              Save anything you want to keep before signing out.
+            </Dialog.Description>
+            <div className="rp-card">
+              <button type="button" className="rp-row" disabled={working} onClick={cancelLogout}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="rp-row"
+                disabled={working}
+                onClick={() => void perform(true)}
+                style={{ color: 'var(--danger)' }}
+              >
+                <LogOut size={17} />
+                {working ? 'Signing out…' : 'Confirm sign out'}
+              </button>
+            </div>
+            {error && <p role="alert">{error}</p>}
+          </div>
+        </Frame>
+      )}
+    </Frame>
+  )
+}

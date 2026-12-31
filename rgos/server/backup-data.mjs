@@ -1,0 +1,377 @@
+// Back up only the two private data stores. Starting a runtime here would
+// schedule work, sweep uploads and modify the live worker's recovery state.
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { backup, DatabaseSync } from 'node:sqlite'
+import { createPermissions } from './permissions.mjs'
+
+const names = ['chat.sqlite', 'tasks.sqlite']
+const changed = 'RGOS data changed during the backup. Wait for current work to finish and try again.'
+const invalid = 'The backup requires complete, supported RGOS chat and task databases.'
+const fileError = 'A database is missing, linked or incomplete. Check the private data folder and try again.'
+const check = (ok, message = invalid) => {
+  if (!ok) throw Object.assign(Error(message), { expose: true })
+}
+
+// Fail closed on new persisted state until its portability has been reviewed.
+// Column order can differ on workers upgraded from an older release.
+const chat = {
+  app_requests: 'messageId slug',
+  attachments: 'id name type size createdAt messageId position',
+  board_runs: 'runId approval dispatchId finishId started sync',
+  bot_appearance: 'botId version color shape icon image',
+  bot_reporting: 'botId managerId',
+  bot_robot_parts: 'botId parts',
+  bot_roles: 'botId title',
+  bots: 'id name instructions models',
+  call_receipts: 'id threadId kind label target account remoteId state updatedAt',
+  chat_questions: 'messageId items answeredBy',
+  comparison_sources: 'runId sourceId',
+  computer_requests: 'messageId operation',
+  context_receipts: 'messageId sources',
+  document_versions: 'id threadId revision requestId name text updatedAt size',
+  gmail_drafts: 'messageId id status updatedAt',
+  group_alerts: 'threadId settings',
+  group_appearance: 'threadId icon shape color',
+  group_notice_targets: 'runId targets',
+  import_dependencies: 'runId sourceId',
+  import_permissions: 'runId botId allowed',
+  job_permissions: 'jobId botId allowed',
+  jobs: 'id runId parent messageId task requested depth state review',
+  message_context: 'messageId sourceId',
+  message_passages: 'messageId startAt endAt',
+  message_reactions: 'messageId actor emoji',
+  message_routes: 'messageId route',
+  messages: 'id threadId runId botId text provider status createdAt',
+  oe_receipts: 'threadId workspace uri messageId',
+  oe_routes: 'messageId destination',
+  owner_skills: 'id name nameKey description body revision archived',
+  page_edits: 'runId',
+  profile_revisions: 'botId revision',
+  provider_allowances: 'provider since held',
+  question_turns: 'runId messageId remind',
+  recall_exclusions: 'runId',
+  routine_claims: 'signature routineId requestId',
+  routine_dates: 'routineId date',
+  routine_history: 'routineId day at requestId revision reason',
+  routines: 'id threadId title prompt frequency time weekday timezone paused nextAt allowed revision',
+  run_comparisons: 'runId plan',
+  run_edits: 'runId previous root',
+  run_image_batches: 'runId provider frames',
+  run_images: 'runId messageId attachmentId digest',
+  runs: 'id threadId requestId target model status createdAt',
+  sequences: 'jobId checkpoint',
+  shared_bot_roles: 'botId title',
+  specialist_reviews: 'runId groupId participants',
+  studio_overlays: 'id',
+  task_attempts: 'seq jobId messageId phase step requested provider outcome started ended',
+  threads: 'id title isGroup members updatedAt',
+}
+// Archives predating incoming events have neither of these tables.
+const hookTables = {
+  webhook_rules: 'routineId event digest removed',
+  webhook_runs: 'requestId event instructionsLength',
+}
+const tasks = {
+  work_tasks: 'workspace id project title projectKey titleKey createdAt latest',
+  work_events: 'seq workspace taskId revision ownerId owner stage agent evidence updatedAt',
+  work_receipts: 'workspace memberId requestId fingerprint seq conflict',
+}
+const localOnly = new Set([
+  'device_drafts',
+  'team_deliveries',
+  'team_sync_preferences',
+  'team_auto',
+  'team_requests',
+])
+
+function schema(db, expected, beforeCleanup = false) {
+  const tables = new Set()
+  const columns = db.prepare('SELECT name,pk,hidden FROM pragma_table_xinfo(?)')
+  for (const { type, name, sql } of db
+    .prepare("SELECT type,name,sql FROM sqlite_schema WHERE type <> 'index'")
+    .all()) {
+    check(type === 'table' && /^CREATE TABLE\s/i.test(sql))
+    tables.add(name)
+    if (beforeCleanup && expected === chat && localOnly.has(name)) continue
+    // Retired cross-installation chats remain excluded using only their IDs.
+    const marker = expected === chat && name === 'team_requests'
+    const hook = expected === chat && Object.hasOwn(hookTables, name)
+    check(marker || hook || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : hook ? hookTables[name] : expected[name]).split(' ')
+    const actual = columns.all(name)
+    check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
+    check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))
+  }
+  check(Object.keys(expected).every((key) => tables.has(key)))
+  if (expected === chat) {
+    check(tables.has('webhook_rules') === tables.has('webhook_runs'))
+    if (!tables.has('webhook_rules')) {
+      check(!db.prepare("SELECT 1 FROM routines WHERE frequency='webhook'").get())
+      check(!db.prepare("SELECT 1 FROM routine_history WHERE day LIKE 'event:%'").get())
+    } else {
+      check(
+        !db
+          .prepare(
+            `SELECT 1 FROM routines r LEFT JOIN webhook_rules w ON w.routineId=r.id
+          WHERE (r.frequency='webhook')<>(w.routineId IS NOT NULL) OR (w.routineId IS NOT NULL AND r.nextAt IS NOT NULL)`,
+          )
+          .get(),
+      )
+      check(
+        !db
+          .prepare(
+            `SELECT 1 FROM routine_history h LEFT JOIN webhook_runs w ON w.requestId=h.requestId
+         WHERE (h.day LIKE 'event:%')<>(w.requestId IS NOT NULL)`,
+          )
+          .get(),
+      )
+      if (!beforeCleanup) check(!db.prepare('SELECT 1 FROM webhook_rules WHERE digest IS NOT NULL').get())
+    }
+  }
+  return tables
+}
+
+function integrity(db) {
+  check(db.prepare('PRAGMA integrity_check(1)').get().integrity_check === 'ok')
+  check(!db.prepare('PRAGMA foreign_key_check').get())
+}
+
+function open(path, readOnly) {
+  const db = new DatabaseSync(path, { readOnly })
+  try {
+    db.exec(
+      'PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=2500',
+    )
+    if (readOnly) db.exec('PRAGMA query_only=ON')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function stat(path) {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  if (!info) return
+  check(info.isFile() && info.nlink === 1n && info.uid === BigInt(process.getuid()), fileError)
+  return info
+}
+const stamp = (s) => s && [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join('/')
+function inspect(path) {
+  const main = stat(path),
+    wal = stat(path + '-wal'),
+    shm = stat(path + '-shm')
+  check(main?.size >= 512n && !!wal === !!shm && !stat(path + '-journal'), fileError)
+  return { path, main: stamp(main), wal: stamp(wal), shm: shm && [shm.dev, shm.ino].join('/') }
+}
+
+function standalone(path) {
+  check(!inspect(path).wal)
+  // Do not let even a read-only open create WAL sidecars when verifying.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const header = Buffer.alloc(20)
+    check(
+      readSync(fd, header, 0, 20, 0) === 20 &&
+        header.toString('latin1', 0, 16) === 'SQLite format 3\0' &&
+        header[18] === 1 &&
+        header[19] === 1,
+    )
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function capture(sourceDir, scratchDir) {
+  const sources = names.map((name) => inspect(join(sourceDir, name)))
+  const version = (db) => db.prepare('PRAGMA data_version').get().data_version
+  try {
+    for (const source of sources) {
+      if (!source.wal) continue
+      source.db = open(source.path, true)
+      // Pin each source while SQLite copies its pages. Otherwise a busy
+      // worker could keep restarting a multi-step backup indefinitely.
+      source.db.exec('BEGIN; SELECT 1 FROM sqlite_schema LIMIT 1')
+      source.version = version(source.db)
+    }
+    for (const [i, source] of sources.entries()) {
+      const dest = join(scratchDir, names[i])
+      if (source.db) {
+        closeSync(openSync(dest, 'wx', 0o600))
+        await backup(source.db, dest)
+      } else {
+        // A clean, closed WAL database has no sidecars. Opening it directly
+        // can create -shm/-wal even in read-only mode. Copy it unopened.
+        copyFileSync(source.path, dest, constants.COPYFILE_EXCL)
+        chmodSync(dest, 0o600)
+      }
+    }
+    // Both intervals cover both copies, including the gap between them.
+    for (const s of sources) {
+      if (s.db) {
+        s.db.exec('COMMIT')
+        check(s.version === version(s.db), changed)
+      }
+      const now = inspect(s.path)
+      check(now.main === s.main && now.wal === s.wal && now.shm === s.shm, changed)
+    }
+  } finally {
+    for (const s of sources) s.db?.close()
+  }
+}
+
+function cleanChat(db, tables) {
+  if (tables.has('webhook_rules')) db.exec('UPDATE webhook_rules SET digest=NULL')
+  check(
+    !db.prepare('SELECT 1 FROM studio_overlays JOIN attachments USING(id) WHERE messageId IS NOT NULL').get(),
+  )
+  db.exec(`DROP TABLE IF EXISTS device_drafts;
+      DROP TABLE IF EXISTS team_deliveries;
+      DROP TABLE IF EXISTS team_sync_preferences;
+      DELETE FROM studio_overlays;
+      DELETE FROM attachments WHERE messageId IS NULL;`)
+  if (tables.has('team_auto') || tables.has('team_requests')) {
+    // Compute the same exclusions as the live worker before stripping old
+    // workspace routes, imported source references and delivery metadata.
+    createPermissions(db)
+    db.exec(`DROP TABLE IF EXISTS team_auto;
+      DROP TABLE IF EXISTS team_requests;
+      CREATE TABLE team_requests(runId TEXT PRIMARY KEY) WITHOUT ROWID;
+      INSERT INTO team_requests SELECT runId FROM temp.retired_runs;`)
+  }
+}
+
+function clean(path, expected) {
+  const db = open(path, false)
+  try {
+    const tables = schema(db, expected, true)
+    integrity(db)
+    check(db.prepare('PRAGMA journal_mode=DELETE').get().journal_mode === 'delete')
+    db.exec('PRAGMA secure_delete=ON; BEGIN IMMEDIATE')
+    if (expected === chat) cleanChat(db, tables)
+    else
+      db.exec(`DELETE FROM work_receipts WHERE workspace IS NOT 'local:tasks';
+      DELETE FROM work_events WHERE workspace IS NOT 'local:tasks';
+      DELETE FROM work_tasks WHERE workspace IS NOT 'local:tasks';`)
+    // Rebuild both files so deleted pages and old draft keys are not exported.
+    db.exec('COMMIT; VACUUM')
+  } finally {
+    db.close()
+  }
+}
+
+function holdWork(db) {
+  db.exec(`BEGIN IMMEDIATE;
+    UPDATE routines SET paused=1,nextAt=NULL,revision=revision+1 WHERE paused<>1 OR nextAt IS NOT NULL;
+    UPDATE routine_history SET reason='missed' WHERE reason IS NULL
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.requestId=routine_history.requestId);
+    UPDATE board_runs SET sync='check' WHERE sync='pending';
+    UPDATE messages SET status='paused',text='Interrupted. Resume to continue.' WHERE status='working';
+    UPDATE jobs SET state='paused' WHERE state IN ('queued','active');
+    UPDATE runs SET status='paused' WHERE status='working';
+    UPDATE task_attempts SET outcome='interrupted' WHERE outcome='active';
+    UPDATE gmail_drafts SET status='unknown' WHERE status='saving';
+    UPDATE call_receipts SET state='unknown' WHERE state IN ('starting','stopping');
+    COMMIT;`)
+}
+
+function inventory(db, board) {
+  check(!db.prepare('SELECT 1 FROM studio_overlays').get())
+  check(
+    !db
+      .prepare(
+        `SELECT 1 FROM attachments a LEFT JOIN messages m ON m.id=a.messageId
+    WHERE m.id IS NULL OR typeof(a.position)<>'integer' OR a.position NOT BETWEEN 0 AND 99`,
+      )
+      .get(),
+  )
+  const attachments = db
+    .prepare('SELECT id,size FROM attachments ORDER BY id')
+    .all()
+    .map(({ id, size }) => {
+      check(typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+      check(Number.isSafeInteger(size) && size > 0 && size <= 25 * 1024 ** 2)
+      return { id, size }
+    })
+  check(
+    !board
+      .prepare(
+        `SELECT 1 FROM work_tasks t LEFT JOIN work_events e
+     ON e.seq=t.latest AND e.taskId=t.id AND e.workspace=t.workspace
+     WHERE e.seq IS NULL OR t.workspace IS NOT 'local:tasks'
+     UNION ALL SELECT 1 FROM work_receipts WHERE workspace IS NOT 'local:tasks'
+     UNION ALL SELECT 1 FROM work_events WHERE workspace IS NOT 'local:tasks'`,
+      )
+      .get(),
+  )
+  const count = (store, table) => store.prepare('SELECT count(*) AS n FROM ' + table).get().n
+  return {
+    attachments,
+    stats: {
+      bots: count(db, 'bots'),
+      messages: count(db, 'messages'),
+      attachments: attachments.length,
+      tasks: count(board, 'work_tasks'),
+      routines:
+        count(db, 'routines') -
+        (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='webhook_rules'").get()
+          ? db.prepare('SELECT COUNT(*) n FROM webhook_rules WHERE removed=1').get().n
+          : 0),
+      notes: count(db, 'import_permissions'),
+    },
+  }
+}
+
+export function verifyData(scratchDir, { restore = false } = {}) {
+  check(
+    typeof restore === 'boolean' &&
+      lstatSync(scratchDir).isDirectory() &&
+      readdirSync(scratchDir, { withFileTypes: true }).every(
+        (entry) => names.includes(entry.name) || (entry.name === 'attachments' && entry.isDirectory()),
+      ),
+  )
+  const [chatPath, taskPath] = names.map((name) => join(scratchDir, name))
+  standalone(chatPath)
+  standalone(taskPath)
+  let db, board
+  try {
+    db = open(chatPath, !restore)
+    board = open(taskPath, true)
+    schema(db, chat)
+    schema(board, tasks)
+    integrity(db)
+    integrity(board)
+    const result = inventory(db, board)
+    if (restore) {
+      holdWork(db)
+      integrity(db)
+    }
+    return result
+  } finally {
+    db?.close()
+    board?.close()
+  }
+}
+
+export async function snapshotData(sourceDir, scratchDir) {
+  check(
+    lstatSync(sourceDir).isDirectory() &&
+      lstatSync(scratchDir).isDirectory() &&
+      !readdirSync(scratchDir).length,
+    fileError,
+  )
+  await capture(sourceDir, scratchDir)
+  clean(join(scratchDir, names[0]), chat)
+  clean(join(scratchDir, names[1]), tasks)
+  return verifyData(scratchDir)
+}

@@ -1,0 +1,26 @@
+# RGOS · Private MVP
+
+One owner, multiple bots. Start with a conversation, connect a subscription and load a few notes. Bot roles, group chats, questions, progress updates, file uploads, drawing, voice, usage and private memory are part of the app. Content Studio is out of scope for this version.
+
+## Run a fresh clone
+
+Use Node.js 24 or newer with npm.
+
+```sh
+git clone https://github.com/chriswestt/RGOS.git
+cd RGOS
+node rgos/setup.mjs
+cd rgos
+npm start
+```
+
+Open [RGOS](http://127.0.0.1:4317). If RGOS already runs on this Mac, use one copy at a time. Stop the existing app from its menu before starting the new copy. Never expose the local port publicly.
+
+1. Create a bot and choose its role. Check your [model connections](rgos/PROVIDERS.md).
+2. Open **Settings → Bots → Import memory**. Pick the intended bot, review the notes and confirm. [Memory guide](rgos/MEMORY.md)
+3. Ask a question about the notes and check the sources. Restart the app and open the same conversation.
+4. [Back up your data](rgos/BACKUPS.md) before importing larger collections.
+
+Your chats and memory live in your local data folder, normally `~/.rgos/data`. Signing in on another machine or cloning this repo does not transfer accounts, notes or chats. Keep secrets, personal notes and databases out of Git.
+
+[Mac app](rgos/mac/README.md) · [Phone](rgos/PHONE.md) · [Composio](rgos/CONNECTED-APPS.md) · [Bot computers](rgos/COMPUTERS.md) · [Continue development](RGOS-HANDOFF.md)

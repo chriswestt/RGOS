@@ -1,0 +1,522 @@
+// Owner-approved memory flows through the existing FounderOS OptimalEngine
+// search and session-commit contract. Keep routing IDs and receipts alongside chats.
+import { createHash } from 'node:crypto'
+
+const stop = new Set(
+  'what where how when which would could should please tell about your have this that from does with remember using show recall remind give then will again they into said who the and for was did can you our are its now'.split(
+    ' ',
+  ),
+)
+const wordPattern = /[\p{L}\p{N}]+/gu
+const keep = (word) => (word.length > 1 || /\d/.test(word)) && !stop.has(word)
+const tokens = (s) => (s.toLowerCase().match(wordPattern) || []).filter(keep)
+// Keep exact identifiers and numbers. Fold a few common English inflections
+// for local matching only, never when presenting the original evidence.
+const termFor = (word) => word.replace(/^([a-z]{4,}?)(?:ing|ed|s)$/, '$1')
+
+// Expand a small set of business terms only while looking up local sources.
+// The engine request, source text and the query's twelve-term budget stay
+// unchanged. A query that names both alternatives keeps them distinct.
+const equivalents = new Map(
+  [
+    ['deadline', 'due date'],
+    ['price', 'cost'],
+    ['client', 'customer'],
+    ['vendor', 'supplier'],
+  ].flatMap(([a, b]) => [
+    [a, b],
+    [b, a],
+  ]),
+)
+const businessWords = /due[ -]+dates?(?![\p{L}\p{N}])|[\p{L}\p{N}]+/gu
+const localTerm = (word) => (/^due[ -]/.test(word) ? 'due date' : termFor(word))
+const references = /\b[a-z]{1,8}[-_]\d{2,}\b/g
+const filler = new Set(['is', 'of', 'at', 'we', 'to', 'my', 'in', 'on', 'it', 'do', 'me', 'us'])
+function localQuery(task) {
+  const lower = task.toLowerCase()
+  const words = (lower.match(businessWords) ?? []).filter(keep).map(localTerm)
+  const distinct = [...new Set(words)]
+  const terms = (
+    distinct.some((word) => equivalents.has(word)) ? distinct.filter((word) => !filler.has(word)) : distinct
+  ).slice(0, 12)
+  const groups = terms.map((term) => {
+    const other = equivalents.get(term)
+    return other && !terms.includes(other) ? [term, other] : [term]
+  })
+  const lookup = new Map(groups.flatMap((group, index) => group.map((word) => [word, index])))
+  const pattern = lookup.has('due date') ? businessWords : wordPattern
+  const codes = new Set(
+    (lower.match(references) ?? []).filter((code) => terms.includes(code.slice(code.search(/\d/)))),
+  )
+  const needles = [...lookup.keys()].map((term) => (term === 'due date' ? 'due' : term))
+  return { terms, groups, lookup, pattern, codes, needles }
+}
+
+function matchTerms(text, { terms, lookup, pattern, needles }) {
+  const lower = text.toLowerCase()
+  const found = new Set()
+  const exact = new Set()
+  const adjacent = new Set()
+  // Avoid tokenizing entire unrelated messages on SQLite builds without FTS.
+  if (!needles.some((word) => lower.includes(word))) return { hits: [], exact, adjacent: 0 }
+  let previous = -1
+  // Count each adjacent query pair once, without building a second copy
+  // of the full passage. A word outside the query breaks the pair.
+  for (const word of lower.match(pattern) || []) {
+    if (!keep(word)) continue
+    const term = localTerm(word)
+    const index = lookup.get(term)
+    if (index !== undefined) {
+      found.add(terms[index])
+      if (term === terms[index]) exact.add(term)
+      if (previous >= 0 && index === previous + 1) adjacent.add(index)
+      if (exact.size === terms.length && adjacent.size === terms.length - 1) break
+    }
+    previous = index
+  }
+  // "Tundra cost" must not introduce arbitrary price notes that have
+  // nothing to do with Tundra. A paraphrase alone must cover the query.
+  if (!exact.size && found.size < terms.length) found.clear()
+  return { hits: [...found], exact, adjacent: adjacent.size }
+}
+
+function excerpt(text, hits, { pattern, lookup, terms, codes }) {
+  if (text.length <= 800 || !hits.length) return text.slice(0, 800)
+  // In a long ledger only the complete code locates the requested line.
+  if (codes.size) {
+    for (const code of text.toLowerCase().matchAll(references)) {
+      if (!codes.has(code[0])) continue
+      const start = Math.max(0, Math.min(text.length - 800, code.index - 160))
+      return text.slice(start, start + 800)
+    }
+  }
+  // A heading can repeat one of the terms far from the actual answer.
+  // Prefer a cluster of distinct matches and leave room on either side.
+  let best = 0,
+    anchor = 0
+  const latest = new Map()
+  for (const word of text.toLowerCase().matchAll(pattern)) {
+    const term = terms[lookup.get(localTerm(word[0]))]
+    if (!hits.includes(term)) continue
+    latest.set(term, word.index)
+    for (const [key, pos] of latest) if (word.index - pos > 500) latest.delete(key)
+    if (latest.size > best) {
+      anchor = Math.min(...latest.values())
+      best = latest.size
+    }
+  }
+  const start = Math.max(0, Math.min(text.length - 800, anchor - 120))
+  return text.slice(start, start + 800)
+}
+
+// A run can contain an unlabelled echo in a different message or chat.
+// Keep ordinary phrases such as "secret DM" available in the recent window.
+export const credential = (s) =>
+  /rgwh_[A-Za-z0-9_-]{43}/i.test(s) ||
+  /(?:\b|_)(?:password|passcode|authorization|private[ _-]?key|api[ _-]?key|(?:access|refresh|auth|id)[ _-]?token|client[ _-]?secret|session[ _-]?cookie)\b/i.test(
+    s,
+  ) ||
+  /(?:\b|_)(?:token|cookie|secret)["']?\s*(?:[:=]|\bis\s+\S)|_(?:token|secret|cookie)\b|\bbearer\s+\S/i.test(
+    s,
+  ) ||
+  /(?:\b|_)(?:sk|ghp|oe|github_pat)[-_][a-z0-9_-]{10,}/i.test(s)
+const sensitive = (s) => credential(s) || /\b(?:bearer|token|cookie|secret)\b/i.test(s)
+const explicitlySave = /^\s*\/?remember\b[,:]?\s+\S/i
+
+// The owner message is already visible while its request is paused, working
+// or stopped. Keep the entire exchange out of implicit context until the run
+// succeeds. Recheck it before applying limits so a resumed result can reappear.
+const eligibleRun = "r.status='done'"
+
+// A disposable SQLite index over the transcript. It contains term postings
+// and message rowids only. Each chat is indexed on its first lookup, then
+// extended as owner messages arrive. Revisions are appended, never edited
+// in place. The authoritative text and permissions always come from the DB.
+function transcriptSearch(db) {
+  // Custom SQLite builds without FTS5 retain the bounded scan.
+  if (!db.prepare("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS enabled").get().enabled) {
+    const bounded = db.prepare(`SELECT m.id FROM messages m JOIN runs r ON r.id=m.runId
+      WHERE m.threadId=? AND m.botId IS NULL AND m.text<>'' AND m.status='done'
+        AND r.rowid<(SELECT rowid FROM runs WHERE id=?) AND ${eligibleRun}
+      ORDER BY r.rowid DESC,m.rowid DESC LIMIT 3030`)
+    return (thread, before) => new Set(bounded.all(thread, before).map((row) => row.id))
+  }
+  db.exec(`CREATE VIRTUAL TABLE temp.owner_terms USING fts5(
+    room, body, kind, content='', columnsize=0, detail=column, tokenize='unicode61 remove_diacritics 0')`)
+  const indexed = new Map()
+  const end = db.prepare('SELECT max(rowid) AS last FROM messages')
+  // Only the beginning can signal a correction. Otherwise frequent uses
+  // of "status update" in the body would crowd out an old correction.
+  const insert = `INSERT INTO temp.owner_terms(rowid,room,body,kind)
+    SELECT rowid,hex(threadId),text,CASE
+      WHEN ltrim(text) LIKE 'correction%' OR ltrim(text) LIKE 'actually%'
+        OR ltrim(text) LIKE 'instead%' OR ltrim(text) LIKE 'update%' THEN 'edit'
+      WHEN rtrim(text) LIKE '%?' THEN 'question' ELSE 'note' END
+    FROM messages`
+  const where = "threadId=? AND botId IS NULL AND text<>'' AND status='done' AND rgos_credential(text)=0"
+  const build = db.prepare(insert + ' WHERE ' + where)
+  const append = db.prepare(insert + ' NOT INDEXED WHERE rowid>? AND ' + where)
+  const find = (direction) =>
+    db.prepare(`SELECT m.id FROM temp.owner_terms AS f
+      CROSS JOIN messages m ON m.rowid=f.rowid
+      CROSS JOIN runs r ON r.id=m.runId
+      WHERE owner_terms MATCH ? AND r.rowid<(SELECT rowid FROM runs WHERE id=?)
+        AND m.threadId=? AND m.id NOT IN (SELECT value FROM json_each(?))
+        AND m.runId NOT IN (SELECT runId FROM effective_exclusions) AND ${eligibleRun}
+      ORDER BY f.rowid ${direction} LIMIT ?`)
+  // createPermissions installs the effective_exclusions view after startup.
+  let newest, oldest
+  return (thread, before, { groups, codes }, included) => {
+    const high = end.get().last
+    const prior = indexed.get(thread)
+    if (prior == null) build.run(thread)
+    else if (high > prior) append.run(prior, thread)
+    indexed.set(thread, high)
+    newest ??= find('DESC')
+    oldest ??= find('ASC')
+    const prefix = 'room:"' + Buffer.from(thread).toString('hex') + '" AND body:'
+    const skip = JSON.stringify([...included].filter(Boolean))
+    const ids = new Set()
+    function add(stmt, pattern, limit) {
+      for (const row of stmt.iterate(prefix + pattern, before, thread, skip, limit)) ids.add(row.id)
+    }
+    // Match the same whole words and inflections as matchTerms. Only
+    // Unicode letters and numbers enter these quoted search literals.
+    // FTS with column detail cannot check word positions. Verify the
+    // complete phrase in matchTerms before admitting a due-date hit.
+    const lookup = (word) =>
+      word === 'due date'
+        ? '("due" AND ("date" OR "dates"))'
+        : /^[a-z]{4,}$/.test(word)
+          ? `("${word}" OR "${word}s" OR "${word}ed" OR "${word}ing")`
+          : `"${word}"`
+    // Share the existing per-term quota between alternatives so that
+    // frequent synonyms never take every slot from the original wording.
+    const words = groups.map((group) => group.map(lookup))
+    for (const variants of words) {
+      const count = 8 / variants.length
+      for (const word of variants) {
+        add(newest, word, count)
+        add(oldest, word, count)
+        add(newest, word + ' AND kind:note', count * 2)
+        add(newest, word + ' AND kind:edit', count)
+      }
+    }
+    // A common ticket prefix and a common number need a joint lookup even
+    // if the other words changed. Keep at most 32 combined candidates.
+    const combined = words.map((variants) => '(' + variants.join(' OR ') + ')')
+    const reserve = Math.min(codes.size, 4)
+    for (const code of [...codes].slice(0, reserve)) {
+      const [prefix, number] = code.split(/[-_]/)
+      add(newest, `("${prefix}" AND "${number}")`, 4)
+    }
+    if (words.length > 1) add(newest, '(' + combined.join(' AND ') + ')', 32 - reserve * 4)
+    return ids
+  }
+}
+
+function connections(env) {
+  const scopes = new Map()
+  if (!env.RGOS_OE_THREADS) return scopes
+  try {
+    const url = new URL(env.RGOS_OE_URL)
+    const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+    if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) throw Error()
+    if (url.username || url.password || url.search || url.hash || url.pathname !== '/') throw Error()
+    const used = new Set()
+    for (const [id, { workspace, key }] of Object.entries(JSON.parse(env.RGOS_OE_THREADS))) {
+      if (
+        !/^[0-9a-f-]{36}$/i.test(id) ||
+        typeof workspace !== 'string' ||
+        !/^[\w.:-]{1,128}$/.test(workspace) ||
+        workspace === 'default' ||
+        typeof key !== 'string' ||
+        !key.trim() ||
+        used.has(key) ||
+        used.has(workspace)
+      )
+        throw Error()
+      used.add(key)
+      used.add(workspace)
+      const destination = createHash('sha256')
+        .update(JSON.stringify([id, url.origin, workspace]))
+        .digest('hex')
+      scopes.set(id, { origin: url.origin, workspace, key, destination })
+    }
+    return scopes
+  } catch {
+    throw Error(
+      'Provide a private OptimalEngine URL and unique workspace-scoped credentials per linked direct chat.',
+    )
+  }
+}
+
+export function createMemory(db, { env = process.env, fetch = globalThis.fetch } = {}) {
+  const scopes = connections(env)
+  db.function('rgos_credential', { deterministic: true }, (text) => Number(credential(text)))
+  const flagged = db.prepare('SELECT 1 FROM messages WHERE runId=? AND rgos_credential(text)=1 LIMIT 1')
+  function canRecall(job) {
+    const checked = new Map()
+    return (runId) => {
+      if (!job.scope.canRead(runId)) return false
+      if (!checked.has(runId)) checked.set(runId, !flagged.get(runId))
+      return checked.get(runId)
+    }
+  }
+  const search = transcriptSearch(db)
+  const controller = new AbortController()
+  db.exec(`CREATE TABLE IF NOT EXISTS oe_receipts (
+    threadId TEXT REFERENCES threads, workspace TEXT, uri TEXT, messageId TEXT REFERENCES messages,
+    PRIMARY KEY (threadId,workspace,uri));
+    CREATE TABLE IF NOT EXISTS oe_routes (
+      messageId TEXT PRIMARY KEY REFERENCES messages ON DELETE CASCADE, destination TEXT NOT NULL
+    ) WITHOUT ROWID;`)
+
+  // Bind at acceptance, including a request held before its first attempt.
+  // Never infer a destination for legacy messages or unlinked submissions.
+  // Changing just a credential leaves the origin and workspace unchanged.
+  const bindRoute = db.prepare('INSERT INTO oe_routes VALUES(?,?)')
+  function bind(threadId, messageId) {
+    const scope = scopes.get(threadId)
+    if (scope) bindRoute.run(messageId, scope.destination)
+  }
+
+  // A final writer can run after a restart. Only the validated receipt for
+  // this exact owner request can confirm a save. Never replay the request.
+  // These are links into this installation's existing transcript, not a
+  // second knowledge store. No text, prompts, tokens or external URIs.
+  db.exec(`CREATE TABLE IF NOT EXISTS context_receipts (
+    messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    sources TEXT NOT NULL
+  )`)
+  const recordSources = db.prepare('INSERT OR REPLACE INTO context_receipts VALUES (?,?)')
+  const readSources = db.prepare(`SELECT c.sources FROM context_receipts c JOIN messages m ON m.id=c.messageId
+    WHERE m.threadId=? AND m.id=? AND m.status='done' AND m.botId IS NOT NULL`)
+  const confirmed = db.prepare(`SELECT DISTINCT o.messageId FROM oe_receipts o
+    JOIN oe_routes d ON d.messageId=o.messageId JOIN messages m ON m.id=d.messageId
+    WHERE o.threadId=? AND m.threadId=o.threadId AND m.botId IS NULL AND o.workspace=? AND d.destination=? ORDER BY m.rowid DESC LIMIT 200`)
+  function inspect(threadId, messageId) {
+    const scope = scopes.get(threadId)
+    const saved = scope
+      ? confirmed.all(threadId, scope.workspace, scope.destination).map((row) => row.messageId)
+      : []
+    const row = messageId && readSources.get(threadId, messageId)
+    return { linked: !!scope, saved, ...(row && { sources: JSON.parse(row.sources) }) }
+  }
+  const receiptFor = db.prepare(`SELECT 1 FROM messages m
+    JOIN threads t ON t.id=m.threadId AND t.isGroup=0
+    JOIN oe_receipts o ON o.threadId=m.threadId AND o.messageId=m.id
+    JOIN oe_routes d ON d.messageId=m.id
+    WHERE m.runId=? AND m.threadId=? AND m.botId IS NULL AND m.status='done'
+      AND o.workspace=? AND d.destination=?`)
+  function saved(job) {
+    const scope = scopes.get(job.threadId)
+    if (scope && receiptFor.get(job.runId, job.threadId, scope.workspace, scope.destination)) return true
+  }
+  const nominated = db.prepare(`SELECT o.messageId FROM oe_receipts o
+    JOIN oe_routes d ON d.messageId=o.messageId
+    WHERE o.threadId=? AND o.workspace=? AND o.uri=? AND d.destination=?`)
+
+  async function remote(job, signal) {
+    const scope = scopes.get(job.threadId)
+    const thread = db.prepare('SELECT isGroup FROM threads WHERE id=?').get(job.threadId)
+    if (!scope || !thread || thread.isGroup || job.depth || job.review || job.historyBefore) return {}
+    const row = db
+      .prepare(
+        `SELECT m.id,m.text,m.createdAt,d.destination FROM messages m LEFT JOIN oe_routes d ON d.messageId=m.id
+        WHERE m.runId=? AND m.threadId=? AND m.botId IS NULL AND m.status='done'`,
+      )
+      .get(job.runId, job.threadId)
+    if (!row || row.text !== job.task) return {}
+    const save = explicitlySave.test(row.text)
+    if (sensitive(row.text)) return save ? { saved: null } : {}
+    if (row.destination !== scope.destination) return save ? { saved: false } : {}
+    const { origin, workspace, key } = scope
+    const abort = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(3000)])
+    const request = async (path, body) => {
+      const response = await fetch(origin + path, {
+        method: body ? 'POST' : 'GET',
+        body: body && JSON.stringify(body),
+        redirect: 'error',
+        signal: abort,
+        headers: {
+          Authorization: 'Bearer ' + key,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+      })
+      if (!response.ok) throw Error()
+      const data = await response.json()
+      abort.throwIfAborted()
+      return data
+    }
+    try {
+      if (save) {
+        if (saved(job)) return { saved: true }
+        const correlation = 'fos-thread:' + job.threadId + ':' + row.id
+        const receipt = await request('/api/sessions/commit', {
+          session_id: 'fos-thread:' + job.threadId,
+          workspace,
+          correlation_id: correlation,
+          messages: [{ role: 'user', content: row.text, at: new Date(row.createdAt).toISOString() }],
+        })
+        if (
+          receipt.workspace_id !== workspace ||
+          receipt.correlation_id !== correlation ||
+          !receipt.session_id ||
+          receipt.uri !== 'optimal://' + workspace + '/sessions/' + receipt.session_id
+        )
+          throw Error()
+        db.prepare('INSERT INTO oe_receipts VALUES (?,?,?,?)').run(
+          job.threadId,
+          workspace,
+          receipt.uri,
+          row.id,
+        )
+        return { saved: true }
+      }
+      const q = tokens(row.text).slice(0, 8).join(' ').slice(0, 200)
+      if (!q) return {}
+      const params = new URLSearchParams({
+        q,
+        workspace,
+        mode: 'lexical',
+        memory_search_mode: 'lexical',
+        content: 'snippet',
+        limit: '10',
+      })
+      const { results } = await request('/api/search?' + params)
+      // Search only nominates message IDs. Never send foreign, inherited,
+      // fabricated or modified engine text to a model. Re-read our own source.
+      const matches = new Set()
+      for (const hit of results.slice(0, 10)) {
+        if (hit.inherited || hit.workspace_id !== workspace || typeof hit.uri !== 'string') continue
+        const ref = nominated.get(job.threadId, workspace, hit.uri, scope.destination)
+        if (ref) matches.add(ref.messageId)
+      }
+      return { matches }
+    } catch {
+      // One unavailable service should not strand unrelated work.
+      return save ? { saved: false } : {}
+    }
+  }
+
+  // Work in serialized characters, so quotes, line breaks and long messages
+  // cannot cut a JSON record in half. Older recall can still find skipped text.
+  function recent(job, allowed) {
+    const before = db.prepare('SELECT rowid FROM runs WHERE id=?').get(job.historyBefore ?? job.runId)?.rowid
+    if (!before) return []
+    // Walk the latest runs in order to avoid sorting an entire active chat.
+    // For a quiet chat, fill any remaining slots using its thread index
+    // instead of walking arbitrarily many unrelated runs.
+    const start = Math.max(1, before - 256)
+    const columns = 'm.id,m.runId,m.botId,m.text,m.provider,m.createdAt'
+    const candidates = db
+      .prepare(
+        `SELECT ${columns} FROM runs r CROSS JOIN messages m ON m.runId=r.id
+      WHERE m.threadId=? AND m.status='done' AND r.rowid>=? AND r.rowid<? AND ${eligibleRun}
+      ORDER BY r.rowid DESC,m.rowid DESC LIMIT 30`,
+      )
+      .all(job.threadId, start, before)
+    if (start > 1 && candidates.length < 30) {
+      candidates.push(
+        ...db
+          .prepare(
+            `
+        SELECT ${columns} FROM messages m JOIN runs r ON r.id=m.runId
+        WHERE m.threadId=? AND m.status='done' AND r.rowid<? AND ${eligibleRun}
+        ORDER BY r.rowid DESC,m.rowid DESC LIMIT ?`,
+          )
+          .all(job.threadId, start, 30 - candidates.length),
+      )
+    }
+    let remaining = 16000 - 2
+    const records = []
+    for (const { id, runId, botId, text, provider, createdAt } of candidates) {
+      if (!allowed(runId)) continue
+      const record = { id, at: new Date(createdAt).toISOString(), botId, text, provider }
+      const size = JSON.stringify(record).length + Number(records.length > 0)
+      if (size > remaining) continue
+      remaining -= size
+      records.push(record)
+    }
+    return records.reverse()
+  }
+
+  // The shortlist and any engine nominations are identifiers only.
+  function older(job, matches = new Set(), included, allowed) {
+    const query = localQuery(job.task)
+    const { terms, codes } = query
+    if (!terms.length && !matches.size) return []
+    const before = job.historyBefore ?? job.runId
+    const local = terms.length ? search(job.threadId, before, query, included) : new Set()
+    for (const id of matches) local.add(id)
+    if (!local.size) return []
+    const rows = db
+      .prepare(
+        `SELECT m.id,m.runId,m.text,m.createdAt,r.rowid AS turn
+        FROM json_each(?) j CROSS JOIN messages m ON m.id=j.value
+        CROSS JOIN runs r ON r.id=m.runId
+        WHERE m.threadId=? AND m.botId IS NULL AND m.status='done'
+          AND r.rowid<(SELECT rowid FROM runs WHERE id=?) AND ${eligibleRun}`,
+      )
+      .iterate(JSON.stringify([...local]), job.threadId, before)
+    const candidates = []
+    const frequency = new Map()
+    for (const row of rows) {
+      // Only the owner's statements can be promoted as evidence.
+      if (included.has(row.id) || sensitive(row.text)) continue
+      // A ticket prefix or number on its own is not a match for a code.
+      if (codes.size && !(row.text.toLowerCase().match(references) ?? []).some((code) => codes.has(code)))
+        continue
+      const { hits, exact, adjacent } = matchTerms(row.text, query)
+      if (!hits.length && !matches.has(row.id)) continue
+      if (!allowed(row.runId)) continue
+      for (const term of hits) frequency.set(term, (frequency.get(term) ?? 0) + 1)
+      candidates.push({ row, hits, exact, adjacent })
+    }
+    // A rare project name or number distinguishes otherwise similar notes.
+    // Adjacent words distinguish similar names that share individual terms.
+    const ranked = candidates.map(({ row, hits, exact, adjacent }) => {
+      const correction = /^\s*(correction|actually|update|instead)\b/i.test(row.text)
+      const question = /\?\s*$/.test(row.text) && !correction && !matches.has(row.id)
+      const relevance = hits.reduce(
+        (sum, term) =>
+          sum + (exact.has(term) ? 1 : 0.8) * (1 + Math.log((1 + candidates.length) / frequency.get(term))),
+        0,
+      )
+      const score = relevance + 3 * adjacent + (correction ? 2 : 0) + (matches.has(row.id) ? 1 : 0)
+      return { score, question, row, hits }
+    })
+    // Long project logs can match thousands of times. Locate the best passage
+    // only after ranking, stopping as soon as five distinct excerpts fit.
+    const seen = new Set()
+    const selected = []
+    ranked.sort(
+      (a, b) => Number(a.question) - Number(b.question) || b.score - a.score || b.row.turn - a.row.turn,
+    )
+    for (const { row, hits } of ranked) {
+      const text = excerpt(row.text, hits, query)
+      if (seen.has(text)) continue
+      seen.add(text)
+      selected.push({ ...row, text })
+      if (selected.length === 5) break
+    }
+    return selected
+      .sort((a, b) => a.turn - b.turn)
+      .map(({ id, createdAt, text }) => ({ id, at: new Date(createdAt).toISOString(), text }))
+  }
+
+  return {
+    linked: (threadId) => scopes.has(threadId),
+    inspect,
+    record: (messageId, sources) => recordSources.run(messageId, JSON.stringify(sources)),
+    bind,
+    saved,
+    remote,
+    canRecall,
+    recent,
+    older,
+    close: () => controller.abort(),
+  }
+}

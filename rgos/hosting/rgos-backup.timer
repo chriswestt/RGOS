@@ -1,0 +1,10 @@
+[Unit]
+Description=Run a private RGOS backup each night
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+Persistent=true
+Unit=rgos-backup.service
+
+[Install]
+WantedBy=timers.target

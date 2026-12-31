@@ -1,0 +1,41 @@
+.chat-page-card {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+  padding: 10px 12px;
+  width: min(320px, 100%);
+  text-align: left;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.chat-page-card:hover {
+  background: var(--hover);
+}
+.chat-page-card svg:first-child {
+  color: var(--blue);
+}
+.chat-page-card svg {
+  flex: none;
+}
+.chat-page-card span {
+  min-width: 0;
+  flex: 1;
+}
+.chat-page-card strong,
+.chat-page-card small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-page-card strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.chat-page-card small {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}

@@ -1,0 +1,142 @@
+button.working.live-task {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  padding: 3px 0;
+  white-space: normal;
+}
+.live-task .task-pulse {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.live-task .task-pulse i {
+  background: var(--sender-focus, var(--blue));
+}
+.live-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.live-copy strong {
+  font-weight: 550;
+  font-size: 14px;
+  color: var(--text);
+}
+.live-copy small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.live-copy time {
+  font-variant-numeric: tabular-nums;
+  margin-left: 9px;
+  white-space: nowrap;
+}
+.composer button.compose-circle:is(.note-button, .call-button) {
+  background: transparent;
+  color: var(--text);
+  border-color: transparent;
+  flex: none;
+}
+.composer button.compose-circle:is(.note-button, .call-button):hover {
+  background: var(--hover);
+}
+.send-area {
+  container-type: inline-size;
+}
+@container (max-width: 544px) {
+  .send-area .composer {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    border-radius: 21px;
+    padding: 7px;
+  }
+  .send-area .composer textarea {
+    order: -1;
+    flex: 1 0 100%;
+    width: 100%;
+    padding-inline: 8px;
+    max-height: 22dvh;
+  }
+  .send-area .composer .chip {
+    min-height: 40px;
+  }
+  .send-area .composer .note-button {
+    margin-left: auto;
+  }
+  .send-area .composer:not(:has(.note-button)) :is(.voice, .send) {
+    margin-left: auto;
+  }
+  .send-area .composer .compose-circle {
+    height: 42px;
+    width: 42px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working.live-task .task-pulse i {
+    animation: none;
+  }
+}
+
+/* Short windows still need room to scroll files, replies and task controls. */
+@media (max-height: 440px) {
+  .chat .send-area {
+    max-height: calc(100% - 118px - env(safe-area-inset-top));
+    padding-bottom: max(7px, env(safe-area-inset-bottom));
+  }
+  .send-area > button.jump {
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .send-area .composer textarea {
+    max-height: 42px;
+  }
+  @container (min-width: 390px) {
+    .send-area .composer {
+      flex-wrap: nowrap;
+    }
+    .send-area .composer textarea {
+      flex: 1;
+      order: 0;
+      width: auto;
+    }
+  }
+}
+
+/* Available chat width can be smaller than a tablet's viewport when the
+   roster is expanded. Keep a usable input next to the group controls. */
+@container (max-width: 616px) {
+  .send-area .composer .recipient span:not(.avatar),
+  .send-area .composer:has(.recipient) .select-model span:not(.auto-mark) {
+    display: none;
+  }
+  .send-area .composer .chip {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+}
+
+.live-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+}
+.live-answer::after {
+  content: '';
+  display: inline-block;
+  margin-left: 3px;
+  height: 0.94em;
+  width: 2px;
+  border-radius: 1px;
+  vertical-align: -0.1em;
+  background: var(--sender-focus, var(--blue));
+}
