@@ -15,7 +15,7 @@ Open a one-to-one chat and choose the phone button beside the message field. Che
 - **Review** stops the current take and lets you edit or discard the text. Incomplete speech and words that appear to repeat the last answer also require review.
 - **Speaker on** switches spoken replies to text. The microphone has its own controls. If the browser has no local voice, choose **Use text replies** to continue speaking and read the answers.
 - **Interrupt & speak** cuts off the spoken answer and opens the mic for your next turn. During playback, the microphone is off. Speak after you see **Listening**. Use headphones if the speaker sound lingers.
-- **Pause** stops the mic and spoken reply and discards the current take. Leaving the screen or going offline also interrupts the conversation. Return and resume explicitly.
+- **Pause** stops the mic and spoken reply and discards the current take. Leaving the screen or going offline interrupts a live conversation. If you were editing a transcript in Review, it stays available while that panel remains open. Closing the panel or reloading can discard it.
 - **Stop task** asks RGOS to stop the current request while it is still working. **End call** releases voice controls. Work you already sent can still finish in chat.
 - **Call transcript** shows up to five recent exchanges from the current call. The private chat retains sent messages and answers. Other devices’ replies and unrelated work do not play during the call.
 

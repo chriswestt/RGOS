@@ -6,7 +6,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "check:mvp": "npm run check && npm test && npm run build && npm run check:load && npm run check:recovery",
     "check:load": "node hosting/load-check.mjs",
+    "check:recovery": "node --test hosting/recovery-check.mjs",
     "test:sessions": "node ../web/rgos/sessions-smoke.mjs",
     "events:composio": "node hosting/composio-events.mjs",
     "backup": "node server/backup.mjs",

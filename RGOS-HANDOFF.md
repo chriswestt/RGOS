@@ -2,7 +2,15 @@
 
 The owner wants a working private MVP to load information and test, with Content Studio deferred. The app runs from `web/rgos` and `rgos/server`. Start at the root README. Use Node 24+ and keep data local. This is a standalone checkout. No FounderOS monorepo is required.
 
+## Continue on another plan
+
+Use the latest `main` from [chriswestt/RGOS](https://github.com/chriswestt/RGOS). Give the next coding assistant [this prompt](RGOS-PROMPT.txt). A coding plan change alone requires no data migration. Git contains the application code. Move to a different machine using a [verified encrypted backup](rgos/BACKUPS.md) and reconnect subscriptions on that host.
+
+Build 34 adds text and Markdown imports in reviewed batches, keeps unsent voice edits through app switches, handles account changes after restart and locks shared previews after restoring a backup. Check the installed version under **Settings → General → About**. A git pull updates source only.
+
+## Development boundaries
+
 - Keep bots equal. Preserve role instructions, reversible hiding, automatic skill matching, progress, clarification choices and free-text replies. Bots can work together within the same installation. Keep separate people's installations isolated.
 - Maintain subscription sign-in, system-managed credentials and explicit approvals. Composio handles connected apps. Keep media attachments, drawing, image questions, avatar generation and voice. The content editor and rendering routes are disabled in this app. Some shared server helpers remain for compatibility.
-- From `rgos/`, run `npm run check`, `npm test` and `npm run build`. Use the browser checks in package.json with disposable data and headless browser binaries. Avoid launching installed Chrome or switching out a running profile. Keep build artifacts and handoff ZIPs off the Desktop.
-- Before public release, test real provider accounts, Composio, Orgo, physical iPhone notifications and voice, private hosting and access controls. The owner is testing locally first. This repo has no customer data or credentials.
+- After `node rgos/setup.mjs`, run `npm --prefix rgos run check:mvp` from the repository root. Use the browser checks in package.json with disposable data and headless browser binaries. Avoid launching installed Chrome or switching out a running profile. Keep build artifacts and handoff ZIPs off the Desktop.
+- Before hosting a live service, test real provider accounts, Composio, Orgo, physical iPhone notifications and voice, private hosting and access controls. The owner is testing locally first. This repo has no customer data or credentials.

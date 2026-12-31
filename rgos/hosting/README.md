@@ -12,6 +12,12 @@ From the built checkout’s `rgos` folder, run `npm run check:load`. The check c
 
 The printed percentiles describe the HTTP requests in this run. The exercise uses loopback HTTP, local storage and simulated model calls. It cannot measure your private network, TLS gateway, provider latency, hardware limits or production capacity. Rehearse the actual host with test data before relying on it.
 
+### Rehearse an encrypted restore
+
+Run `npm run check:recovery` inside `rgos`. The test creates a temporary profile with eight bots, 1,920 artificial notes and 100 generated attachments. It checks the files byte for byte and verifies which notes a second simulated provider receives after restoring. It checks exclusions and duplicate detection as well. Allow at least 2 GiB free on the temporary volume.
+
+The test never opens your profile or signs in. Verify [your own backup](../BACKUPS.md) separately.
+
 ## Owner access
 
 Use one installation per owner. [Review signed-in devices](../PHONE.md#signed-in-devices) before granting access from another browser. The worker caps owner logins at 32 and live update streams at 32 per login. At the login limit, sign out an older device first. After ten failed owner key checks in a one-minute window, additional attempts wait until that window ends. This cooldown applies to the entire private installation. Existing signed-in devices stay connected.
@@ -20,7 +26,7 @@ The server stores sessions in memory. The device list uses separate identifiers 
 
 ## Prepare a new host
 
-1. Use a dedicated Linux VM with systemd, Bash, Node.js 24 or newer at `/usr/bin/node` and Caddy 2 at `/usr/bin/caddy` with its own `caddy` user and group. Video encoding needs FFmpeg and additional temporary space. Keep the host patched and its backups encrypted.
+1. Use a dedicated Linux VM with systemd, Bash, Node.js 24 or newer at `/usr/bin/node` and Caddy 2 at `/usr/bin/caddy` with its own `caddy` user and group. Keep the host patched and its backups encrypted.
 2. Provide a private route from your devices, a private DNS name and a certificate trusted by those devices. Restrict HTTPS on the private interface to your devices. Keep public IPv4 and IPv6 access to the app and all upstream ports closed. Retain a secure administrator recovery path.
 3. Use the [build steps](../README.md) with locked dependencies. Keep `rgos/server/`, `rgos/dist/`, Linux production `rgos/node_modules/`, `rgos/hosting/` and sibling `web/rgos/` together under `/opt/rgos/releases/RELEASE/`. Point `/opt/rgos/current` at `/opt/rgos/releases/RELEASE/rgos`. Keep code root-owned and read-only for the service account. Keep credentials, profiles and databases outside releases.
 4. Follow the [offline preparation guide](prepare.md) with your single private hostname and bind address. The example names below correspond to [plan.example.json](plan.example.json). Use a root shell on a fresh host.
