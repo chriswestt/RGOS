@@ -319,7 +319,7 @@ try {
   gates.set(repeated, secondGate)
   const followUp = await send(repeated)
   await expect(launcher).toHaveAccessibleDescription('1 in progress · 1 queued')
-  const queuedIndicator = page.locator('.live-task').filter({ has: page.locator('svg') })
+  const queuedIndicator = page.locator('.live-task[aria-description*=Queued]')
   await expect(queuedIndicator).toHaveAccessibleDescription(/Avery · Queued/)
   await expect(queuedIndicator).toHaveText('')
   await launcher.click()
