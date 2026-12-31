@@ -9,8 +9,9 @@ button.working.live-task {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 10px;
   min-width: 44px;
-  padding: 0 8px;
+  padding: 0 8px 0 0;
   max-width: 100%;
   min-height: 40px;
   border-radius: 18px;
