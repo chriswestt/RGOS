@@ -1,15 +1,12 @@
 [Unit]
 Description=RGOS bot computer
-After=local-fs.target network.target
+Requires=rgos-computer.socket
+After=local-fs.target network.target rgos-computer.socket
 
 [Service]
 User=rgos-computer
 Group=rgos-computer
 WorkingDirectory=/opt/rgos/computer
-StateDirectory=rgos-computer
-StateDirectoryMode=0750
-RuntimeDirectory=rgos-computer
-RuntimeDirectoryMode=0750
 ExecStart=/opt/rgos/node/bin/node /opt/rgos/computer/server.mjs
 UMask=0027
 Restart=on-failure
@@ -22,7 +19,7 @@ OOMPolicy=continue
 LimitCORE=0
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/rgos-computer
+ReadWritePaths=/var/lib/rgos-computer/workspace
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

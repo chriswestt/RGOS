@@ -1,10 +1,12 @@
 // The bots' computer: shell commands and workspace files, served on a unix socket by its own unix user.
-// Node built-ins only and nothing from rgos/server, so this process never holds the app's data or keys.
+// Node built-ins only. The app passes just the keys requested for one command.
 import { spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
-import { appendFile, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { userInfo } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const MB = 1024 * 1024
@@ -81,22 +83,142 @@ function killGroup(child) {
   } catch {}
 }
 
+// Keep the service and the whole family of each live command. An orphan can
+// have a new parent and a new process group, but it still has the same user.
+export function leftoverPids(rows, uid, servicePid, livePids) {
+  const parents = new Map(rows.map(({ pid, ppid }) => [pid, ppid]))
+  const live = new Set(livePids)
+  const leftovers = []
+  for (const { pid, uid: owner } of rows) {
+    if (owner !== uid || pid === servicePid) continue
+    let ancestor = pid
+    const seen = new Set()
+    while (ancestor && !live.has(ancestor) && !seen.has(ancestor)) {
+      seen.add(ancestor)
+      ancestor = parents.get(ancestor)
+    }
+    if (!live.has(ancestor)) leftovers.push(pid)
+  }
+  return leftovers
+}
+
+export function linuxProcesses() {
+  if (process.platform !== 'linux') return []
+  const rows = []
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const status = readFileSync(`/proc/${name}/status`, 'utf8')
+      if (/^State:\s+Z/m.test(status)) continue
+      const uid = Number(/^Uid:\s+(\d+)/m.exec(status)[1])
+      const ppid = Number(/^PPid:\s+(\d+)/m.exec(status)[1])
+      rows.push({ pid: Number(name), ppid, uid })
+    } catch (error) {
+      // A process can exit between the directory listing and the read.
+      if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error
+    }
+  }
+  return rows
+}
+
+// Never sweep an interactive user's processes in tests or manual runs.
+const dedicated = process.platform === 'linux' && process.getuid() !== 0 && userInfo().username === 'rgos-computer'
+
 function integer(value, fallback, min, max, name) {
   if (value === undefined || value === null) return fallback
   if (!Number.isInteger(value) || value < min) throw new Refuse(`${name} must be a whole number of at least ${min}.`)
   return Math.min(value, max)
 }
 
-export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = true }) {
+export function createComputer({
+  workspace, tmp = '/tmp', maxRunning = 4, rg = true, processes = dedicated && linuxProcesses,
+}) {
+  if (lstatSync(resolve(workspace)).isSymbolicLink()) throw Error('The workspace cannot be a symbolic link.')
   const running = new Set()
+  const waiting = []
   let commands = 0
+  let active = 0
+  let alone = false
 
-  const baseEnv = () => ({ PATH, HOME: workspace, LANG: 'C.UTF-8', TERM: 'dumb', WORKSPACE: workspace })
+  const baseEnv = (home = workspace) => ({ PATH, HOME: home, LANG: 'C.UTF-8', TERM: 'dumb', WORKSPACE: workspace })
+
+  async function clearLeftovers() {
+    if (!processes) return
+    // Take the snapshot and send the signals before another command can start.
+    for (let pass = 0; pass < 20; pass++) {
+      const live = Array.from(running, (child) => child.pid)
+      const pids = leftoverPids(processes(), process.getuid(), process.pid, live)
+      if (!pids.length) return
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error
+        }
+      }
+      await sleep(10)
+    }
+    throw new Refuse('The computer could not stop the previous jobs.', 503)
+  }
+
+  // Once an exclusive call joins the line, later calls cannot jump ahead.
+  // Searches and health checks start processes too, but use no command slots.
+  function advance() {
+    while (!alone && waiting.length) {
+      const next = waiting[0]
+      if (next.exclusive && active) return
+      if (!next.helper && commands >= maxRunning) return
+      waiting.shift().start()
+    }
+  }
+
+  async function schedule({ exclusive = false, helper = false, timeoutMs, signal }, work) {
+    if (signal.aborted) throw new Refuse('The request was cancelled.')
+    if (!exclusive && !helper && !alone && !waiting.length && commands >= maxRunning)
+      throw new Refuse('The computer is busy. Try again shortly.', 429)
+    const { promise, resolve, reject } = Promise.withResolvers()
+    const entry = { exclusive, helper, start }
+    const timer = setTimeout(cancel, timeoutMs)
+    signal.addEventListener('abort', cancel, { once: true })
+    function finishWaiting() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+    }
+    function cancel() {
+      finishWaiting()
+      waiting.splice(waiting.indexOf(entry), 1)
+      reject(new Refuse(signal.aborted ? 'The request was cancelled.' : 'The command could not start in time.', 429))
+      advance()
+    }
+    function start() {
+      finishWaiting()
+      active++
+      if (!helper) commands++
+      alone = exclusive
+      resolve()
+    }
+    waiting.push(entry)
+    advance()
+    await promise
+    try {
+      if (exclusive) await clearLeftovers()
+      if (signal.aborted) throw new Refuse('The request was cancelled.')
+      return await work()
+    } finally {
+      active--
+      if (!helper) commands--
+      alone = false
+      advance()
+    }
+  }
 
   function execute(command, { cwd, env, stdin = '', timeoutMs, signal }) {
     return new Promise((done, fail) => {
+      if (signal.aborted) throw new Refuse('The request was cancelled.')
       const started = Date.now()
-      const child = spawn('/bin/bash', ['-lc', command], { cwd, env, detached: true })
+      const child = spawn('/bin/bash', ['--noprofile', '--norc', '-c', command], {
+        cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+      })
       const out = collector()
       const err = collector()
       let timedOut = false
@@ -147,32 +269,38 @@ export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = t
   }
 
   async function run(body, signal) {
-    const { command, stdin, env = {} } = body
+    const { command, stdin, env = {}, exclusive = false } = body
     if (typeof command !== 'string' || !command || command.length > 20_000 || command.includes('\0'))
       throw new Refuse('The command must be text of 1 to 20000 characters.')
     if (stdin !== undefined && typeof stdin !== 'string') throw new Refuse('stdin must be text.')
+    if (typeof exclusive !== 'boolean') throw new Refuse('exclusive must be true or false.')
     if (!env || typeof env !== 'object' || Array.isArray(env)) throw new Refuse('env must be an object.')
     const entries = Object.entries(env)
     if (entries.length > 40) throw new Refuse('env can hold at most 40 entries.')
     for (const [name, value] of entries) {
       // Vault key names, never a variable the shell itself depends on.
-      if (!/^[A-Za-z_][A-Za-z0-9_]{0,95}$/.test(name) || /^(PATH|HOME|IFS|ENV|BASH_ENV|SHELLOPTS|LD_.*)$/i.test(name))
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,95}$/.test(name) || /^(PATH|HOME|IFS|ENV|BASH_ENV|SHELLOPTS|LD_.*|LISTEN_.*)$/i.test(name))
         throw new Refuse('env names must be letters, digits and _, and not a shell setting.')
       if (typeof value !== 'string' || value.length > 8192 || value.includes('\0'))
         throw new Refuse(`The env value ${name} must be text of at most 8192 characters.`)
     }
     const timeoutMs = integer(body.timeoutMs, 120_000, 1, 900_000, 'timeoutMs')
-    const { path: cwd } = await confine(workspace, body.cwd || '.', [tmp])
-    if (!(await stat(cwd)).isDirectory()) throw new Refuse('cwd is not a folder.')
-    // Checked together with the increment, with no await between, so the cap holds.
-    if (commands >= maxRunning) throw new Refuse('The computer is busy. Try again shortly.', 429)
-    if (signal.aborted) throw new Refuse('The request was cancelled.')
-    commands++
-    try {
-      return await execute(command, { cwd, env: { ...baseEnv(), ...env }, stdin, timeoutMs, signal })
-    } finally {
-      commands--
-    }
+    const deadline = performance.now() + timeoutMs
+    return schedule({ exclusive, timeoutMs, signal }, async () => {
+      const { path: cwd } = await confine(workspace, body.cwd || '.', [tmp])
+      if (!(await stat(cwd)).isDirectory()) throw new Refuse('cwd is not a folder.')
+      const home = exclusive ? await mkdtemp(join(tmp, 'rgos-home-')) : workspace
+      try {
+        if (exclusive && performance.now() >= deadline) throw new Refuse('The command could not start in time.', 429)
+        return await execute(command, { cwd, env: { ...baseEnv(home), ...env }, stdin, timeoutMs, signal })
+      } finally {
+        try {
+          await clearLeftovers()
+        } finally {
+          if (exclusive) await rm(home, { recursive: true, force: true })
+        }
+      }
+    })
   }
 
   async function read(body) {
@@ -260,6 +388,7 @@ export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = t
 
     const find = (program, args) =>
       new Promise((done, fail) => {
+        if (signal.aborted) throw new Refuse('The request was cancelled.')
         const child = spawn(program, args, { cwd: root, env: baseEnv(), detached: true })
         const matches = []
         let pending = ''
@@ -321,7 +450,7 @@ export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = t
     return find('grep', args)
   }
 
-  // Asks a login shell, which is what commands get, rather than this service's own PATH.
+  // Check the same shell and fixed PATH that commands get.
   async function health(body, signal) {
     const script = `for tool in ${TOOLS.join(' ')}; do command -v "$tool" >/dev/null && echo "found:$tool"; done`
     const { stdout } = await execute(script, { env: baseEnv(), timeoutMs: 10_000, signal })
@@ -371,7 +500,12 @@ export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = t
       const route = Object.hasOwn(routes, req.url) ? routes[req.url] : undefined
       if (!route) throw new Refuse('There is no such action.', 404)
       if (req.method !== 'POST') throw new Refuse('Use POST.', 405)
-      reply = await route(await parse(req), gone.signal)
+      const body = await parse(req)
+      const call = () => route(body, gone.signal)
+      if (route === health || route === search) {
+        const timeoutMs = route === health ? 10_000 : 30_000
+        reply = await schedule({ helper: true, signal: gone.signal, timeoutMs }, call)
+      } else reply = await call()
     } catch (error) {
       const refusal = explain(error)
       status = refusal.status
@@ -390,13 +524,17 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const workspace = resolve(process.env.RGOS_WORKSPACE || '/var/lib/rgos-computer/workspace')
   mkdirSync(workspace, { recursive: true })
   const server = createComputer({ workspace })
-  rmSync(socket, { force: true })
-  // Closed to others from the moment it appears; restored so bots' files keep the usual mode.
-  const mask = process.umask(0o117)
-  server.listen(socket, () => {
-    process.umask(mask)
-    chmodSync(socket, 0o660)
-  })
+  if (process.env.LISTEN_FDS === '1' && process.env.LISTEN_PID === String(process.pid)) {
+    server.listen({ fd: 3 })
+  } else {
+    rmSync(socket, { force: true })
+    // Closed to others from the moment it appears; restored so bots' files keep the usual mode.
+    const mask = process.umask(0o117)
+    server.listen(socket, () => {
+      process.umask(mask)
+      chmodSync(socket, 0o660)
+    })
+  }
   for (const name of ['SIGTERM', 'SIGINT']) {
     process.once(name, () => {
       server.killAll()

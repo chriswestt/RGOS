@@ -869,6 +869,44 @@ const repeat = (threadId, options) => {
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve))
 
+test('leap-day routines recover a missing next run and keep going after they fire', async (t) => {
+  const f = await setup(t)
+  await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0 9 29 2 *' }))
+  const leapDay = at('2028-02-29T17:00Z')
+  assert.equal((await f.first()).nextAt, leapDay)
+  f.app.close()
+  const db = new DatabaseSync(join(f.directory, 'chat.sqlite'))
+  db.exec('UPDATE routines SET nextAt=NULL')
+  db.close()
+  f.restart()
+  assert.equal((await f.first()).nextAt, leapDay)
+  f.set(leapDay)
+  await f.tick()
+  await settle()
+  assert.equal(f.calls.length, 1)
+  assert.equal((await f.first()).nextAt, at('2032-02-29T17:00Z'))
+})
+
+test('a cron with no future date finishes its last run and ends like a one-time message', async (t) => {
+  const f = await setup(t)
+  const spec = repeat(f.threadId, { frequency: 'cron', cron: '0 9 * * *' })
+  const { id } = await f.action(spec)
+  f.set((await f.first()).nextAt)
+  // Simulate a saved schedule whose next date can no longer be found.
+  const db = new DatabaseSync(join(f.directory, 'chat.sqlite'))
+  db.exec("UPDATE routines SET time='0 9 31 2 *'")
+  db.close()
+  await f.tick()
+  await settle()
+  assert.equal(f.calls.length, 1)
+  f.restart()
+  const row = await f.first()
+  assert.equal(row.ended, true)
+  assert.equal(row.nextAt, null)
+  await assert.rejects(f.action(pause(id, false)), /ended/)
+  await assert.rejects(f.action(runOnce(row)), /ended/)
+})
+
 test('cron and interval routines are listed and fire on time, not before', async (t) => {
   const f = await setup(t)
   await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0  8-22/2 * * *' }))

@@ -146,7 +146,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     vault,
     // Bots work with tools unless this installation switches that off.
     agentTurns: process.env.RGOS_AGENT_TURNS !== 'off',
-    agentSlots: Number(process.env.RGOS_AGENT_SLOTS) || undefined,
+    agentSlots: /^[1-8]$/.test(process.env.RGOS_AGENT_SLOTS ?? '') ? Number(process.env.RGOS_AGENT_SLOTS) : undefined,
   })
   const protectedRuntime = storage.protect(runtime)
   const tick = () =>

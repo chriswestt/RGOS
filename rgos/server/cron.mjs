@@ -72,7 +72,8 @@ export function next(expr, timezone, afterMs) {
   const local = wallClock(timezone)
   const now = local(afterMs)
   const today = Math.floor(now / day) * day
-  for (let date = today - day; date <= today + 367 * day; date += day) {
+  // Leap days can be eight years apart when a century year is skipped.
+  for (let date = today - day; date <= today + 9 * 366 * day; date += day) {
     const calendar = new Date(date)
     if (!rule.months.includes(calendar.getUTCMonth() + 1)) continue
     const onDate = rule.dates.includes(calendar.getUTCDate())
@@ -97,12 +98,11 @@ export function next(expr, timezone, afterMs) {
           instant = Math.min(...options)
         }
         if (instant <= afterMs) continue
-        if (instant - afterMs > 366 * day) break
         return instant
       }
     }
   }
-  throw Error('That schedule has no matching time in the next year.')
+  throw Error('That schedule has no matching time in the next nine years.')
 }
 
 const names = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']

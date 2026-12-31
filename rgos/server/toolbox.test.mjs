@@ -259,16 +259,40 @@ test('hides tools whose dependency is missing and refuses them', async () => {
   }
 })
 
-test('hides tools by context', async () => {
-  const { box } = setup()
+test('hides and refuses private tools for helpers and group chats', async () => {
+  const { box, calls } = setup()
   const names = (over) => box.list(context(over)).map((t) => t.name)
-  assert.ok(!names({ job: { parent: 'p' } }).includes('ask_teammate'))
-  assert.ok(!names({ thread: { group: true } }).some((n) => n.startsWith('routine')))
+  const direct = ['knowledge_search', 'routines_list', 'routine_create', 'routine_pause']
+  const group = { thread: { group: true } }
+  const helper = { job: { parent: 'p' } }
+  for (const [over, hidden] of [
+    [group, direct],
+    [helper, [...direct, 'chat_search', 'ask_teammate', 'request_approval']],
+  ]) {
+    for (const name of hidden) {
+      assert.ok(!names(over).includes(name), name)
+      const [, args] = happy.find(([tool]) => tool === name)
+      assert.match((await box.call(context(over), name, args)).content, /not available/)
+    }
+    assert.match((await box.review(context(over), 'routine_create', {})).problem, /not available/)
+  }
+  assert.ok(names(group).includes('chat_search'))
   assert.ok(!names({ web: true }).includes('web_read'))
-  const bare = createToolbox({ ...fakes().deps, approvals: undefined })
-  const gated = context({ autonomy: { approvals: true } })
-  assert.ok(!bare.list(gated).some((t) => t.name === 'postiz_post'))
-  assert.equal((await bare.call(gated, 'postiz_post', { items: [post] })).ok, false)
+  assert.deepEqual(calls, [])
+})
+
+test('chat search adds each returned message once to both source lists when present', async () => {
+  const { call, ctx, deps } = setup()
+  ctx.job.evidence = ['m1']
+  ctx.job.sources = { earlier: ['m0'] }
+  deps.memory.older = async () => [{ id: 'm1' }, { id: 'm2' }, { id: 'm2' }]
+  for (let i = 0; i < 2; i++) assert.ok((await call('chat_search', { query: 'cost' })).ok)
+  assert.deepEqual(ctx.job.evidence, ['m1', 'm2'])
+  assert.deepEqual(ctx.job.sources.earlier, ['m0', 'm1', 'm2'])
+  delete ctx.job.evidence
+  deps.memory.older = async () => [{ id: 'm3' }]
+  assert.ok((await call('chat_search', { query: 'cost' })).ok)
+  assert.deepEqual(ctx.job.sources.earlier, ['m0', 'm1', 'm2', 'm3'])
 })
 
 test('reports an unknown tool', async () => {
@@ -349,16 +373,90 @@ test('stops posting once the owner presses Stop', async () => {
   assert.equal(result.summary, 'Postiz: 1 done, 1 not sent')
 })
 
-test('asks first when approvals are on', async () => {
-  const { call, of } = setup({}, { autonomy: { approvals: true } })
-  const result = await call('postiz_post', { items: [post] })
-  assert.equal(result.ok, true)
-  assert.match(result.content, /asked to approve/)
-  assert.equal(of('postrun').length, 0)
-  const [, request] = of('approval')[0]
+test('the caller decides when to hold a Postiz action', async () => {
+  const { box, ctx, call, of } = setup({ approvals: undefined }, { autonomy: { approvals: true } })
+  assert.ok(box.list(ctx).some((t) => t.name === 'postiz_post'))
+  const request = await box.review(ctx, 'postiz_post', { items: [post] })
   assert.equal(request.summary, 'Approve 1 Postiz change')
   assert.match(request.details, /schedule on acme/)
+  assert.ok(request.details.includes(post.text))
+  assert.deepEqual(request.keys, [])
+  assert.equal(of('postrun').length, 0)
+  const result = await call('postiz_post', { items: [post] })
+  assert.equal(result.ok, true)
+  assert.equal(of('postrun').length, 1)
+  assert.equal(of('postrun')[0][2], ctx.signal)
   assert.ok(!result.summary.includes(secret))
+})
+
+test('review checks arguments and shows complete commands and routines without running them', async () => {
+  const { box, ctx, calls, call } = setup()
+  const review = (name, args) => box.review(ctx, name, args)
+  for (const [name, args] of [
+    ['computer_run', { command: 'ls', timeout_seconds: 0 }],
+    ['postiz_post', { items: [post, { action: 'bogus' }] }],
+    ['routine_create', { title: 'Hi', prompt: 'Go', cron: '0 8 * * *', every_minutes: 30 }],
+  ]) assert.deepEqual(await review(name, args), { problem: (await call(name, args)).content })
+  assert.deepEqual(await review('file_read', {}), { problem: 'This tool does not need approval.' })
+  const command = 'echo hello\n' + 'a'.repeat(500) + '\necho done'
+  const keys = ['FIRST_KEY', 'SECOND_KEY']
+  const run = await review('computer_run', { command, keys, cwd: 'agents/eva', timeout_seconds: 33 })
+  assert.deepEqual(run.keys, keys)
+  for (const part of [command, '/workspace/agents/eva', '33 seconds', ...keys]) assert.ok(run.details.includes(part))
+  const plain = await review('computer_run', { command })
+  assert.deepEqual(plain.keys, [])
+  assert.match(plain.details, /\/workspace\n.*120 seconds/)
+  const base = { title: 'Brief', prompt: 'Read the notes.\n' + 'p'.repeat(500) }
+  for (const [args, parts] of [
+    [{ cron: '0 8 * * 1', timezone: 'UTC' }, ['Mondays at 8:00 AM', '0 8 * * 1', 'UTC']],
+    [{ cron: '0 9 29 2 *' }, ['Every Feb 29 at 09:00', '0 9 29 2 *']],
+    [{ every_minutes: 30, paused: true }, ['Every 30 minutes', 'paused: yes']],
+    [{ date: '2028-01-01', time: '09:00' }, ['Once on 2028-01-01 at 09:00', 'America/Los_Angeles']],
+  ]) {
+    const result = await review('routine_create', { ...base, ...args })
+    assert.deepEqual(result.keys, [])
+    for (const part of [base.title, base.prompt, ...parts]) assert.ok(result.details.includes(part), part)
+    assert.ok(result.summary.length <= 300 && !result.summary.includes('\n'))
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('review refuses to cut any action short', async () => {
+  const { box, ctx, of } = setup()
+  const long = 'x'.repeat(4000)
+  const single = await box.review(ctx, 'computer_run', { command: 'x' })
+  const fits = long.slice(single.details.length - 1)
+  const exact = await box.review(ctx, 'computer_run', { command: fits })
+  assert.equal(exact.details.length, 4000)
+  assert.ok(exact.details.endsWith(fits))
+  for (const [name, args] of [
+    ['computer_run', { command: fits + 'x' }],
+    ['routine_create', { title: 'Brief', prompt: long, every_minutes: 60 }],
+    ['postiz_post', { items: [{ ...post, text: long }] }],
+  ])
+    assert.deepEqual(await box.review(ctx, name, args), {
+      problem: 'This is too long to show the owner in full for approval. Split it into smaller steps.',
+    })
+  assert.equal(of('postrun').length, 0)
+  assert.equal(of('approval').length, 0)
+})
+
+test('Postiz review shows all planned items and refuses a rejected plan', async () => {
+  const postiz = {
+    overview: async () => ({
+      channels: [{ id: 'c1', service: 'instagram' }],
+      posts: [{ id: 'p2', channel: 'c1', at: post.at, text: 'Old caption' }],
+    }),
+    plan: createPostiz({ now: () => Date.parse(post.at) }).plan,
+  }
+  const { box, ctx, calls } = setup({ postiz }, { files: [{ id: 'f', name: 'clip.mp4' }] })
+  const review = (items) => box.review(ctx, 'postiz_post', { items })
+  assert.match((await review([post])).problem, /Instagram/)
+  const mediaUrls = ['https://example.com/a.jpg', 'https://example.com/b.jpg']
+  const result = await review([{ ...post, files: [1], mediaUrls }, { action: 'delete', post: 'p2' }])
+  for (const part of ['schedule', 'c1', 'instagram', post.at, post.text, 'clip.mp4', ...mediaUrls, 'delete', 'p2', 'Old caption'])
+    assert.ok(result.details.includes(part), part)
+  assert.deepEqual(calls, [])
 })
 
 test('works with the real Postiz planner, including a rejected plan', async () => {

@@ -101,22 +101,23 @@ export function createBotComputer({ socketPath, vault, request }) {
       if (!entry?.value) throw Error('No Vault key named ' + name + '.')
       env[name] = entry.value
     }
-    const needsApproval = names.filter((name) => vault.gated(name) && !approved?.has(name))
+    const gated = names.filter((name) => vault.gated(name))
+    const needsApproval = gated.filter((name) => !approved?.has(name))
     if (needsApproval.length)
       throw Object.assign(Error('These keys need the owner’s approval first: ' + needsApproval.join(', ') + '.'), {
         needsApproval,
       })
-    return env
+    return { env, exclusive: gated.length > 0 }
   }
 
   async function run({ command, cwd, timeoutMs, keys = [], stdin } = {}, { signal, approved } = {}) {
-    const env = secrets(keys, approved)
+    const { env, exclusive } = secrets(keys, approved)
     const hidden = spellings(env)
     let reply
     try {
       reply = await send(
         '/run',
-        { command, cwd, timeoutMs, stdin, ...(Object.keys(env).length && { env }) },
+        { command, cwd, timeoutMs, stdin, ...(Object.keys(env).length && { env }), ...(exclusive && { exclusive }) },
         signal,
       )
     } catch (error) {

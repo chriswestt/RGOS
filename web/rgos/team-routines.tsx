@@ -150,6 +150,7 @@ export default function TeamRoutines({
           const key = (needle ? 'search:' : '') + thread.id
           const expanded = toggled[key] ?? (!!needle || total <= 30 || running.has(thread.id))
           const active = all.filter((r) => !r.paused).length
+          const switchingOff = stopping.has(thread.id)
           const count = active + ' of ' + all.length + ' on'
           return (
             <section key={thread.id} className="rp-card tr-group" aria-label={thread.title}>
@@ -167,12 +168,12 @@ export default function TeamRoutines({
                     {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   </button>
                 </h3>
-                {(active > 0 || stopping.has(thread.id)) && (
+                {(active > 0 || switchingOff) && (
                   <button
                     type="button"
                     className="tr-off"
                     aria-label={'Switch all off · ' + thread.title}
-                    disabled={stopping.has(thread.id)}
+                    disabled={switchingOff || all.some((r) => busy.has(r.id))}
                     onClick={() => void switchOff(thread, all)}
                   >
                     Switch all off
@@ -198,6 +199,7 @@ export default function TeamRoutines({
                             label={r.title + ' · ' + thread.title}
                             value={!r.paused}
                             disabled={
+                              switchingOff ||
                               busy.has(r.id) ||
                               (r.frequency === 'webhook' && r.paused && !r.webhook?.configured)
                             }

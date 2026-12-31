@@ -84,11 +84,13 @@ const data = {
 const posts = []
 const refuse = new Set()
 const listeners = new Set()
+let hold
 const server = createApp({
   runtime: {
     snapshot: async () => structuredClone(data),
     action: async (payload) => {
       posts.push(payload)
+      if (hold) await hold.promise
       const found = data.routines.find((r) => r.id === payload.id)
       if (refuse.has(payload.id)) throw Error('Refused by the stub.')
       if (payload.type === 'setRoutinePaused') {
@@ -218,8 +220,14 @@ try {
     assert.equal(posts.length, 0)
 
     // The switch is reachable and usable from the keyboard.
+    hold = Promise.withResolvers()
     await toggle('Weekly review').focus()
     await page.keyboard.press('Space')
+    await expect.poll(() => posts.length).toBe(1)
+    await expect(button('Switch all off · Eva')).toBeDisabled()
+    await expect(button('Switch all off · Rachel')).toBeEnabled()
+    hold.resolve()
+    hold = undefined
     await expect(count).toHaveText('4 on · 36 off')
     await expect(toggle('Weekly review')).toBeChecked()
     await expect(toggle('Weekly review')).toBeEnabled()
@@ -231,7 +239,14 @@ try {
     // A refusal stays under its row, and stops the rest of a group.
     posts.length = 0
     refuse.add(id('Meeting prep'))
+    hold = Promise.withResolvers()
     await button('Switch all off · Eva').click()
+    await expect.poll(() => posts.length).toBe(1)
+    await expect(toggle('Weekly review')).toBeDisabled()
+    await expect(toggle('Inbox sweep')).toBeDisabled()
+    await expect(toggle('Lead follow-ups', 'Rachel')).toBeEnabled()
+    hold.resolve()
+    hold = undefined
     await expect(row('Meeting prep').getByRole('alert')).toContainText('Could not save this change.')
     await expect(button('Switch all off · Eva')).toBeEnabled()
     assert.deepEqual(
@@ -244,6 +259,8 @@ try {
     await button('Switch all off · Eva').click()
     await expect(count).toHaveText('1 on · 39 off')
     await expect(button('Switch all off · Eva')).toHaveCount(0)
+    await expect(toggle('Weekly review')).toBeEnabled()
+    await expect(toggle('Weekly review')).not.toBeChecked()
     assert.deepEqual(
       posts.map((p) => [p.id, p.paused]),
       [

@@ -2,11 +2,29 @@ import { useState } from 'react'
 import { failure, type Action, type Message } from './client'
 import './approval-card.css'
 
+function statusLine(status: NonNullable<Message['approval']>['status']) {
+  switch (status) {
+    case 'pending':
+      return 'Waiting for the reply to finish'
+    case 'running':
+      return 'Approved. Working on it…'
+    case 'done':
+      return 'Approved'
+    case 'failed':
+      return 'Approved, but the action failed.'
+    case 'dismissed':
+      return 'Not approved'
+    default:
+      return 'RGOS could not confirm what happened.'
+  }
+}
+
 // What a bot wants to spend. Nothing happens until Approve.
 export function ApprovalCard({ message, action }: { message: Message; action: Action }) {
   const [busy, setBusy] = useState(false)
   const [error, report] = useState('')
-  const { status, summary, details, keys } = message.approval!
+  const { status, summary, details, keys, result } = message.approval!
+  const uses = Array.isArray(keys) && keys.every((key) => typeof key === 'string') && keys.join(', ')
   async function send(type: 'approveRequest' | 'dismissRequest') {
     setBusy(true)
     report('')
@@ -20,9 +38,9 @@ export function ApprovalCard({ message, action }: { message: Message; action: Ac
   }
   return (
     <section className="approval-card" aria-label="Approval request">
-      <strong dir="auto">{summary}</strong>
-      {details && <p dir="auto">{details}</p>}
-      {!!keys?.length && <small>Uses: {keys.join(', ')}</small>}
+      <strong dir="auto">{typeof summary === 'string' && summary}</strong>
+      {typeof details === 'string' && details && <p dir="auto">{details}</p>}
+      {uses && <small>Uses: {uses}</small>}
       {error && <p role="alert">{error}</p>}
       <footer role="status">
         {status === 'ready' ? (
@@ -41,18 +59,13 @@ export function ApprovalCard({ message, action }: { message: Message; action: Ac
               disabled={busy}
               onClick={() => void send('dismissRequest')}
             >
-              Not now
+              Dismiss
             </button>
           </>
-        ) : status === 'running' ? (
-          'Approved. Working on it…'
-        ) : status === 'done' ? (
-          'Approved'
-        ) : status === 'dismissed' ? (
-          'Not approved'
         ) : (
-          'This was interrupted. Ask again if it is still needed.'
+          statusLine(status)
         )}
+        {status === 'failed' && typeof result === 'string' && result && <p dir="auto">{result}</p>}
       </footer>
     </section>
   )

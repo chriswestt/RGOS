@@ -201,8 +201,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
     WHERE h.routineId=? AND r.status IN ('paused','working') LIMIT 1`)
   const pause = db.prepare('UPDATE routines SET paused=?, nextAt=?, revision=revision+1 WHERE id=?')
   const schedule = (rule, at) => next(rule, at, (day) => done.get(rule.id, day))
-  // A rare date such as 29 February may have no match within a year. That must
-  // not stop the clock for every other routine.
+  // A cron rule with no future time must not stop the other routines.
   function following(rule, at) {
     try {
       return schedule(rule, at)
@@ -211,6 +210,16 @@ export function createRoutines(db, { now = Date.now } = {}) {
       return null
     }
   }
+  // Older versions stopped looking after a year. Restore the next run for
+  // those schedules without resuming anything the owner paused.
+  const missing = db.prepare("SELECT * FROM routines WHERE frequency='cron' AND paused=0 AND nextAt IS NULL")
+  for (const row of missing.all()) {
+    const at = following(row, now())
+    if (at != null) db.prepare('UPDATE routines SET nextAt=? WHERE id=?').run(at, row.id)
+  }
+  const endedCron = (row) => row.frequency === 'cron' && !row.paused && row.nextAt == null
+  const noMatch = 'That schedule has no matching time in the next nine years.'
+
   function permitted(row) {
     const current = bot.get(row.threadId)
     const approved = JSON.parse(row.allowed)
@@ -256,6 +265,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
         p.revision === undefined || existing.revision === p.revision,
         'This schedule changed. Reopen it before saving.',
       )
+      requireInput(!endedCron(existing), 'This schedule has ended. Create a new message to run again.')
       if (existing.frequency === 'once' && done.get(existing.id, existing.date)) {
         // A clock correction can leave a future claim with no run. The owner
         // must still be able to pause or edit that undispatched message.
@@ -278,7 +288,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
       )
       if (Boolean(existing.paused) !== p.paused) {
         const resumeAt = p.paused ? null : following(existing, clock)
-        requireInput(p.paused || resumeAt != null, 'That schedule has no matching time in the next year.')
+        requireInput(p.paused || resumeAt != null, noMatch)
         pause.run(Number(p.paused), resumeAt, existing.id)
       }
       return { type: 'routine', id: existing.id, threadId: existing.threadId }
@@ -373,7 +383,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
     const anchor = existing?.frequency === 'interval' && existing.weekday === weekday ? existing.nextAt : null
     const rule = { ...p, id, time, weekday, nextAt: anchor }
     const nextAt = following(rule, clock)
-    requireInput(nextAt != null, 'That schedule has no matching time in the next year.')
+    requireInput(nextAt != null, noMatch)
     requireInput(
       !overlaps(rule, nextAt, clock),
       'This message is already scheduled. Check Routines to edit or resume it.',
@@ -436,6 +446,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
         return {
           ...row,
           ...(row.frequency === 'cron' && { cron: row.time, time: '' }),
+          ...(endedCron(row) && { ended: true }),
           ...(row.frequency === 'interval' && { everyMinutes: row.weekday, weekday: null }),
           ...(row.frequency === 'webhook' && { webhook: { event, configured: !!configured } }),
           ...(row.frequency === 'selected'
@@ -501,7 +512,10 @@ export function createRoutines(db, { now = Date.now } = {}) {
       )
       return { type: 'duplicate', runId: receipt.id, threadId: row.threadId }
     }
-    requireInput(row.frequency !== 'once' || !done.get(row.id, row.date), 'This schedule has ended.')
+    requireInput(
+      !endedCron(row) && (row.frequency !== 'once' || !done.get(row.id, row.date)),
+      'This schedule has ended.',
+    )
     const clock = now()
     requireInput(!blocked.get(row.id), 'A run is still open. Finish or stop it before running again.')
     requireInput(

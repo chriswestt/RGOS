@@ -1,6 +1,5 @@
-// The owner's Postiz account, cloud or self-hosted. Bots see channels and the
-// queue, and can propose posts. Only the owner's tap sends anything. The key
-// stays in Vault and goes to the one saved address.
+// The owner's Postiz account, cloud or self-hosted. The key stays in Vault
+// and goes to the one saved address.
 import { readFile } from 'node:fs/promises'
 
 const cloud = 'https://api.postiz.com'
@@ -46,10 +45,10 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
     }
     return text ? JSON.parse(text) : {}
   }
-  async function overview(signal, fresh = false) {
+  async function overview(signal, fresh = false, fullText = false) {
     const link = connection()
     if (!link) return
-    if (!fresh && cache?.revision === link.revision && now() - cache.at < 30000) return cache.data
+    if (!fresh && !fullText && cache?.revision === link.revision && now() - cache.at < 30000) return cache.data
     const query = new URLSearchParams({
       startDate: new Date(now() - 3 * day).toISOString(),
       endDate: new Date(now() + 14 * day).toISOString(),
@@ -74,12 +73,13 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
           channel: String(p.integration?.id ?? ''),
           state: clean(p.state, 20),
           at: clean(p.publishDate, 40),
-          text: clean(p.content, 160),
+          text: fullText ? p.content ?? '' : clean(p.content, 160),
           ...(p.error && { error: clean(typeof p.error === 'string' ? p.error : JSON.stringify(p.error), 160) }),
           ...(p.releaseURL && { url: clean(p.releaseURL, 200) }),
         })),
     }
-    cache = { revision: link.revision, at: now(), data }
+    // Keep full captions for deletion reviews out of the model's cached overview.
+    if (!fullText) cache = { revision: link.revision, at: now(), data }
     return data
   }
 
@@ -166,28 +166,36 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
 
   // Run one approved item. An unanswered create is reported as unknown and is
   // never sent twice.
-  async function run(item, open) {
+  async function run(item, open, signal) {
+    if (signal?.aborted) return { state: 'not sent' }
     const link = connection()
     if (!link) return { state: 'failed', note: 'Postiz is no longer connected.' }
     let sending = false
     try {
       if (item.action === 'delete') {
+        signal?.throwIfAborted()
         sending = true
-        await call(link, 'DELETE', '/posts/' + encodeURIComponent(item.post))
+        await call(link, 'DELETE', '/posts/' + encodeURIComponent(item.post), { signal })
         return { state: 'done' }
       }
       const media = []
       for (const file of item.files) {
+        signal?.throwIfAborted()
         const { path, name, type } = open(file.id)
         const form = new FormData()
-        form.append('file', new Blob([await readFile(path)], { type }), name)
-        media.push(await call(link, 'POST', '/upload', { form, timeout: 180000 }))
+        form.append('file', new Blob([await readFile(path, { signal })], { type }), name)
+        signal?.throwIfAborted()
+        media.push(await call(link, 'POST', '/upload', { form, signal, timeout: 180000 }))
       }
-      for (const url of item.mediaUrls)
-        media.push(await call(link, 'POST', '/upload-from-url', { body: { url }, timeout: 180000 }))
+      for (const url of item.mediaUrls) {
+        signal?.throwIfAborted()
+        media.push(await call(link, 'POST', '/upload-from-url', { body: { url }, signal, timeout: 180000 }))
+      }
       if (media.some((m) => typeof m?.path !== 'string')) throw issue('Postiz did not accept the media.')
+      signal?.throwIfAborted()
       sending = true
       const result = await call(link, 'POST', '/posts', {
+        signal,
         timeout: 60000,
         body: {
           type: item.action,
@@ -210,6 +218,7 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
       const id = [result].flat()[0]?.postId
       return { state: 'done', ...(id && { post: String(id) }) }
     } catch (error) {
+      if (!sending && signal?.aborted) return { state: 'not sent' }
       if (error.expose) return { state: 'failed', note: error.message }
       return sending
         ? { state: 'unknown', note: 'Postiz didn’t confirm. Check it before trying again.' }

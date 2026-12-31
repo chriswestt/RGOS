@@ -47,6 +47,8 @@ Use a private editor to add settings to `workers/owner.env` inside the generated
 - For [private memory](engine.md), give each linked direct chat its own workspace and restricted key. Local chat recall works without a connection.
 - For [connected apps](../CONNECTED-APPS.md), supply both `COMPOSIO_API_KEY` and `RGOS_COMPOSIO_USER_ID`. Use a dedicated project. A project key can reach other identities within the same project. The key accepts 1–2048 printable ASCII characters without spaces. The ID must be nonempty after trimming and at most 128 UTF-16 units. Omit control characters and single quotes.
 - Check [Computer](../COMPUTERS.md) for the worker host’s resources. This requires no cloud account credentials.
+- Agent turns are on by default. To switch them off, set `RGOS_AGENT_TURNS='off'`. Leave the setting out to turn them back on. Set `RGOS_AGENT_SLOTS=2` to allow two simultaneous agent turns (the default). Use a whole number from 1 to 8.
+- After installing the [team computer](../computer/README.md), give the worker access to its socket and set `RGOS_COMPUTER_SOCKET='/run/rgos-computer/exec.sock'`. The path must be absolute and under `/run/`. Leave it out to keep the team computer disconnected.
 - For optional [phone notifications](../PHONE.md), use a valid `RGOS_PUSH_CONTACT` HTTPS or mailto address. Follow the permission and device setup steps separately.
 
 ## Install only after review

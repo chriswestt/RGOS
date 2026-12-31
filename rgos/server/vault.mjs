@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { openSync, closeSync, fsyncSync, writeFileSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { serverTopic } from './computer.mjs'
-import { findSecrets, hasPrivateKey, savedReference } from './secret-text.mjs'
+import { findSecrets, hasPrivateKey, savedReference, stripeKeyName } from './secret-text.mjs'
 
 const validLabel = (s) =>
   typeof s === 'string' &&
@@ -23,7 +23,7 @@ const spendingName = /^(?:STRIPE|COINBASE|PAYPAL|LINK|WISE|MERCURY|BREX|RAMP)_|^
 const isGated = (row) =>
   row.fields.approval
     ? row.fields.approval === 'ask'
-    : row.kind === 'payment' || spendingName.test(row.fields.variable ?? '')
+    : row.kind === 'payment' || spendingName.test(row.fields.variable ?? '') || !!stripeKeyName(row.value?.trim())
 const serverId = (s) => typeof s === 'string' && /^[1-9]\d{0,14}$/.test(s)
 const fold = (s) => (s ?? '').toLowerCase()
 // A saved web address is a setting. People may mention it freely.
@@ -154,10 +154,10 @@ export function createVault({ directory, key, fetcher = fetch }) {
   }
   // Only the owner-facing endpoint sees contact and account details.
   const list = (rows) =>
-    rows.map(({ id, kind, label, server, fields, revision, preferred, project }) => ({
+    rows.map(({ id, kind, label, server, fields, revision, preferred, project, value }) => ({
       ...(project && { project: true }),
       // Whether a bot must ask before using this key, with the default applied.
-      ...(kind === 'env' && isGated({ kind, fields }) && { gated: true }),
+      ...(kind === 'env' && isGated({ kind, fields, value }) && { gated: true }),
       id,
       kind,
       label,

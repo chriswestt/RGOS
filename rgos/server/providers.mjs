@@ -41,13 +41,14 @@ const toolName = /^[a-z][a-z0-9_]{0,63}$/
 // allow-list after it has been checked.
 function agentTools(tools, provider) {
   if (!isObject(tools)) throw failure('failed')
-  const { web, mcp, timeoutMs = 900000, onEvent } = tools
+  const { web, mcp, timeoutMs = 900000, onEvent, acted } = tools
   if (
     typeof web !== 'boolean' ||
     !Number.isInteger(timeoutMs) ||
     timeoutMs < 1000 ||
     timeoutMs > 900000 ||
-    (onEvent !== undefined && typeof onEvent !== 'function')
+    (onEvent !== undefined && typeof onEvent !== 'function') ||
+    (acted !== undefined && typeof acted !== 'function')
   )
     throw failure('failed')
   let server
@@ -138,6 +139,8 @@ async function attemptProviders(
   { signal, run, onStart, onAttempt, onPartial, permitted, image, images, quick, tools },
 ) {
   const attempts = []
+  // The bridge can dispatch an action before the provider reports a tool.
+  const dispatched = () => typeof tools?.acted === 'function' && tools.acted()
   let exhausted = 'unavailable'
   for (const provider of order) {
     if (signal?.aborted) throw canceled()
@@ -181,12 +184,12 @@ async function attemptProviders(
     } finally {
       listening = false
     }
-    if (signal?.aborted) throw Object.assign(canceled(), acted && { acted })
+    if (signal?.aborted) throw Object.assign(canceled(), (acted || dispatched()) && { acted: true })
     const attempt = { provider, status, message: messages[status] || '' }
     attempts.push(attempt)
     await onAttempt?.({ ...attempt })
     if (status === 'ok') return { provider, text, attempts }
-    if (acted) throw Object.assign(failure(status), { attempts, acted })
+    if (acted || dispatched()) throw Object.assign(failure(status), { attempts, acted: true })
     // Unknown errors, refusals and permission denials must never be routed around.
     if (status === 'denied' || status === 'failed') throw Object.assign(failure(status), { attempts })
     if (status === 'quota' || (status === 'rate' && exhausted !== 'quota') || exhausted === 'unavailable')

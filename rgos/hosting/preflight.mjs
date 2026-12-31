@@ -1,7 +1,7 @@
 // Read the dedicated systemd credential. No dotenv evaluation, inherited
 // billing flags, raw configuration errors, network calls or local-mode fallback.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, normalize } from 'node:path'
 import { parseEnv } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
@@ -13,6 +13,9 @@ const allowed = new Set([
   'RGOS_OE_THREADS',
   'RGOS_PUSH_CONTACT',
   'RGOS_OWNER_COMPUTER',
+  'RGOS_AGENT_TURNS',
+  'RGOS_AGENT_SLOTS',
+  'RGOS_COMPUTER_SOCKET',
   'COMPOSIO_API_KEY',
   'RGOS_COMPOSIO_USER_ID',
 ])
@@ -107,6 +110,14 @@ export function readWorker(path) {
       }
     }
     if (seen.has('RGOS_OWNER_COMPUTER')) requireSafe(env.RGOS_OWNER_COMPUTER === '1')
+    if (seen.has('RGOS_AGENT_TURNS')) requireSafe(env.RGOS_AGENT_TURNS === 'off')
+    if (seen.has('RGOS_AGENT_SLOTS')) requireSafe(/^[1-8]$/.test(env.RGOS_AGENT_SLOTS))
+    if (seen.has('RGOS_COMPUTER_SOCKET')) {
+      const socket = env.RGOS_COMPUTER_SOCKET
+      requireSafe(
+        socket.startsWith('/run/') && !socket.endsWith('/') && normalize(socket) === socket && !/\p{Cc}/u.test(socket),
+      )
+    }
     if (seen.has('COMPOSIO_API_KEY') || seen.has('RGOS_COMPOSIO_USER_ID')) {
       const key = env.COMPOSIO_API_KEY
       const id = env.RGOS_COMPOSIO_USER_ID?.trim()

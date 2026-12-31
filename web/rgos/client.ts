@@ -114,11 +114,13 @@ export type Message = {
   }
   // What the bot's tools did for this reply, newest last.
   actions?: { tool: string; kind: 'read' | 'act'; summary: string; ok: boolean }[]
+  actionTotals?: { count: number; failed: number }
   approval?: {
     summary: string
     details: string
     keys?: string[]
-    status: 'ready' | 'running' | 'done' | 'dismissed' | 'unknown'
+    status: 'pending' | 'ready' | 'running' | 'done' | 'failed' | 'dismissed' | 'unknown'
+    result?: string
   }
   formerBotName?: string
   appRequest?: string

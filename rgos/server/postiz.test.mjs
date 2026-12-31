@@ -103,6 +103,55 @@ test('a bot sees the live queue, and only the owner’s approval posts, once', a
   assert.equal(removed.path, '/api/public/v1/posts/q1')
 })
 
+test('full captions for deletion reviews stay out of the cached overview', async () => {
+  const content = 'First line\n' + 'x'.repeat(200) + '\nLast line'
+  const postiz = createPostiz({
+    vault: { secret: (name) => name === 'POSTIZ_API_KEY' && { value: 'key' } },
+    fetcher: async (url) => Response.json(url.endsWith('/integrations') ? [] : [{ id: 'q1', content }]),
+  })
+  const full = await postiz.overview(undefined, true, true)
+  assert.equal(postiz.plan([{ action: 'delete', post: 'q1' }], full, [])[0].text, content)
+  assert.equal((await postiz.overview()).posts[0].text.length, 160)
+})
+
+test('Stop during a file or URL upload prevents the post even if the upload completes', async () => {
+  for (const stopAt of ['/upload', '/upload-from-url']) {
+    const stop = new AbortController()
+    const calls = []
+    const postiz = createPostiz({
+      vault: { secret: (name) => name === 'POSTIZ_API_KEY' && { value: 'key' } },
+      fetcher: async (url, { signal }) => {
+        calls.push({ url, signal })
+        if (url.endsWith(stopAt)) stop.abort()
+        return Response.json({ id: 'm1', path: 'media' })
+      },
+    })
+    const item = { action: 'now', service: 'x', files: [{ id: 'f' }], mediaUrls: ['https://example.com/a'] }
+    const open = () => ({ path: import.meta.filename, name: 'test.txt', type: 'text/plain' })
+    assert.deepEqual(await postiz.run(item, open, stop.signal), { state: 'not sent' })
+    assert.deepEqual(await postiz.run({ action: 'delete', post: 'q1' }, open, stop.signal), { state: 'not sent' })
+    assert.equal(calls.length, stopAt === '/upload' ? 1 : 2)
+    assert.ok(calls.every(({ signal }) => signal.aborted))
+  }
+})
+
+test('Stop after a post or delete request starts leaves the outcome unknown', async () => {
+  for (const action of ['now', 'delete']) {
+    const stop = new AbortController()
+    const postiz = createPostiz({
+      vault: { secret: (name) => name === 'POSTIZ_API_KEY' && { value: 'key' } },
+      fetcher: async (url, { signal }) => {
+        stop.abort()
+        signal.throwIfAborted()
+        return Response.json({})
+      },
+    })
+    const item = { action, post: 'p1', service: 'x', files: [], mediaUrls: [] }
+    assert.equal((await postiz.run(item, undefined, stop.signal)).state, 'unknown')
+    assert.ok(stop.signal.aborted)
+  }
+})
+
 test('incomplete or unsafe requests never become an approval', async (t) => {
   let item
   const app = await rig(t, { reply: () => ({ text: 'Here', postiz: [item] }) })

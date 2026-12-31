@@ -56,6 +56,11 @@ test('a skipped spring time waits and a repeated autumn time fires once', () => 
   assert.deepEqual(upcoming('30 1 * * *', '2027-11-07T09:00Z', 1), utc('11-08T09:30'))
 })
 
+test('leap days and yearly times skipped in spring wait for the next real date', () => {
+  assert.deepEqual(upcoming('0 9 29 2 *', '2096-02-29T09:00Z', 1, 'UTC'), ['2104-02-29T09:00Z'])
+  assert.deepEqual(upcoming('30 2 14 3 *', '2026-03-15T00:00Z', 1), ['2028-03-14T09:30Z'])
+})
+
 test('other time zones use their own clock', () => {
   const from = '2027-03-27T00:00Z'
   assert.deepEqual(upcoming('0 9 * * *', from, 2, 'Europe/Berlin'), utc('03-27T08:00 03-28T07:00'))

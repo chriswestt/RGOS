@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { createComputer } from './server.mjs'
+import { createComputer, leftoverPids, linuxProcesses } from './server.mjs'
 
 let base, workspace, outside, main, plain
 
 async function start(options, name) {
-  const server = createComputer({ workspace, ...options })
+  const server = createComputer({ workspace, processes: false, ...options })
   const socketPath = join(base, name)
-  await new Promise((done) => server.listen(socketPath, done))
+  server.listen(socketPath)
+  await once(server, 'listening')
   return { server, socketPath }
 }
 
@@ -111,6 +115,60 @@ test('run keeps cwd inside the workspace or tmp', async () => {
   }
 })
 
+test('the workspace itself cannot be a link', () => {
+  assert.throws(() => createComputer({ workspace: join(workspace, 'out') }), /symbolic link/)
+})
+
+test('commands skip startup files and keep the fixed tool path', async () => {
+  const { tools } = await send('/health', {})
+  const files = ['.bash_profile', '.bash_login', '.profile', '.bashrc']
+  for (const file of files) await writeFile(join(workspace, file), 'echo "$KEY"; PATH=/bad\n')
+  try {
+    const reply = await send('/run', { command: 'echo "$PATH"', env: { KEY: 'private' } })
+    assert.equal(reply.stdout, '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n')
+    assert.deepEqual((await send('/health', {})).tools, tools)
+    assert.equal((await send('/run', { command: 'true', env: { LISTEN_FDS: '1' } })).status, 400)
+  } finally {
+    for (const file of files) await rm(join(workspace, file))
+  }
+})
+
+test('cleanup keeps other users, the service and all generations of live commands', () => {
+  const rows = [
+    { pid: 10, ppid: 1, uid: 55 },
+    { pid: 11, ppid: 10, uid: 55 },
+    { pid: 12, ppid: 11, uid: 55 },
+    { pid: 13, ppid: 12, uid: 55 },
+    { pid: 14, ppid: 1, uid: 55 },
+    { pid: 15, ppid: 14, uid: 55 },
+    { pid: 16, ppid: 1, uid: 99 },
+    { pid: 17, ppid: 10, uid: 55 },
+    { pid: 18, ppid: 10, uid: 55 },
+  ]
+  assert.deepEqual(leftoverPids(rows, 55, 10, [11, 17]), [14, 15, 18])
+  assert.deepEqual(leftoverPids(rows, 55, 10, []), [11, 12, 13, 14, 15, 17, 18])
+})
+
+test('Linux cleanup stops a job that started a new session', { skip: process.platform !== 'linux' }, async () => {
+  const file = join(workspace, 'session.pid')
+  // Limit real signals to this test's detached job, even on a shared test host.
+  const processes = () => {
+    const pid = Number(readFileSync(file, 'utf8'))
+    return linuxProcesses().filter((row) => row.pid === pid)
+  }
+  const { server, socketPath } = await start({ processes }, 'session.sock')
+  try {
+    const command = `setsid sh -c 'echo $$ > session.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
+      until test -s session.pid; do sleep 0.01; done`
+    const reply = await send('/run', { command, timeoutMs: 3000 }, { socketPath })
+    assert.equal(reply.code, 0)
+    assert.deepEqual(processes(), [])
+  } finally {
+    server.killAll()
+    server.close()
+  }
+})
+
 test('timeout kills the command and its children', async () => {
   const reply = await send('/run', { command: hang('t.pid'), timeoutMs: 1000 })
   assert.equal(reply.timedOut, true)
@@ -156,6 +214,97 @@ test('a fifth command is told to wait', async () => {
   await settled
   await until(() => all.flat().every((pid) => !alive(pid)))
   await until(async () => (await send('/run', { command: 'true' })).status === 200)
+})
+
+test('an exclusive command waits its turn, runs alone and leaves no home behind', async () => {
+  const tmp = join(base, 'temp')
+  await mkdir(tmp)
+  let scans = 0
+  const processes = () => {
+    scans++
+    return []
+  }
+  const { server, socketPath } = await start({ tmp, processes }, 'queue.sock')
+  const run = (body) => send('/run', { timeoutMs: 5000, ...body }, { socketPath })
+  const order = join(workspace, 'order')
+  const readOrder = () => readFile(order, 'utf8').catch(() => '')
+  try {
+    const first = run({ command: 'echo first > order; until test -f ready; do sleep 0.02; done; echo end >> order' })
+    await until(async () => (await readOrder()) === 'first\n')
+    const queued = once(server, 'request')
+    const second = run({
+      exclusive: true,
+      command: `test -z "$(ls -A "$HOME")" || exit 1
+        echo "$HOME" > private-home; echo secret > "$HOME/key"
+        echo alone >> order; until test -f release; do sleep 0.02; done; echo done >> order`,
+    })
+    await queued
+    const third = run({ command: 'echo third >> order; echo "$HOME"' })
+    await writeFile(join(workspace, 'ready'), '')
+    assert.equal((await first).code, 0)
+    await until(async () => (await readOrder()).includes('alone'))
+    assert.equal(await readOrder(), 'first\nend\nalone\n')
+    assert.equal(scans, 2)
+    const home = (await readFile(join(workspace, 'private-home'), 'utf8')).trim()
+    assert.ok(home.startsWith(tmp + '/'))
+    assert.equal((await stat(home)).mode & 0o777, 0o700)
+    const search = send('/search', { path: 'order', query: 'done' }, { socketPath })
+    const blocked = await run({ command: 'echo early >> order', timeoutMs: 60 })
+    assert.equal(blocked.status, 429)
+    assert.match(blocked.error, /could not start in time/)
+    await writeFile(join(workspace, 'release'), '')
+    assert.equal((await second).code, 0)
+    await assert.rejects(stat(home), { code: 'ENOENT' })
+    assert.equal((await search).matches[0].text, 'done')
+    assert.equal((await third).stdout, workspace + '\n')
+    assert.equal(scans, 4)
+    assert.equal(await readOrder(), 'first\nend\nalone\ndone\nthird\n')
+  } finally {
+    server.killAll()
+    server.close()
+  }
+})
+
+test('timeout and disconnect both clean up the private home and release the line', async () => {
+  const timed = await send('/run', { command: 'echo "$HOME"; sleep 30', timeoutMs: 300, exclusive: true })
+  assert.equal(timed.timedOut, true)
+  assert.ok(timed.stdout.trim())
+  await assert.rejects(stat(timed.stdout.trim()), { code: 'ENOENT' })
+
+  const stop = new AbortController()
+  const command = 'echo "$HOME" > abort-home; sleep 30'
+  const pending = send('/run', { command, exclusive: true }, { signal: stop.signal })
+  const home = await until(() => readFile(join(workspace, 'abort-home'), 'utf8').catch(() => ''))
+  stop.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal((await send('/run', { command: 'true', timeoutMs: 2000 })).code, 0)
+  await assert.rejects(stat(home.trim()), { code: 'ENOENT' })
+})
+
+test('an expired or cancelled exclusive request leaves the line without running', async () => {
+  const stop = new AbortController()
+  const held = send('/run', { command: hang('held.pid') }, { signal: stop.signal })
+  const settled = Promise.allSettled([held])
+  try {
+    await until(() => pids('held.pid'))
+    const body = { command: 'touch should-not-run', exclusive: true }
+    const expired = await send('/run', { ...body, timeoutMs: 60 })
+    assert.equal(expired.status, 429)
+    assert.match(expired.error, /could not start in time/)
+    const queued = once(main.server, 'request')
+    const cancel = new AbortController()
+    const waiting = send('/run', body, { signal: cancel.signal })
+    await queued
+    cancel.abort()
+    await assert.rejects(waiting, { name: 'AbortError' })
+    assert.equal((await send('/run', { command: 'true', timeoutMs: 1000 })).code, 0)
+  } finally {
+    stop.abort()
+    await settled
+  }
+  assert.equal((await send('/run', { command: 'true', exclusive: true })).code, 0)
+  await assert.rejects(stat(join(workspace, 'should-not-run')), { code: 'ENOENT' })
+  assert.equal((await send('/run', { command: 'true', exclusive: 'yes' })).status, 400)
 })
 
 test('write and read', async () => {
@@ -246,15 +395,58 @@ test('health reports the tools', async () => {
   assert.ok(Object.values(reply.tools).every((value) => typeof value === 'boolean'))
 })
 
+test('the installer detects a reachable loopback listener', async () => {
+  // Run just the probe against the local service, outside systemd's IP filter.
+  const script = await readFile(new URL('./install.sh', import.meta.url), 'utf8')
+  const probe = /<<'NODE'\n([\s\S]+?)\nNODE\n/.exec(script)[1]
+  const child = spawn(process.execPath, ['--input-type=module', '-', main.socketPath])
+  let message = ''
+  child.stderr.setEncoding('utf8').on('data', (text) => (message += text))
+  child.stdin.end(probe)
+  const [code] = await once(child, 'close')
+  assert.equal(code, 1)
+  assert.match(message, /could reach this server on 127\.0\.0\.1/)
+})
+
 test('running the file listens with a group-writable socket', async () => {
   const socketPath = join(base, 'm.sock')
   await writeFile(socketPath, 'stale')
   const child = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
-    env: { ...process.env, RGOS_COMPUTER_SOCKET_PATH: socketPath, RGOS_WORKSPACE: workspace },
+    env: { ...process.env, RGOS_COMPUTER_SOCKET_PATH: socketPath, RGOS_WORKSPACE: workspace, LISTEN_PID: '0', LISTEN_FDS: '1' },
   })
   try {
-    await until(async () => (await stat(socketPath)).isSocket() && (await stat(socketPath)).mode % 0o1000 === 0o660)
+    // The stale file is removed a moment before the socket appears.
+    const ready = await until(() =>
+      stat(socketPath).then(
+        (found) => found.isSocket() && found.mode % 0o1000 === 0o660,
+        () => false,
+      ),
+    )
+    assert.equal(ready, true)
     assert.equal((await send('/health', {}, { socketPath })).ok, true)
+  } finally {
+    child.kill()
+  }
+})
+
+test('an inherited listener stays with the service and never reaches commands', async () => {
+  const socketPath = join(base, 'inherited.sock')
+  const unused = join(base, 'unused.sock')
+  const listener = createServer().listen(join(base, 'original.sock'))
+  await once(listener, 'listening')
+  // Closing our copy will unlink its original name.
+  await rename(listener.address(), socketPath)
+  const file = fileURLToPath(new URL('./server.mjs', import.meta.url))
+  const child = spawn('/bin/bash', ['-c', 'export LISTEN_PID=$$; exec "$@"', 'bash', process.execPath, file], {
+    env: { ...process.env, RGOS_WORKSPACE: workspace, RGOS_COMPUTER_SOCKET_PATH: unused, LISTEN_FDS: '1', LISTEN_FDNAMES: 'test' },
+    stdio: ['ignore', 'ignore', 'inherit', listener._handle.fd],
+  })
+  listener.close()
+  try {
+    const command = 'env | grep "^LISTEN_"; if test -e /dev/fd/3; then echo inherited; fi; echo ok'
+    const reply = await send('/run', { command }, { socketPath, signal: AbortSignal.timeout(5000) })
+    assert.equal(reply.stdout, 'ok\n')
+    await assert.rejects(stat(unused), { code: 'ENOENT' })
   } finally {
     child.kill()
   }

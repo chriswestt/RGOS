@@ -227,6 +227,12 @@ export function createRuntime({
       sourceId TEXT REFERENCES messages ON DELETE CASCADE,
       PRIMARY KEY(messageId,sourceId));
     BEGIN IMMEDIATE;
+    -- A teammate asked in the middle of a turn ends with it. Resume restarts the asker alone.
+    UPDATE messages SET status='error', text='Interrupted before it could answer.'
+      WHERE status='working' AND id IN (SELECT h.messageId FROM jobs h JOIN jobs p ON p.id=h.parent
+        WHERE h.state IN ('queued','active') AND p.state='active');
+    UPDATE jobs SET state='done' WHERE state IN ('queued','active')
+      AND parent IN (SELECT id FROM jobs WHERE state='active');
     UPDATE messages SET status='paused', text='Interrupted. Resume to continue.'
       WHERE status='working';
     UPDATE jobs SET state='paused' WHERE state IN ('queued','active');
@@ -360,7 +366,11 @@ export function createRuntime({
     db,
     notify,
     transaction,
-    roster: () => appearance.decorate(bots()),
+    // Teammates see a role title only where the owner chose to share it.
+    roster: () => {
+      const titles = appearance.sharedRoles()
+      return bots().map((bot) => ({ ...bot, roleTitle: titles.get(bot.id) }))
+    },
     getThread,
     enqueue,
     message,
@@ -377,6 +387,7 @@ export function createRuntime({
     vault,
     browse,
     attachments,
+    secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
     enabled: agentTurns,
     maxJobs: MAX_JOBS,
     slots: agentSlots,
@@ -601,11 +612,11 @@ export function createRuntime({
                   (job.sequence.steps.length === 1
                     ? 'Synthesize the single final answer for the owner.'
                     : 'Return work for the next step.')
-                : job.review || job.depth >= 2
-                  ? 'Return the final answer now, with no handoffs. Acknowledge any missing or failed review.'
-                  : job.agent
-                    ? (job.parent ? 'Do this assignment yourself.' : 'For help from a teammate, call ask_teammate during the turn.') + ' Leave "handoffs" out.'
-                  : 'For useful parallel work or a second opinion, optionally add "handoffs":[{"botId":"id from roster","task":"specific request","model":"optional provider id"}]. Send independent tasks together. Use your own botId with a different model for another step or review. These are private internal assignments in this conversation. A mention alone is not an assignment. Never create or message another chat. Only the owner can start a group from New conversation. Share only the necessary task, never private context. After handoffs you get their results and finish.',
+                : job.agent
+                  ? (job.parent ? 'Do this assignment yourself.' : 'For help from a teammate, call ask_teammate during the turn.') + ' Leave "handoffs" out.'
+                  : job.review || job.depth >= 2
+                    ? 'Return the final answer now, with no handoffs. Acknowledge any missing or failed review.'
+                    : 'For useful parallel work or a second opinion, optionally add "handoffs":[{"botId":"id from roster","task":"specific request","model":"optional provider id"}]. Send independent tasks together. Use your own botId with a different model for another step or review. These are private internal assignments in this conversation. A mention alone is not an assignment. Never create or message another chat. Only the owner can start a group from New conversation. Share only the necessary task, never private context. After handoffs you get their results and finish.',
       job.canSequence
         ? 'For dependent steps by this same bot, instead of handoffs, optionally include "steps":[{"model":"provider id","task":"next step"}]. Provide your first contribution in "text". Use up to three following steps in order from your allowed models. The last step produces the final answer.'
         : '',
@@ -1121,7 +1132,10 @@ export function createRuntime({
           thread: getThread(job.threadId),
           controller,
           files: asked && attachments ? attachments.list(asked.id) : [],
+          asked: asked?.id,
           progress: (label) => progress('tool', source, undefined, label),
+          // The owner can take a model away from a bot while it works.
+          allowed: () => !source || permitted(source),
         })
         if (closed || controller.signal.aborted) return
         // Only the clients that can call tools take this turn.
@@ -1187,7 +1201,9 @@ export function createRuntime({
           : error?.code || 'failed'
       skipped = error?.skipped
       // Work already done must not run a second time on Resume or another model.
-      job.acted = error?.acted === true
+      // The turn itself knows whether a step that changes something began.
+      // Looking things up does not count, so such a turn can still resume.
+      job.acted = session ? session.acted() : error?.acted === true
     } finally {
       preview?.close()
       if (session) await session.close()
@@ -1207,7 +1223,16 @@ export function createRuntime({
           'quote_restricted',
         ].includes(failure) || (Object.hasOwn(computerNotes, failure) && !computerEnds.includes(failure)))
         const note = job.acted
-          ? 'I got partway and then hit a problem. What I did is listed below. Send it again to carry on.'
+          ? (failure === 'quota'
+              ? 'Usage limit reached partway through.'
+              : failure === 'rate'
+                ? 'Rate limit reached partway through.'
+                : failure === 'restricted'
+                  ? 'This bot’s model was switched off partway through.'
+                  : failure === 'denied'
+                    ? 'The model declined to go on partway through.'
+                    : 'I got partway and then hit a problem.') +
+            ' What I did is listed below. Send it again to carry on.'
           : Object.hasOwn(computerNotes, failure)
           ? computerNotes[failure]
           : job.computer && ['failed', 'denied', 'transient'].includes(failure)
@@ -1756,7 +1781,7 @@ export function createRuntime({
     },
     async tick(send) {
       // “Pause all bots” holds scheduled work. Chat still answers.
-      if (agents.autonomy().paused) return false
+      if (closed || agents.autonomy().paused) return false
       const changed = await routines.tick(send)
       if (changed && !closed) notify({ type: 'routine' })
       return changed
@@ -1839,8 +1864,16 @@ export function createRuntime({
       if (handled) return handled
       // A key in the owner's message goes to Vault. History, memory and every
       // model see only its name.
+      // A scheduled prompt or an approval follow-up is sent by RGOS, not typed
+      // by the owner, so nothing in it may change what is saved.
+      const generated =
+        payload?.type === 'send' &&
+        text(payload.requestId, 128) &&
+        (agents.internal(payload.requestId) ||
+          !!one('SELECT 1 FROM routine_history WHERE requestId=?', payload.requestId))
       if (
         absorb &&
+        !generated &&
         ['send', 'compare', 'editPage', 'answerQuestions'].includes(payload?.type)
       ) {
         const keep = async (value) => {

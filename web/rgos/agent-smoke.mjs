@@ -35,7 +35,7 @@ const summaries = [
   'Asked Jordan to check the numbers',
   'Read ' + 'a-very-long-file-name-without-any-break-'.repeat(3),
 ]
-exchange('Do the work', {
+const work = exchange('Do the work', {
   text: 'Done.',
   actions: summaries.map((summary, i) => ({
     tool: 'tool_' + i,
@@ -47,7 +47,7 @@ exchange('Do the work', {
 const asking = exchange('Renew the plan', {
   text: 'I need your approval.',
   approval: {
-    status: 'ready',
+    status: 'pending',
     summary: 'Pay the $29 renewal',
     details: 'One charge of $29.\nIt renews the yearly plan.',
     keys: ['STRIPE_API_KEY'],
@@ -146,7 +146,11 @@ try {
   await expect(card).toContainText('Pay the $29 renewal')
   await expect(card.locator('p')).toHaveText(asking.approval.details, { useInnerText: true })
   await expect(card).toContainText('Uses: STRIPE_API_KEY')
-  await expect(card.getByRole('button', { name: 'Not now', exact: true })).toBeVisible()
+  await expect(card).toContainText('Waiting for the reply to finish')
+  await expect(card.getByRole('button')).toHaveCount(0)
+  asking.approval.status = 'ready'
+  notify()
+  await expect(card.getByRole('button', { name: 'Dismiss', exact: true })).toBeVisible()
 
   await page.setViewportSize({ width: 375, height: 720 })
   await trail.click()
@@ -164,8 +168,41 @@ try {
   await expect(card.getByRole('button')).toHaveCount(0)
   finish()
   await expect(card.locator('footer')).toHaveText('Approved')
+  await expect(card.getByRole('button')).toHaveCount(0)
   assert.deepEqual(sent('approveRequest'), [{ type: 'approveRequest', messageId: asking.id }])
   assert.deepEqual(sent('dismissRequest'), [])
+
+  // All the failures were in the steps that the server dropped.
+  work.actions = Array.from({ length: 80 }, (_, i) => ({
+    tool: 'read', kind: 'read', summary: 'Read note ' + (i + 11), ok: true,
+  }))
+  work.actionTotals = { count: 90, failed: 3 }
+  notify()
+  await expect(page.getByRole('button', { name: 'Did 90 things · 3 did not work' })).toBeVisible()
+  await expect(list.locator('li').first()).toHaveText('Earlier steps are not shown.')
+  await expect(list.locator('li').last()).toHaveText('Read note 90')
+  await expect(list.getByRole('img', { name: 'Did not work' })).toHaveCount(0)
+
+  // Older requests can omit the keys or store them in a different shape.
+  for (const [status, keys, line] of [
+    ['failed', 'STRIPE_API_KEY', 'Approved, but the action failed.'],
+    ['dismissed', ['STRIPE_API_KEY', 42], 'Not approved'],
+    ['unknown', undefined, 'RGOS could not confirm what happened.'],
+    ['unrecognized', [], 'RGOS could not confirm what happened.'],
+  ]) {
+    const summary = status + 'x'.repeat(200)
+    const details = 'y'.repeat(300)
+    asking.approval = { status, summary, details, keys, result: 'The payment was declined.' }
+    notify()
+    await expect(card.locator('strong')).toHaveText(summary)
+    await expect(card).toContainText(details)
+    await expect(card).toContainText(line)
+    await expect(card.locator('small')).toHaveCount(0)
+    await expect(card.getByRole('button')).toHaveCount(0)
+    if (status === 'failed') await expect(card).toContainText(asking.approval.result)
+    else await expect(card).not.toContainText(asking.approval.result)
+    await expect.poll(fits).toBe(true)
+  }
 
   await page.setViewportSize({ width: 1100, height: 850 })
   await page.keyboard.press('Control+,')

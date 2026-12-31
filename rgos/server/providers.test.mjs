@@ -763,6 +763,34 @@ test('a started tool stops fallback, an earlier failure does not', async (t) => 
   }
 })
 
+test('a bridge dispatch stops fallback even when the provider never reports a tool', async () => {
+  for (const when of ['during run', 'during receipt', 'during stop', 'never']) {
+    const calls = []
+    const stop = new AbortController()
+    let acted = false
+    const answer = runWithFallback(['claude', 'chatgpt'], 'check', {
+      signal: stop.signal,
+      tools: { web: false, acted: () => acted },
+      run: async (id) => {
+        calls.push(id)
+        if (id === 'chatgpt') return 'ok'
+        acted = when === 'during run' || when === 'during stop'
+        if (when === 'during stop') stop.abort()
+        throw Object.assign(Error(), { code: 'transient' })
+      },
+      onAttempt: async () => {
+        if (when === 'during receipt') acted = true
+      },
+    })
+    if (when === 'never') {
+      assert.equal((await answer).provider, 'chatgpt')
+    } else {
+      await assert.rejects(answer, { code: when === 'during stop' ? 'failed' : 'transient', acted: true })
+      assert.deepEqual(calls, ['claude'])
+    }
+  }
+})
+
 test('the agent time limit is transient before a tool and final after one', async (t) => {
   const f = await setup(t)
   f.enable()
@@ -794,6 +822,8 @@ test('malformed tools and tools with images fail before any client starts', asyn
     { web: true, timeoutMs: 900001 },
     { web: true, timeoutMs: 1500.5 },
     { web: true, onEvent: 'x' },
+    { web: true, acted: true },
+    { web: true, acted: null },
     { web: true, mcp: null },
     mcp({ command: 'node' }),
     mcp({ args: 'x' }),

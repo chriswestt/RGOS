@@ -86,8 +86,8 @@ const avatarTables = { bot_initials: 'botId letters', avatar_reviews: 'messageId
 // Backups made before bots had tools have none of these.
 const agentTables = {
   agent_actions: 'messageId seq tool kind summary ok',
-  agent_approvals: 'messageId summary details keys exec status',
-  agent_grants: 'requestId keys',
+  agent_approvals: 'messageId summary details keys exec status result',
+  agent_grants: 'requestId botId keys summary',
   agent_settings: 'name value',
 }
 const tasks = {
@@ -289,6 +289,11 @@ function holdWork(db) {
     UPDATE routine_history SET reason='missed' WHERE reason IS NULL
       AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.requestId=routine_history.requestId);
     UPDATE board_runs SET sync='check' WHERE sync='pending';
+    UPDATE messages SET status='error', text='Interrupted before it could answer.'
+      WHERE status='working' AND id IN (SELECT h.messageId FROM jobs h JOIN jobs p ON p.id=h.parent
+        WHERE h.state IN ('queued','active') AND p.state='active');
+    UPDATE jobs SET state='done' WHERE state IN ('queued','active')
+      AND parent IN (SELECT id FROM jobs WHERE state='active');
     UPDATE messages SET status='paused',text='Interrupted. Resume to continue.' WHERE status='working';
     UPDATE jobs SET state='paused' WHERE state IN ('queued','active');
     UPDATE runs SET status='paused' WHERE status='working';
@@ -302,10 +307,11 @@ function holdWork(db) {
       UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
   // A restored copy never runs an approval a second time, and no approval
   // given before the backup still opens a key.
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_approvals'").get())
+  const has = (name) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)
+  if (has('agent_approvals'))
     db.exec(`UPDATE agent_approvals SET status='unknown' WHERE status='running';
-      UPDATE agent_approvals SET status='dismissed' WHERE status='ready';
-      DELETE FROM agent_grants`)
+      UPDATE agent_approvals SET status='dismissed' WHERE status='ready'`)
+  if (has('agent_grants')) db.exec('DELETE FROM agent_grants')
 }
 
 function inventory(db, board) {

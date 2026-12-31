@@ -168,9 +168,9 @@ function when(time: number, timezone: string) {
 type Destination = { request?: string; answer?: string; started: number }
 type HistoryProps = { targets: Map<string, Destination>; jump: (id: string) => void }
 
-// Associate only the five retained receipts per routine. Never match text,
-// timestamps, or the result of a later revision or a delegated chat.
-function messageTargets(state: Snapshot, threadId: string) {
+// Only link to the original run in the routine's chat.
+function messageTargets(state: Snapshot, thread: Thread) {
+  const { id: threadId, botIds } = thread
   const wanted = new Set<string>()
   for (const routine of state.routines ?? []) {
     if (routine.threadId !== threadId) continue
@@ -186,7 +186,12 @@ function messageTargets(state: Snapshot, threadId: string) {
     const target = results.get(row.runId)
     if (!target) continue
     if (!row.botId) target.request ??= row.id
-    else if (row.status === 'done' && row.text.trim()) target.answer = row.id
+    else if (row.botId === botIds[0]) {
+      // A teammate's assignment can appear after the bot's own reply.
+      const text = row.text.trim()
+      if (!text || /^@\S+\s/.test(text)) continue
+      if (!target.answer || row.status === 'done') target.answer = row.id
+    }
   }
   return results
 }
@@ -674,7 +679,7 @@ export default function Routines({
   jump: (id: string) => void
   team: () => void
 }) {
-  const targets = useMemo(() => messageTargets(state, thread.id), [state, thread.id])
+  const targets = useMemo(() => messageTargets(state, thread), [state, thread])
   const bot = state.bots.find((b) => b.id === thread.botIds[0])
   const items = state.routines?.filter((r) => r.threadId === thread.id)
   const [edit, open] = useState(routineId)

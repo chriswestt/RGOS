@@ -499,7 +499,9 @@ export const Turn = memo(function Turn({
               close={on.closeReactions}
             />
           )}
-          {!own && !typing && !!m.actions?.length && <ActionTrail actions={m.actions} />}
+          {!own && !typing && !!m.actions?.length && (
+            <ActionTrail actions={m.actions} totals={m.actionTotals} />
+          )}
           {!own && m.postiz && <PostizCard message={m} action={on.action} />}
           {!own && m.approval && <ApprovalCard message={m} action={on.action} />}
           {!group && !own && m.appRequest && replyable && (

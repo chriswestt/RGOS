@@ -291,6 +291,28 @@ test('approval is saved, listed, validated and kept when a new key is pasted', a
   assert.equal(vault.gated('STRIPE_SECRET_KEY'), true)
 })
 
+test('bare Stripe keys get names and the value still protects renamed keys unless set to auto', async (t) => {
+  const vault = createVault(setup(t))
+  for (const mode of ['live', 'test']) {
+    for (const [prefix, variable] of [['sk', 'STRIPE_SECRET_KEY'], ['rk', 'STRIPE_RESTRICTED_KEY']]) {
+      const value = prefix + '_' + mode + '_abcdefghijk1234567'
+      const result = await vault.absorb(value)
+      assert.equal(result.text, '[' + variable + ' saved in Vault]')
+      assert.equal(vault.secret(variable).value, value)
+      assert.equal(vault.gated(variable), true)
+      const alias = 'OTHER_' + prefix.toUpperCase() + '_' + mode.toUpperCase()
+      const rows = await vault.action({ action: 'save', label: alias, value: value + '2' }, valid)
+      const row = rows.find((r) => r.fields.variable === alias)
+      assert.equal(row.gated, true)
+      assert.ok(!JSON.stringify(rows).includes(value))
+      assert.equal(vault.gated(alias), true)
+      assert.equal(vault.names().find((r) => r.variable === alias).gated, true)
+      await vault.action({ ...row, action: 'save', fields: { variable: alias, approval: 'auto' } }, valid)
+      assert.equal(vault.gated(alias), false)
+    }
+  }
+})
+
 test('spending keys are gated by default and names carry no values', async (t) => {
   const vault = createVault(setup(t))
   assert.deepEqual(vault.names(), [])

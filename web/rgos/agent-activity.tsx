@@ -4,20 +4,28 @@ import type { Message } from './client'
 import './agent-activity.css'
 
 // What a bot did to reach its reply. One quiet line until the owner asks.
-export function ActionTrail({ actions }: { actions: NonNullable<Message['actions']> }) {
+export function ActionTrail({
+  actions,
+  totals,
+}: {
+  actions: NonNullable<Message['actions']>
+  totals?: Message['actionTotals']
+}) {
   const [open, show] = useState(false)
   const list = useId()
-  const failed = actions.filter((action) => !action.ok).length
+  const count = totals?.count ?? actions.length
+  const failed = totals?.failed ?? actions.filter((action) => !action.ok).length
   return (
     <div className="action-trail">
       <button type="button" aria-expanded={open} aria-controls={list} onClick={() => show(!open)}>
         <span>
-          Did {actions.length} {actions.length === 1 ? 'thing' : 'things'}
+          Did {count} {count === 1 ? 'thing' : 'things'}
           {failed > 0 && ' · ' + failed + ' did not work'}
         </span>
         {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
       </button>
       <ol id={list} hidden={!open}>
+        {totals && <li>Earlier steps are not shown.</li>}
         {actions.map((action, i) => {
           const Icon = action.kind === 'read' ? Search : PencilLine
           return (

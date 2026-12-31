@@ -3,6 +3,7 @@
 // once unless the owner switched approvals back on. The spending gate lives in
 // the computer client.
 import { randomUUID } from 'node:crypto'
+import { describe as describeCron, parse as parseCron } from './cron.mjs'
 import { credential } from './memory.mjs'
 import { mailboxAddress } from './gmail-drafts.mjs'
 
@@ -261,23 +262,35 @@ function postSummary(list) {
   const noun = action === 'draft' ? 'draft' : 'post'
   return `${verbs[action]} ${count(list.length, noun)} in Postiz`
 }
-const describe = (item, i) =>
-  `${i + 1}. ${item.action}${item.account ? ` on ${item.account} (${item.service})` : ''}` +
-  `${item.at ? ` at ${item.at}` : ''}\n${item.text ?? ''}` +
-  [...(item.files ?? []).map((f) => f.name), ...(item.mediaUrls ?? [])].map((m) => `\nMedia: ${m}`).join('')
+function describePost(item, i) {
+  const channel = item.account || item.channel || 'unknown channel'
+  return [
+    `${i + 1}. ${item.action} on ${channel} (${item.service || 'service unknown'})`,
+    ...(item.account && item.channel ? [`Channel ID: ${item.channel}`] : []),
+    ...(item.post ? [`Post ID: ${item.post}`] : []),
+    `Time: ${item.at || 'now'}`,
+    ...(item.files ?? []).map((file) => `File: ${file.name}`),
+    ...(item.mediaUrls ?? []).map((url) => `Media: ${url}`),
+    ...(Object.keys(item.settings ?? {}).length ? [`Settings: ${JSON.stringify(item.settings)}`] : []),
+    `Text: ${item.text ?? ''}`,
+  ].join('\n')
+}
 
-async function postizPost(deps, ctx, { items }) {
-  const overview = await deps.postiz.overview(ctx.signal, true)
+async function postizPlan(deps, ctx, { items }, review = false) {
+  const fullText = review && items.some((item) => item.action === 'delete')
+  const overview = await deps.postiz.overview(ctx.signal, true, fullText)
   if (!overview) return fail('Postiz is not connected. Tell the owner.', 'Postiz is not connected')
   const list = deps.postiz.plan(items, overview, ctx.files ?? [])
   if (!list?.length) return fail(postizRejected, 'Postiz could not take the request')
-  if (ctx.autonomy?.approvals) {
-    const summary = `Approve ${count(list.length, 'Postiz change')}`
-    await deps.approvals.request(ctx, { summary, details: clip(list.map(describe).join('\n\n'), 4000) })
-    return done(approvalAsked, `Asked the owner to approve ${count(list.length, 'Postiz change')}`)
-  }
   if (!deps.attachments && list.some((item) => item.files?.length))
     return fail('Attached files cannot be opened here. Use mediaUrls instead.', 'Could not open the files')
+  return { list }
+}
+
+async function postizPost(deps, ctx, args) {
+  const plan = await postizPlan(deps, ctx, args)
+  if (!plan.list) return plan
+  const { list } = plan
   const results = []
   for (const [i, item] of list.entries()) {
     const row = { item: i + 1, action: item.action, account: item.account, at: item.at }
@@ -288,7 +301,7 @@ async function postizPost(deps, ctx, { items }) {
     }
     let result
     try {
-      result = await deps.postiz.run(item, (id) => deps.attachments.open(id))
+      result = await deps.postiz.run(item, (id) => deps.attachments.open(id), ctx.signal)
     } catch {
       // It may have gone out, so report it as unknown and never send it again.
       result = { state: 'unknown', note: 'Postiz didn’t confirm. Check it before trying again.' }
@@ -378,10 +391,10 @@ async function gmailDraft(deps, ctx, { to = '', subject, body }) {
   )
 }
 
-async function routineCreate(deps, ctx, args) {
+function routineInput(args) {
   const { title, prompt, cron, every_minutes, date, time, timezone, paused = false } = args
   const once = date !== undefined || time !== undefined
-  const refuse = (sentence) => fail(sentence, 'Did not create the routine')
+  const refuse = (problem) => ({ problem })
   if ([cron !== undefined, every_minutes !== undefined, once].filter(Boolean).length !== 1)
     return refuse('Give exactly one of cron, every_minutes, or date together with time.')
   if (once && (date === undefined || time === undefined)) return refuse('Give both date and time.')
@@ -394,14 +407,50 @@ async function routineCreate(deps, ctx, args) {
     : cron !== undefined
       ? { frequency: 'cron', cron: cron.trim().split(/\s+/).join(' ') }
       : { frequency: 'interval', everyMinutes: every_minutes }
-  const result = await deps.routines.create(ctx, {
+  return {
     title: title.trim(),
     prompt: prompt.trim(),
     ...when,
     ...(timezone !== undefined && { timezone }),
     paused,
-  })
+  }
+}
+
+async function routineCreate(deps, ctx, args) {
+  const input = routineInput(args)
+  if (input.problem) return fail(input.problem, 'Did not create the routine')
+  const { title, paused } = input
+  const result = await deps.routines.create(ctx, input)
   return done(result ?? { created: true }, `Created the routine ${quoted(title)}${paused ? ', paused' : ''}`)
+}
+
+function describeSchedule(input) {
+  if (input.date) return `Once on ${input.date} at ${input.time}`
+  if (input.everyMinutes) return `Every ${input.everyMinutes} minutes`
+  const { cron } = input
+  const description = describeCron(cron)
+  if (!description.startsWith('Custom schedule')) return `${description} (cron: ${cron})`
+  const { minutes, hours, dates, months, weekdays, anyDate, anyWeekday } = parseCron(cron)
+  const monthNames = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')
+  const dayNames = 'Sun Mon Tue Wed Thu Fri Sat'.split(' ')
+  if (months.length === 1 && dates.length === 1 && anyWeekday && hours.length === 1 && minutes.length === 1) {
+    const time = [hours[0], minutes[0]].map((n) => String(n).padStart(2, '0')).join(':')
+    return `Every ${monthNames[months[0] - 1]} ${dates[0]} at ${time} (cron: ${cron})`
+  }
+  const days = []
+  if (!anyDate) days.push('day ' + dates.join(', '))
+  if (!anyWeekday) days.push(weekdays.map((i) => dayNames[i]).join(', '))
+  const when = days.join(' or ') || 'every day'
+  const month = months.length === 12 ? 'every month' : months.map((i) => monthNames[i - 1]).join(', ')
+  const hour = hours.length === 24 ? 'every hour' : 'hour ' + hours.join(', ')
+  const minute = minutes.length === 60 ? 'every minute' : 'minute ' + minutes.join(', ')
+  return `${month}, ${when}, ${hour}, ${minute} (cron: ${cron})`
+}
+
+function preview(summary, details, keys = []) {
+  if (details.length > 4000)
+    return { problem: 'This is too long to show the owner in full for approval. Split it into smaller steps.' }
+  return { summary: short(summary, 300), details, keys }
 }
 
 async function webRead(deps, ctx, { url, follow }) {
@@ -427,7 +476,7 @@ const needs =
     names.every((name) => deps[name])
 const apps = (deps) => !!deps.integrations && deps.integrations.configured !== false
 const posting = (deps) => !!deps.postiz && deps.postiz.connected?.() !== false
-const direct = (deps, ctx) => !!deps.routines && !ctx.thread?.group
+const direct = (deps, ctx) => !!deps.routines && !ctx.thread?.group && !ctx.job?.parent
 
 function tool(name, kind, description, inputSchema, available, run) {
   return { name, kind, description, inputSchema, available, run }
@@ -506,7 +555,7 @@ const tools = [
     'read',
     'Search the owner’s reference library for facts, standards and how the owner likes things done. Returns short excerpts with their source.',
     object({ query: query() }, ['query']),
-    needs('library'),
+    (deps, ctx) => !!deps.library && !ctx.thread?.group && !ctx.job?.parent,
     async (deps, ctx, { query }) =>
       done(
         await deps.library.find(ctx.bot.id, ctx.job.scope.order, query),
@@ -518,17 +567,20 @@ const tools = [
     'read',
     'Search the owner’s earlier messages in this chat when you need something they said before. Returns up to a few dated excerpts.',
     object({ query: query() }, ['query']),
-    needs('memory'),
-    async (deps, ctx, { query }) =>
-      done(
-        await deps.memory.older(
-          { ...ctx.job, task: query },
-          new Set(),
-          new Set(),
-          deps.memory.canRecall(ctx.job),
-        ),
-        `Searched earlier chat for ${quoted(query)}`,
-      ),
+    (deps, ctx) => !!deps.memory && !ctx.job?.parent,
+    async (deps, { job }, { query }) => {
+      const messages = await deps.memory.older(
+        { ...job, task: query },
+        new Set(),
+        new Set(),
+        deps.memory.canRecall(job),
+      )
+      for (const ids of [job.evidence, job.sources?.earlier]) {
+        if (!Array.isArray(ids)) continue
+        for (const { id } of messages) if (!ids.includes(id)) ids.push(id)
+      }
+      return done(messages, `Searched earlier chat for ${quoted(query)}`)
+    },
   ),
   tool(
     'team_list',
@@ -618,8 +670,7 @@ const tools = [
     'act',
     'Draft, schedule, publish now or delete social posts in Postiz, up to 20 at once. Get channel and post ids from postiz_overview; returns the state of each item, or says the owner was asked to approve.',
     object({ items: { type: 'array', minItems: 1, maxItems: 20, items: postItem } }, ['items']),
-    // With approvals on and nowhere to ask, the tool must not exist at all.
-    (deps, ctx) => posting(deps) && (!ctx.autonomy?.approvals || !!deps.approvals),
+    posting,
     postizPost,
   ),
   tool(
@@ -710,7 +761,7 @@ const tools = [
       },
       ['summary', 'details'],
     ),
-    needs('approvals'),
+    (deps, ctx) => !!deps.approvals && !ctx.job?.parent,
     async (deps, ctx, { summary, details, keys }) => {
       await deps.approvals.request(ctx, { summary, details, keys })
       return done(approvalAsked, `Asked the owner to approve: ${short(summary, 100)}`)
@@ -740,6 +791,54 @@ export function createToolbox(deps) {
       }))
   }
 
+  function check(entry, ctx, input) {
+    if (!entry) return fail('There is no tool with that name.', 'Tried an unknown tool')
+    const { name } = entry
+    if (!ready(entry, ctx))
+      return fail(`${name} is not available here. Use another way.`, `Could not use ${name}`)
+    const wrong = problem(entry.inputSchema, input, '')
+    if (wrong) return fail(wrong, `Sent ${name} with a mistake`)
+    ctx.signal?.throwIfAborted()
+  }
+
+  async function review(ctx, name, args) {
+    if (!['computer_run', 'postiz_post', 'routine_create'].includes(name))
+      return { problem: 'This tool does not need approval.' }
+    const wrong = check(table.get(name), ctx, args ?? {})
+    if (wrong) return { problem: wrong.content }
+    try {
+      if (name === 'computer_run') {
+        const { command, cwd = '/workspace', timeout_seconds = 120, keys = [] } = args
+        const folder = cwd.startsWith('/') ? cwd : '/workspace/' + cwd
+        const details = [
+          `Folder: ${folder}`,
+          `Time limit: ${timeout_seconds} seconds`,
+          `Vault keys: ${keys.join(', ') || 'none'}`,
+          `Command:\n${command}`,
+        ].join('\n')
+        return preview('Run a command on the team computer', details, keys)
+      }
+      if (name === 'postiz_post') {
+        const { list, content } = await postizPlan(deps, ctx, args, true)
+        if (!list) return { problem: content }
+        return preview(`Approve ${count(list.length, 'Postiz change')}`, list.map(describePost).join('\n\n'))
+      }
+      const input = routineInput(args)
+      if (input.problem) return input
+      const details = [
+        `Title: ${input.title}`,
+        `Schedule: ${describeSchedule(input)}`,
+        `Time zone: ${input.timezone ?? deps.timezone ?? 'America/Los_Angeles'}`,
+        `Start paused: ${input.paused ? 'yes' : 'no'}`,
+        `Prompt:\n${input.prompt}`,
+      ].join('\n')
+      return preview(`Create the routine ${quoted(input.title)}`, details)
+    } catch (error) {
+      if (ctx.signal?.aborted) throw error
+      return { problem: reason(error) }
+    }
+  }
+
   async function call(ctx, name, args) {
     const entry = table.get(name)
     const kind = entry?.kind ?? 'read'
@@ -749,14 +848,9 @@ export function createToolbox(deps) {
       summary: summary.length > summaryLimit ? summary.slice(0, summaryLimit - 1) + '…' : summary,
       kind,
     })
-    if (!entry) return shape(fail('There is no tool with that name.', 'Tried an unknown tool'))
-    if (!ready(entry, ctx))
-      return shape(fail(`${name} is not available here. Use another way.`, `Could not use ${name}`))
     const input = args ?? {}
-    const wrong = problem(entry.inputSchema, input, '')
-    if (wrong) return shape(fail(wrong, `Sent ${name} with a mistake`))
-    // Nothing starts after the owner pressed Stop.
-    ctx.signal?.throwIfAborted()
+    const wrong = check(entry, ctx, input)
+    if (wrong) return shape(wrong)
     try {
       return shape(await entry.run(deps, ctx, input))
     } catch (error) {
@@ -765,5 +859,5 @@ export function createToolbox(deps) {
     }
   }
 
-  return { list, call }
+  return { list, call, review }
 }

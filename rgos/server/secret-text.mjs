@@ -1,5 +1,9 @@
 // Shared by the composer and worker. Only owner input goes through this
 // detector. A provider reply can never write to the vault.
+export function stripeKeyName(value) {
+  if (/^sk_(?:live|test)_[\w-]+/i.test(value)) return 'STRIPE_SECRET_KEY'
+  if (/^rk_(?:live|test)_[\w-]+/i.test(value)) return 'STRIPE_RESTRICTED_KEY'
+}
 const formats = [
   [/^ak_/i, 'COMPOSIO_API_KEY'],
   [/^(?:github_pat_|gh[pousr]_)/i, 'GITHUB_TOKEN'],
@@ -9,7 +13,7 @@ const formats = [
   [/^rgwh_/, 'WEBHOOK_SECRET'],
 ]
 const tokens =
-  /(?:^|[^\w-])((?:ak_|sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|rgwh_)[\w-]{10,}(?:[./+][\w/+\-]+)*={0,2})(?![\w-])/gi
+  /(?:^|[^\w-])((?:ak_|sk[-_]|rk_(?=(?:live|test)_)|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|rgwh_)[\w-]{10,}(?:[./+][\w/+\-]+)*={0,2})(?![\w-])/gi
 const pairs =
   /(?:^|[\s;&|`'"(])(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{1,79})[ \t]*=[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;&|"'`)]+))/g
 const secretName = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSCODE|PASSWD|CREDENTIAL|AUTH)/i
@@ -83,8 +87,10 @@ export function findSecrets(input) {
       if (/^https:\/\//i.test(value)) add(value, at, m[1].toUpperCase())
     } else if (secretName.test(m[1]) && value.length >= 6 && !example.test(value)) add(value, at, m[1].toUpperCase())
   }
-  for (const m of text.matchAll(tokens))
-    add(m[1], m.index + m[0].indexOf(m[1]), formats.find(([pattern]) => pattern.test(m[1]))?.[1])
+  for (const m of text.matchAll(tokens)) {
+    const variable = stripeKeyName(m[1]) ?? formats.find(([pattern]) => pattern.test(m[1]))?.[1]
+    add(m[1], m.index + m[0].indexOf(m[1]), variable)
+  }
   for (const m of text.matchAll(bearer))
     if (!example.test(m[1])) add(m[1], m.index + m[0].lastIndexOf(m[1]), undefined, 'TOKEN')
   for (const m of text.matchAll(labeled)) {

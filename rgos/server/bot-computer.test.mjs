@@ -60,6 +60,7 @@ test('requested keys become env variables and are never handed back', async () =
   assert.equal(result.env, undefined)
   await computer.run({ command: 'true' })
   assert.ok(!('env' in calls[1].body))
+  assert.ok(!('exclusive' in calls[1].body))
 })
 
 test('bad, unknown and vault-less keys never reach the computer', async () => {
@@ -74,7 +75,7 @@ test('bad, unknown and vault-less keys never reach the computer', async () => {
   assert.equal(bare.calls.length, 1)
 })
 
-test('spending keys wait for approval', async () => {
+test('spending keys wait for approval and run alone even when mixed with other keys', async () => {
   const { computer, calls } = setup()
   const input = { command: 'x', keys: ['POSTIZ_API_KEY', 'STRIPE_API_KEY'] }
   for (const approved of [undefined, new Set(), new Set(['POSTIZ_API_KEY'])])
@@ -87,6 +88,7 @@ test('spending keys wait for approval', async () => {
   assert.equal(calls.length, 0)
   await computer.run(input, { approved: new Set(['STRIPE_API_KEY']) })
   assert.equal(calls[0].body.env.STRIPE_API_KEY, stripe)
+  assert.equal(calls[0].body.exclusive, true)
 })
 
 test('output is scrubbed of plain, base64 and URL-encoded values', async () => {
