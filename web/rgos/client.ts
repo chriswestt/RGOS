@@ -51,7 +51,9 @@ export type Routine = {
   threadId: string
   title: string
   prompt: string
-  frequency: 'daily' | 'weekdays' | 'weekly' | 'once' | 'selected' | 'webhook'
+  frequency: 'daily' | 'weekdays' | 'weekly' | 'once' | 'selected' | 'webhook' | 'cron' | 'interval'
+  cron?: string
+  everyMinutes?: number
   webhook?: { event: string; configured: boolean }
   weekdays?: number[]
   date?: string

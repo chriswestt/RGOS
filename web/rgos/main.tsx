@@ -85,6 +85,7 @@ const GroupProfile = lazyPanel('Group profile', () => import('./group-identity')
 const MemoryImport = lazyPanel('Import memory', () => import('./memory-import'))
 const Settings = lazyPanel('Settings', () => import('./settings'))
 const Routines = lazyPanel('Routines', () => import('./routines'))
+const TeamRoutines = lazyPanel('Team routines', () => import('./team-routines'))
 
 type Modal =
   | 'vault'
@@ -103,6 +104,7 @@ type Modal =
   | 'connections'
   | 'hidden'
   | 'routines'
+  | 'team-routines'
   | 'install'
   | 'update'
 function route(): { id: string; focus?: MessageFocus } {
@@ -166,6 +168,7 @@ function SearchDialog({
   unread,
   create,
   openRoutine,
+  teamRoutines,
 }: {
   state: Snapshot
   threadId?: string
@@ -182,6 +185,7 @@ function SearchDialog({
   unread: ReadonlySet<string>
   create: () => void
   openRoutine: (routine: Routine) => void
+  teamRoutines: () => void
 }) {
   const [local, scope] = useState(initialScope)
   const [query, search] = useState('')
@@ -239,6 +243,7 @@ function SearchDialog({
     { key: 'connect', title: 'Connect apps', icon: <Blocks />, action: () => connect() },
     { key: 'pc', title: 'Shared computer', icon: <Monitor />, action: () => connect('computer') },
     { key: 'settings', title: 'Settings', icon: <Cog />, action: settings },
+    { key: 'team-routines', title: 'Team routines', icon: <CalendarClock />, action: teamRoutines },
     { key: 'new', title: 'New conversation', icon: <Plus />, action: create },
     { key: 'bot-new', title: 'New bot', icon: <BotIcon />, action: newBot },
     ...(state.bots.length >= 2
@@ -908,7 +913,19 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
             action={action}
             close={close}
             routineId={routineId}
+            team={() => show('team-routines')}
           />
+        </Suspense>
+      )}
+      {modal === 'team-routines' && (
+        <Suspense
+          fallback={
+            <div className="connection" role="status">
+              Loading routines…
+            </div>
+          }
+        >
+          <TeamRoutines state={state} action={action} close={close} open={openRoutine} />
         </Suspense>
       )}
       {modal === 'hidden' && (
@@ -929,6 +946,7 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
           state={state}
           roster={roster}
           openRoutine={openRoutine}
+          teamRoutines={() => show('team-routines')}
           unread={unread}
           select={select}
           close={close}
