@@ -32,5 +32,9 @@ export function createWorkService({ path } = {}) {
     board = undefined
     if (db?.isOpen) db.close()
   }
-  return { status, action, close }
+  function counts() {
+    if (!board) return null
+    return db.prepare('SELECT stage, COUNT(*) AS total FROM work_tasks t JOIN work_events e ON e.seq=t.latest WHERE t.workspace=? GROUP BY stage').all(member.workspace)
+  }
+  return { status, action, counts, close }
 }

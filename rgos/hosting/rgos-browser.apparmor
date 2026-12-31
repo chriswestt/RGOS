@@ -1,0 +1,7 @@
+# Ubuntu's per-executable user namespace allowance for the Chromium sandbox.
+abi <abi/5.0>,
+include <tunables/global>
+profile rgos-headless /opt/rgos/browser/bin/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell flags=(unconfined) {
+  userns,
+  @{exec_path} mr,
+}

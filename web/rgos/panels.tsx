@@ -391,6 +391,17 @@ export function BotEditor({
           </span>
         </button>
       </div>
+      {bot?.library && (
+        <div className="sr-sharing">
+          <strong>Reference library · {bot.library.sources} sources</strong>
+          <p>
+            {bot.library.enabled
+              ? 'Direct chats can search these private references. Relevant excerpts go to the answering model.'
+              : 'Library unavailable for the current model list.'}
+            {bot.library.isolated && ' This bot only answers in its own chat. Handoffs are disabled.'}
+          </p>
+        </div>
+      )}
       {roleTitle.trim() && (
         <div className="sr-sharing">
           <label className="sr-check">

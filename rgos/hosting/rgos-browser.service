@@ -1,0 +1,35 @@
+[Unit]
+Description=RGOS isolated document renderer
+After=local-fs.target
+
+[Service]
+User=rgos-browser
+Group=rgos-owner
+WorkingDirectory=/opt/rgos/browser
+RuntimeDirectory=rgos-browser
+RuntimeDirectoryMode=0750
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/rgos/browser/bin
+Environment=HOME=/tmp
+ExecStart=/opt/rgos/node/bin/node /opt/rgos/browser/render-page.mjs
+UMask=0077
+Restart=on-failure
+RestartSec=2
+MemoryMax=512M
+TasksMax=100
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+InaccessiblePaths=-/var/lib/rgos-owner -/etc/rgos -/var/backups -/run/credentials
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -45,3 +45,21 @@ The timer runs at 03:00 UTC and [catches up](https://www.freedesktop.org/softwar
 No copies are uploaded or pruned automatically. Monitor backup and temporary storage. The job refuses to start with less than 1 GiB free on the backup volume and warns below 5 GiB after success. Large archives need more space. Rotate manually after verifying a newer off-host copy. Retain old passphrases for as long as you keep those archives.
 
 To stop future runs, use `systemctl disable --now rgos-backup.timer`. A backup already running can finish.
+
+## Optional off-host recovery
+
+For the dedicated owner service, [export-recovery.mjs](export-recovery.mjs) can run after a successful scheduled backup. It copies the verified chat archive and separately encrypts the encrypted vault **and its unlock key** to a recovery device's age public recipient. Keep the age identity and backup passphrase on a protected recovery device. A holder of the identity and vault archive can recover all stored secrets.
+
+Create a protected, setgid export directory at `/var/backups/rgos-export` owned by the worker with a dedicated download group and mode 2750. Add a service drop-in with these directives, adjusting the Node path to match the installation.
+
+```ini
+[Service]
+LoadCredential=vault-key:/etc/rgos/worker.key
+LoadCredential=recipient:/etc/rgos/recipient
+ReadWritePaths=/var/backups/rgos-export
+ExecStartPost=/usr/bin/node /opt/rgos/current/hosting/export-recovery.mjs
+```
+
+The vault key file contains the same base64 key as the worker. Only install this extension when the vault exists and the backup service can be trusted with its key. Use a separate account with read-only access to the three published files. Restrict its SSH key to a forced command that serves only those files. Pin the host key on the recovery device.
+
+Pull `ready.json`, `chat.age` and `vault.age` to fresh staging storage. Compare both SHA-256 hashes to the receipt, verify the chat archive with the backup command and decrypt the vault package on the recovery device. Version 1 contains `key` and `vault` in base64. Decode the latter into a new private directory as `vault.enc`. Test the key with the vault's list action before retaining a snapshot. Treat a mismatch as a failed copy and retry. Keep older verified snapshots. Back up the optional library separately and reconnect providers after a restore.

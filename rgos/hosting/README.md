@@ -100,3 +100,35 @@ The Mac's profiles, Keychain and native helpers stay on the Mac. See the [Linux 
 - Rehearse restoration on an isolated host with outbound traffic blocked and synthetic credentials. Scheduled jobs can run on startup. Review pending tasks before reconnecting and avoid running two copies of the same jobs.
 
 Run `node --test hosting/*.test.mjs` from `rgos/` as an unprivileged account. Tests use temporary files, installer dry runs and isolated loopback workers. They do not exercise privileged Linux installation, real service management, DNS, certificates, Caddy or a cloud host.
+
+## Read-only agent tools
+
+Direct chats and timed routines accept `/brief day` or `/brief week` followed by a reporting request. These commands summarize local activity by agent and provider, task stage counts and routine counts. They exclude conversation contents. Counts measure RGOS activity and cannot establish plan usage, billing or remaining quota.
+
+### Private references
+
+Build a separate, private full-text index from reviewed documents. Run `node hosting/build-library.mjs /private/path/library.sqlite < reviewed.json` from the RGOS directory. The destination must be new. Provide an object like this with actual immutable bot IDs from this installation.
+
+```json
+{
+  "readers": [{"id":"bot-id","models":["claude","chatgpt"],"scopes":["personal"],"isolated":true}],
+  "documents": [{"scope":"personal","source":"Brief","body":"Reviewed reference text."}]
+}
+```
+
+Set `RGOS_LIBRARY_FILE` to the absolute path on the worker and restart it. Check the source count in Bot settings. Use a directory readable only by the worker and administrator. The index and original inputs are sensitive plaintext. Exclude credentials and keep all personal files outside Git. Back these files up separately.
+
+Only direct requests with a permitted model list can retrieve matching text. Up to four excerpts can go to the answering provider. The optional isolated setting disables incoming and outgoing handoffs and restricts the bot to its direct chat. Use distinct scopes for confidential material. Treat answers and their downstream copies as sensitive even after replacing or removing the index. Rebuild after changing permissions or deleting a bot.
+
+### Public pages on a dedicated Linux host
+
+Use **More actions → Read a public page** in an empty direct chat or schedule a request like `/browse https://example.org/ What is this page for?`. An optional line `follow: Documentation` follows one exact, unique link label on the same origin. Use public pages only. The address and request are part of chat history. The selected provider receives the request and up to 12,000 characters of rendered text. Pages requiring sign-in or scripts, query strings, cross-origin redirects, and non-HTML downloads are unsupported.
+
+The optional renderer runs separately. Review [the unit](rgos-browser.service) for the installation paths. Use an unprivileged dedicated rgos-browser account and an owner-only worker. Keep the worker data directory private. Install a pinned playwright-core release and its matching Chromium headless shell under root-owned `/opt/rgos/browser`. The tested version is 1.65.1. From that directory, after installing the browser's OS dependencies, run
+
+```sh
+npm install --ignore-scripts --save-exact playwright-core@1.65.1
+PLAYWRIGHT_BROWSERS_PATH=/opt/rgos/browser/bin node node_modules/playwright-core/cli.js install --only-shell chromium
+```
+
+Copy [render-page.mjs](render-page.mjs) beside node_modules. On Ubuntu with restricted user namespaces, review [the executable-specific AppArmor rule](rgos-browser.apparmor) and install it under /etc/apparmor.d. Keep Chromium sandboxing and the private network namespace enabled. Install, verify and start the unit. Configure `RGOS_BROWSER_SOCKET=/run/rgos-browser/render.sock` on the worker and restart. Only enable the renderer for a trusted owner. The worker fetches public HTTPS pages using a checked IPv4 address and passes HTML over a local socket. The renderer has no external network, persistent browser session, or vault access. Keep browser releases patched and test after upgrades.

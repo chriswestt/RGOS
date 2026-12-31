@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { createVisuals } from './visuals.mjs'
 import { createApp, validateAccess } from './http.mjs'
 import { createComputerConnection } from './computer.mjs'
+import { openLibrary } from './library.mjs'
+import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createAvatar } from './avatar.mjs'
@@ -129,7 +131,10 @@ server.listen(Number(port), '127.0.0.1', () => {
       : undefined
   const vault = createVault({ directory: data, key })
   vaultKey = undefined
+  const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
   runtime = createRuntime({
+    browse,
+    library: openLibrary(process.env.RGOS_LIBRARY_FILE),
     vaultContext: vault?.context,
     work,
     path: join(data, 'chat.sqlite'),
@@ -156,6 +161,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     ffmpegDirs: [],
   })
   const services = {
+    browserEnabled: !!browse,
     vault,
     macAlerts: process.listenerCount('rgos:task-alert') > 0,
     visuals: { image, status },

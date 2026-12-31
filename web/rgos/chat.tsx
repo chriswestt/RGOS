@@ -36,6 +36,7 @@ import {
   Copy,
   Download,
   History,
+  Globe,
   LockKeyhole,
   EyeOff,
   Link2,
@@ -2742,6 +2743,11 @@ export function Chat({
                 <ChevronRight size={14} />
               </button>
             ) : null}
+            {state.browserEnabled && /^\/browse\s/i.test(text) && (
+              <p className="reply-missing">
+                Add a public HTTPS link and your question. Skip sign-in links, private data and query strings.
+              </p>
+            )}
             {needsText && (
               <p className="reply-missing" role="status">
                 {comparison
@@ -2801,6 +2807,17 @@ export function Chat({
                 <BookOpenText />
                 Read a document
               </Menu.Item>
+              {state.browserEnabled && !thread.group && (
+                <Menu.Item
+                  disabled={pending || listening || voicePrompt || !!comparison || !!files.length || !!replyTo || !!text.trim()}
+                  onClick={() => {
+                    setText('/browse ')
+                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+                  }}
+                >
+                  <Globe /> Read a public page
+                </Menu.Item>
+              )}
               {state.vaultEnabled && (
                 <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
                   <LockKeyhole /> Shared vault

@@ -6,6 +6,7 @@ export const models = Object.keys(names) as Model[]
 export type Bot = {
   id: string
   name: string
+  library?: { sources: number; enabled: boolean; isolated: boolean }
   roleTitle?: string
   roleShared?: boolean
   reportsTo?: string
@@ -155,6 +156,7 @@ export type Snapshot = {
   remote: boolean
   sessionControls?: boolean
   sessionAlerts?: boolean
+  browserEnabled?: boolean
   vaultEnabled?: boolean
   macAlerts?: boolean
   canPair?: boolean
