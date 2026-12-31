@@ -1,8 +1,5 @@
-export function chatSecret(text: string): {
-  value: string
-  login?: boolean
-  variable?: string
-  automatic?: boolean
-  multiple?: boolean
-  remainder?: string
-} | undefined
+export type FoundSecret = { value: string; variable?: string; named: boolean; kind: string }
+export function findSecrets(text: string): FoundSecret[]
+export function hasSecret(text: string): boolean
+export function hasPrivateKey(text: string): boolean
+export function savedReference(variable: string): string

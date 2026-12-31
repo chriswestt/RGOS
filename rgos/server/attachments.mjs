@@ -280,6 +280,14 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       .prepare('SELECT id,name,type,size FROM attachments WHERE messageId=? ORDER BY position')
       .all(messageId)
   }
+  // For a connector the owner approved. The path never leaves the worker.
+  function source(id) {
+    const row =
+      identifier.test(id) &&
+      db.prepare('SELECT name,type FROM attachments WHERE id=? AND size IS NOT NULL AND messageId IS NOT NULL').get(id)
+    if (!row) throw missing()
+    return { ...row, path: join(root, id) }
+  }
   function byMessage(messageIds) {
     const result = new Map()
     const files = db.prepare(`SELECT id,name,type,size,messageId FROM attachments
@@ -335,6 +343,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     init,
     bind,
     list,
+    source,
     byMessage,
     upload,
     serve,

@@ -96,6 +96,20 @@ export type Message = {
     attachment?: string
   }
   botRemoval?: { id: string; name: string }
+  postiz?: {
+    status: 'ready' | 'running' | 'done' | 'dismissed' | 'unknown'
+    items: {
+      action: 'draft' | 'schedule' | 'now' | 'delete'
+      account: string
+      service: string
+      at?: string
+      text: string
+      media: string[]
+      trial?: boolean
+      result?: 'done' | 'failed' | 'unknown'
+      note?: string
+    }[]
+  }
   formerBotName?: string
   appRequest?: string
   reactions?: { botId?: string; emoji: string }[]

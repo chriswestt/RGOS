@@ -186,26 +186,73 @@ test('legacy secret remains available after an upgrade, rename and restart', asy
   assert.equal(used, true)
 })
 
-test('mixed key and instructions never become chat history or a connected memory write', async (t) => {
-  const { chatSecret } = await import('./secret-text.mjs')
-  const key = 'ak_' + 'exampleSecretOnly123'
-  const task = "Here's my Composio API key. Please list my connections."
-  assert.deepEqual(chatSecret(key + '\n\n' + task), {
-    value: key,
-    variable: 'COMPOSIO_API_KEY',
-    remainder: task,
-    automatic: true,
-  })
-  assert.equal(chatSecret(task), undefined)
-  assert.equal(chatSecret(key + '\n' + key).multiple, true)
-  assert.equal(chatSecret('password: demo-only').value, 'demo-only')
+test('a pasted key goes to Vault at once, and no history, memory or model ever sees it', async (t) => {
   const vault = createVault(setup(t))
-  await vault.action(
-    { action: 'save', kind: 'env', label: 'EXAMPLE_TOKEN', value: 'RandomFixture123' },
-    valid,
-  )
+  const prompts = []
   const app = createRuntime({
     containsSecret: vault.containsSecret,
+    absorb: vault.absorb,
+    vaultContext: vault.context,
+    path: ':memory:',
+    memoryOptions: { env: {} },
+    availability: async () => ({}),
+    runWithFallback: async ([provider], prompt) => (prompts.push(prompt), { provider, text: 'Saved.' }),
+  })
+  t.after(() => app.close())
+  const { threadId } = await app.action({ type: 'createBot', name: 'Harbor', order: ['claude'] })
+  const send = async (text) => {
+    const { runId } = await app.action({ type: 'send', threadId, text, requestId: randomUUID() })
+    for (;;) {
+      const state = await app.snapshot()
+      if (state.runs.find((r) => r.id === runId).status !== 'working')
+        return state.messages.find((m) => m.runId === runId && !m.botId).text
+      await wait(5)
+    }
+  }
+  const key = 'ab12cd34'.repeat(8)
+  const said = await send(
+    `Also connect to Postiz. Here's my API key: ${key}\n\nnpm install -g postiz && export POSTIZ_API_KEY="${key}"`,
+  )
+  assert.equal(
+    said,
+    'Also connect to Postiz. Here\'s my API key: [POSTIZ_API_KEY saved in Vault]\n\nnpm install -g postiz && export POSTIZ_API_KEY="[POSTIZ_API_KEY saved in Vault]"',
+  )
+  assert.equal(vault.secret('POSTIZ_API_KEY').value, key)
+  assert.match(prompts.at(-1), /Never tell them not to paste keys/)
+  assert.match(prompts.at(-1), /live Postiz channels/)
+
+  // A new key for the same name replaces it. The same key again changes nothing.
+  const newer = 'zz98yy76'.repeat(8)
+  await send('POSTIZ_API_KEY=' + newer)
+  await send('My postiz key is still ' + newer)
+  assert.equal(vault.secret('POSTIZ_API_KEY').value, newer)
+  // Several at once, an unknown service and a password.
+  await send('OPENAI_API_KEY=sk-proj-abcdefghijk1234567\nSTRIPE_SECRET=sk_live_abcdefghijk1234567')
+  await send('ef56ab78'.repeat(8))
+  await send('password: hunter22')
+  await send('Is hunter22 ok?')
+  const rows = await vault.action({ action: 'list' }, valid)
+  assert.deepEqual(rows.map((r) => r.fields.variable).sort(), [
+    'API_KEY', 'OPENAI_API_KEY', 'PASSWORD', 'POSTIZ_API_KEY', 'STRIPE_SECRET',
+  ])
+  const everything = JSON.stringify([await app.snapshot(), prompts])
+  for (const value of [key, newer, 'sk-proj-abc', 'sk_live_abc', 'ef56ab78', 'hunter22'])
+    assert.ok(!everything.includes(value), value)
+  await assert.rejects(send('-----BEGIN PRIVATE KEY-----\nabc'), /Private key files/)
+
+  // Ordinary talk about keys is left alone.
+  for (const text of [
+    'What is an API key?',
+    'My token is expired, why?',
+    'the secret is to work hard',
+    'export POSTIZ_API_KEY=your_api_key',
+    'Commit 8118e8d0417c567649cb6b56b9cc909b64347061 is live',
+  ])
+    assert.equal(await send(text), text)
+})
+
+test('without a vault a key is refused before anything is stored', async (t) => {
+  const app = createRuntime({
     path: ':memory:',
     memoryOptions: { env: {} },
     availability: async () => ({}),
@@ -213,28 +260,16 @@ test('mixed key and instructions never become chat history or a connected memory
   })
   t.after(() => app.close())
   const { threadId } = await app.action({ type: 'createBot', name: 'Harbor', order: ['claude'] })
-  for (const text of [
-    key + '\n' + task,
-    'Remember example API_KEY=sampleValue',
-    'password: example',
-    'The password is TestOnly_123',
-    'Bearer ' + key,
-    'Use RandomFixture123',
-  ]) {
-    await assert.rejects(app.action({ type: 'send', threadId, text, requestId: randomUUID() }), /credential/)
-  }
-  const state = await app.snapshot()
-  assert.equal(state.runs.length, 0)
-  assert.equal(state.messages.length, 0)
+  for (const text of ['ak_exampleSecretOnly123', 'password: sunflower', 'Bearer abcdefgh12345678'])
+    await assert.rejects(app.action({ type: 'send', threadId, text, requestId: randomUUID() }), /Vault is off/)
+  assert.equal((await app.snapshot()).messages.length, 0)
 })
 
 test('project mode is opt-in, paginated, masked and revocable across profiles', async (t) => {
   const { workspaceApps } = await import('./composio-project.mjs')
   const vault = createVault(setup(t))
   const key = 'ak_' + 'mockCredentialForTests'
-  const result = await vault.action({ action: 'capture', value: key }, valid)
-  assert.deepEqual(result, { variable: 'COMPOSIO_API_KEY' })
-  await assert.rejects(vault.action({ action: 'capture', value: key + '2' }, valid), /already/)
+  await vault.action({ action: 'save', kind: 'env', label: 'COMPOSIO_API_KEY', value: key }, valid)
   const [row] = await vault.action({ action: 'list' }, valid)
   assert.ok(!JSON.stringify(row).includes(key))
   const fetcher = async (url, init) => {

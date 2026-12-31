@@ -1,3 +1,4 @@
+import { PostizCard } from './postiz-card'
 import { memo, useEffect, useState, type MouseEvent, type RefObject } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import {
@@ -496,6 +497,7 @@ export const Turn = memo(function Turn({
               close={on.closeReactions}
             />
           )}
+          {!own && m.postiz && <PostizCard message={m} action={on.action} />}
           {!group && !own && m.appRequest && replyable && (
             <AppRequest
               slug={m.appRequest}

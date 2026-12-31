@@ -72,8 +72,8 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
-import { chatSecret } from '../../rgos/server/secret-text.mjs'
-import { SharedVault, vaultPaste, type VaultSeed } from './vault'
+import { hasSecret } from '../../rgos/server/secret-text.mjs'
+import { SharedVault, type VaultSeed } from './vault'
 import { Avatar, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
@@ -373,23 +373,20 @@ export function Chat({
   const pending = !!sending || savingSecret
   const outbound = useSyncExternalStore(outbox.subscribe, outbox.snapshot)
   const leaving = outbound.filter((row) => row.thread === thread.id && !row.arrived)
-  async function captureSecret(seed: NonNullable<ReturnType<typeof chatSecret>>, safe: string) {
-    setText(safe)
-    receipt('')
-    if (!seed.automatic || !state.vaultEnabled) {
-      setVault(seed)
-      return
-    }
+  // A pasted key is sent like any message. RGOS saves it to Vault first and
+  // puts its name in the text, so no draft, outbox or chat ever holds it.
+  async function keepSecrets(value: string) {
+    if (!state.vaultEnabled) throw Error('Vault is off on this installation, so this key can’t be saved.')
     saving(true)
+    receipt('')
     try {
-      const result = await request<{ variable: string }>(
+      const { text, saved } = await request<{ text: string; saved: { variable: string }[] }>(
         '/api/vault',
-        { action: 'capture', value: seed.value },
+        { action: 'absorb', text: value },
         state.csrf,
       )
-      receipt(result.variable + ' saved in Vault for all bots. The key stayed out of chat.')
-    } catch {
-      setVault(seed)
+      receipt(saved.map((item) => item.variable).join(', ') + ' saved in Vault for all bots.')
+      return text
     } finally {
       saving(false)
     }
@@ -419,7 +416,7 @@ export function Chat({
   const focusedMessage = useRef<HTMLElement>(null)
   const outgoing = useRef(draft?.outgoing)
   useEffect(() => {
-    if (pending || chatSecret(text)) return
+    if (pending || hasSecret(text)) return
     const draft: Draft = { skipSkills, files, text, replyTo, quoteRange, target, model, comparison }
     if (outgoing.current?.payload !== submission(thread.id, draft).key) outgoing.current = undefined
     if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
@@ -1084,10 +1081,13 @@ export function Chat({
   }
   async function send(image?: ImageQuestion) {
     if (!canSend) return
-    const secret = chatSecret(text)
-    if (secret) {
-      await captureSecret(secret, secret.remainder ?? '')
-      return
+    let message = text
+    if (!image && hasSecret(text)) {
+      try {
+        message = await keepSecrets(text)
+      } catch (e) {
+        return setError(failure(e))
+      }
     }
     if (!image && stopCommand) {
       setError('')
@@ -1114,9 +1114,9 @@ export function Chat({
     }
     const current: Draft = image
       ? { files: image.items, text: image.question, model: image.provider, target: '' }
-      : { files, text, replyTo, quoteRange, target, model, comparison, skipSkills }
+      : { files, text: message, replyTo, quoteRange, target, model, comparison, skipSkills }
     if (!image && attachedSkill) {
-      current.text = text.trimEnd() + '\n\n[Skill · ' + attachedSkill.name + ']\n' + attachedSkill.body
+      current.text = message.trimEnd() + '\n\n[Skill · ' + attachedSkill.name + ']\n' + attachedSkill.body
       if (current.text.length > 16000) {
         setError(
           'The skill and your message exceed 16,000 characters. Shorten the message or remove the skill.',
@@ -2899,26 +2899,6 @@ export function Chat({
               placeholder={listening ? 'Listening…' : 'Message ' + thread.title}
               aria-label="Message"
               onPaste={(e) => {
-                const pasted = e.clipboardData.getData('text/plain')
-                const secret = chatSecret(pasted)
-                if (secret) {
-                  e.preventDefault()
-                  const field = e.currentTarget
-                  const safe = secret.remainder
-                    ? text.slice(0, field.selectionStart) + secret.remainder + text.slice(field.selectionEnd)
-                    : text
-                  void captureSecret(secret, safe)
-                  return
-                }
-                const value = vaultPaste(
-                  e.clipboardData.getData('text/plain'),
-                  text.slice(0, e.currentTarget.selectionStart),
-                )
-                if (value !== undefined) {
-                  e.preventDefault()
-                  setVault(value)
-                  return
-                }
                 if (e.clipboardData.files.length) {
                   e.preventDefault()
                   addFiles(Array.from(e.clipboardData.files))

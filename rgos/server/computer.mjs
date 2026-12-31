@@ -19,6 +19,28 @@ function available() {
   }
   return freemem()
 }
+// Questions about the machine RGOS runs on, in the owner's usual words.
+export const serverTopic =
+  /\b(?:hetzner|rgos1|(?:the|our|my|your|this) server|server(?:'s|’s)? (?:status|health|load|memory|disk|storage|space|uptime|running|up|down|ok(?:ay)?))\b/i
+export function hostContext(read) {
+  return (job) => {
+    if (job.webhook || job.reference || job.visual || !serverTopic.test(job.task ?? '')) return
+    const h = read()
+    const gb = (n) => (Number.isFinite(n) ? Math.round((n / 2 ** 30) * 10) / 10 : undefined)
+    return (
+      'RGOS runs on this server and read it live just now. You have this read-only access, so report it directly. You cannot run commands on it from chat. ' +
+      JSON.stringify({
+        host: h.host,
+        name: h.name,
+        os: h.os,
+        cpus: h.cores,
+        uptimeHours: Math.round(h.uptime / 360) / 10,
+        memoryGB: { total: gb(h.memory), available: gb(h.available) },
+        diskGB: { total: gb(h.disk), free: gb(h.free) },
+      })
+    )
+  }
+}
 export function hostComputer({ directory, socket, provider = vendor() } = {}) {
   const hetzner = /^hetzner(?:\s|$)/i.test(provider)
   const name = hostname()
