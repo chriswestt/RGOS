@@ -142,7 +142,16 @@ Both paths need the Tailscale setup from Stage 0 on the phone and the host.
 
 **Check.** The same chats appear on the phone, and a message sent from the phone gets a reply.
 
-## Stage 6 · Protect it and hand over
+## Stage 6 · Let bots use the person’s Mac (optional)
+
+Offer this on every setup with an Apple silicon Mac, whether RGOS runs on that Mac or on a server. Explain it plainly: when asked, a bot can see this Mac’s screen and use its mouse and keyboard, and screenshots go to that bot’s AI provider. It needs Claude or ChatGPT from Stage 3.
+
+1. On the Mac, the person double-clicks **Connect Computer.command** in the RGOS folder and types `y`. For a server they enter `https://NAME`, then the code from **Computer → Connect a Mac**. If the Mac has no checkout, clone the repository there first. It needs no build.
+2. They allow `computer_controller` under **Screen Recording** and **Accessibility** when System Settings opens. Never change these permissions for them.
+
+**Check.** **Computer** shows the Mac as **Ready**, and “Use Noka to open Calculator and work out 12 × 7” does it. Moving the mouse makes the bot let go. [How it works and its limits](rgos/COMPUTERS.md#your-own-mac).
+
+## Stage 7 · Protect it and hand over
 
 1. Make a first encrypted backup and keep the password somewhere else. Mac app: **RGOS → Private host → Create encrypted backup…**. Browser launcher: the [local command](rgos/BACKUPS.md#local-command). Server: [nightly backups](rgos/hosting/backups.md).
 2. Tell the person how to stop and start RGOS, where their data lives, and that updating the code needs a rebuild.
@@ -152,4 +161,4 @@ Both paths need the Tailscale setup from Stage 0 on the phone and the host.
 
 Tested automatically on every change, with simulated models and temporary data: chat, groups, memory import and recall, drafts, backups and restore, the Mac window and the server kit in dry-run mode. A fresh clone builds and opens.
 
-Not yet proven on real accounts and hardware: live provider sign-in and billing for each plan, a real Linux server install with certificates, Tailscale pairing, and iPhone Home Screen install and lock-screen alerts. Treat the first run of each as a test and report what happens.
+Not yet proven on real accounts and hardware: live provider sign-in and billing for each plan, a real Linux server install with certificates, Tailscale pairing, a bot using a real Mac’s screen, and iPhone Home Screen install and lock-screen alerts. Treat the first run of each as a test and report what happens.

@@ -42,6 +42,7 @@ import {
   Link2,
   LoaderCircle,
   Mic,
+  MousePointer2,
   Monitor,
   MoreHorizontal,
   Paperclip,
@@ -97,6 +98,7 @@ import { SmilePlus } from 'lucide-react'
 import { MessageReactions } from './reactions'
 import { QuestionButton, Questions, type Responses } from './questions'
 import { Working } from './progress'
+import { UsingComputer } from './own-computer'
 import { AppHint, AppRequest, type AppChoice } from './app-request'
 import { TaskHints, readWatch, writeWatch } from './task-hints'
 import type { Task } from './work-board'
@@ -2016,6 +2018,17 @@ export function Chat({
                   <Globe /> Read a public page
                 </Menu.Item>
               )}
+              {state.ownComputer?.linked && (
+                <Menu.Item
+                  disabled={pending || listening || voicePrompt || !!comparison || !!text.trim()}
+                  onClick={() => {
+                    setText('Use Noka to ')
+                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+                  }}
+                >
+                  <MousePointer2 /> Use my computer
+                </Menu.Item>
+              )}
               {state.vaultEnabled && (
                 <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
                   <LockKeyhole /> Shared vault
@@ -2339,7 +2352,14 @@ export function Chat({
                             </button>
                           </div>
                         )}
-                        {typing ? (
+                        {typing && m.progress?.phase === 'computer' ? (
+                          <UsingComputer
+                            message={m}
+                            name={bot?.name ?? 'A bot'}
+                            stop={() => void act('stop', m.runId)}
+                            resume={() => action({ type: 'continueComputer', runId: m.runId })}
+                          />
+                        ) : typing ? (
                           <Working message={m} bot={bot} inspect={() => inspect({ id: m.runId })} />
                         ) : compact ? null : (
                           <div className="msg">

@@ -12,6 +12,7 @@ export function progressCopy(progress: Message['progress']) {
   if (phase === 'memory') return 'Checking connected memory'
   if (phase === 'review') return 'Putting the answers together'
   if (phase === 'image') return 'Reviewing your image'
+  if (phase === 'computer') return progress.computer?.question ? 'Waiting for your OK' : 'Using your computer'
   if (phase === 'compare') return 'Preparing an independent answer'
   if (phase === 'handoff') return 'Working on a delegated step'
   if (phase === 'step')

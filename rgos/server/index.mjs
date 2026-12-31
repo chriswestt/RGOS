@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createVisuals } from './visuals.mjs'
 import { createApp, validateAccess } from './http.mjs'
 import { hostComputer } from './computer.mjs'
+import { createComputerLink } from './noca.mjs'
 import { openLibrary } from './library.mjs'
 import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
@@ -42,7 +43,7 @@ if (!existsSync(join(dist, 'index.html'))) throw Error('Run npm run build in rgo
 const data = process.env.RGOS_DATA_DIR || join(homedir(), '.rgos', 'data')
 const listeners = new Set()
 const server = createServer()
-let subscriptions, runtime, work, push, phone, storage, attachments, scheduler
+let subscriptions, runtime, work, push, phone, storage, attachments, scheduler, computerLink
 
 function onChange(event) {
   for (const fn of listeners) fn()
@@ -71,6 +72,7 @@ function shutdown() {
   subscriptions?.close()
   phone?.close()
   attachments?.close()
+  computerLink?.close()
   runtime?.close()
   work?.close()
   push?.close()
@@ -117,6 +119,7 @@ server.listen(Number(port), '127.0.0.1', () => {
   const vault = createVault({ directory: data, key })
   vaultKey = undefined
   const integrations = workspaceApps({ vault })
+  computerLink = createComputerLink({ directory: data, changed: () => onChange({ type: 'computer' }) })
   const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
   runtime = createRuntime({
     browse,
@@ -129,6 +132,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     runWithFallback,
     onChange,
     attachments,
+    computerLink,
   })
   const protectedRuntime = storage.protect(runtime)
   const tick = () =>
@@ -150,6 +154,7 @@ server.listen(Number(port), '127.0.0.1', () => {
   const services = {
     browserEnabled: !!browse,
     vault,
+    computerLink,
     macAlerts: process.listenerCount('rgos:task-alert') > 0,
     visuals: { image, status },
     ocr: createOCR({ binary: process.env.RGOS_OCR_BIN || null }),

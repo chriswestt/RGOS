@@ -133,6 +133,7 @@ export function createApp({
   changed,
   phone,
   pairing,
+  computerLink,
   server = createServer(),
 }) {
   validateAccess({ origin, secret })
@@ -190,6 +191,33 @@ export function createApp({
           req.resume()
         }
         return json(res, status, { ok: status === 200 || status === 202 })
+      }
+      // The owner's Mac dials in with its own key. Browsers always send an
+      // Origin on these POSTs, so a web page can never act as the computer.
+      if (req.url.startsWith('/api/computer-link/')) {
+        if (
+          !computerLink ||
+          pairing ||
+          method !== 'POST' ||
+          headers.origin !== undefined ||
+          headers.host !== new URL(site).host ||
+          req.headersDistinct.host?.length !== 1
+        )
+          return deny()
+        if (req.url === '/api/computer-link/pair') {
+          const result = computerLink.pair(await input(req, 1024))
+          return result ? json(res, 200, result) : json(res, 403, { error: 'Ask RGOS for a new code.' })
+        }
+        if (!computerLink.authorized(headers.authorization)) return json(res, 401, { error: 'Not connected.' })
+        if (req.url === '/api/computer-link/next') {
+          const info = await input(req, 1024)
+          const gone = new AbortController()
+          res.once('close', () => gone.abort())
+          return json(res, 200, { command: await computerLink.next(info, gone.signal) })
+        }
+        if (req.url === '/api/computer-link/result')
+          return json(res, 200, { ok: computerLink.result(await input(req, 6 * 1024 * 1024)) })
+        return deny()
       }
       if (
         headers.host !== new URL(site).host ||
@@ -351,6 +379,7 @@ export function createApp({
           ...(videoExports ? { backgroundExports: true } : {}),
           ...(browserEnabled && { browserEnabled: true }),
           ...(vault && { vaultEnabled: true }),
+          ...(computerLink && { ownComputer: computerLink.status() }),
           ...(!external && macAlerts ? { macAlerts: true } : {}),
           ...(phone ? { canPair: true, sharing: phone.active() } : {}),
           ...(pairing ? { phoneAlerts: push.hasDevices() } : {}),
@@ -485,6 +514,17 @@ export function createApp({
       if (headers['x-csrf-token'] !== csrf) {
         // The shared PWA client drops a stale cached token on this code.
         return json(res, 403, { code: 'csrf_invalid', error: 'Access denied.' })
+      }
+      if (path === '/api/own-computer') {
+        // Connecting or removing a computer stays with a full owner session.
+        if (!computerLink || pairing || req.url !== path) return deny()
+        const data = await input(req, 1024)
+        if (!signedIn()) return signIn()
+        if (Object.keys(data).length !== 1) return deny()
+        if (data.action === 'code') return json(res, 200, computerLink.offer())
+        if (data.action !== 'disconnect') return deny()
+        computerLink.disconnect()
+        return json(res, 200, computerLink.status())
       }
       if (path === '/api/vault') {
         if (!vault || req.url !== path) return deny()

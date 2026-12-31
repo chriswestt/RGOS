@@ -101,7 +101,8 @@ export type Message = {
   clarification?: { questions: QuestionCard[]; answeredBy: string | null; remind?: true }
   progress?: {
     writingId?: string
-    phase: 'board' | 'memory' | 'answer' | 'handoff' | 'step' | 'review' | 'image' | 'compare'
+    phase: 'board' | 'memory' | 'answer' | 'handoff' | 'step' | 'review' | 'image' | 'compare' | 'computer'
+    computer?: { note?: string; question?: string; kind?: 'confirm' | 'mouse' }
     provider?: Model
     fallback?: boolean
     started: number
@@ -142,7 +143,16 @@ export type Skill = {
   revision: number
   archived: boolean
 }
+export type OwnComputer = {
+  linked: boolean
+  name?: string
+  online?: boolean
+  ready?: boolean
+  busy?: boolean
+  problem?: 'permission' | 'locked' | 'starting'
+}
 export type Snapshot = {
+  ownComputer?: OwnComputer
   planUsage?: boolean
   profileRevisions?: Record<string, string>
   skills?: Skill[]

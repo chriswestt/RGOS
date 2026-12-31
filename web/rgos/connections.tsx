@@ -18,6 +18,7 @@ import { Overlay, ProviderLogo, ProviderTile } from './marks'
 import { names, request, failure, type Model, type Snapshot } from './client'
 import { lastAttempt } from './provider-outcome'
 import { HostDetails, type HostStatus as Status } from './bot-computer'
+import { OwnComputerSetup } from './own-computer'
 import { AppMatches, ComposioEntry, Integrations, type Toolkit } from './integrations'
 import './connections.css'
 
@@ -378,6 +379,9 @@ export function Connections({
             <>
               <h2>Computer</h2>
               <HostDetails initial={computer} count={state.bots.length} />
+              {state.ownComputer && state.phoneAlerts === undefined && (
+                <OwnComputerSetup computer={state.ownComputer} csrf={state.csrf} />
+              )}
             </>
           ) : page !== 'computer' && account && info ? (
             <Subscription
