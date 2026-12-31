@@ -69,7 +69,7 @@ try {
   const article = page.getByRole('article')
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
   const quote = page.getByRole('group', { name: 'Reply reference' })
-  const open = async (i) => btn('Message actions', article.nth(i)).tap()
+  const open = async (i) => btn('Message actions', article.nth(i)).press('Enter')
   const reply = async (i) => {
     await open(i)
     await menu('Reply').tap()

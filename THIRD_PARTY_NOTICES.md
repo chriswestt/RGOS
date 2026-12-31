@@ -4,10 +4,6 @@ This checkout contains the standalone RGOS client and worker. Licenses for clien
 
 FounderOS includes code ported from, and packages published by, the projects below. Each ported file keeps a header naming its source repository, commit, original path and licence, and a line naming FounderOS's changes (SPEC v3 run rule 2). Each licence's full text appears once, at the end of this file.
 
-## RGOS live computer
-
-The private viewer uses the unmodified [noVNC 1.7.0 core](https://github.com/novnc/noVNC/tree/v1.7.0) under MPL 2.0. The worker uses [rfb2 1.1.0](https://github.com/sidorares/node-rfb2) and [ws 8.23.4](https://github.com/websockets/ws), both under MIT. The source above and the [noVNC](web/rgos/assets/LICENSE-novnc), [rfb2](web/rgos/assets/LICENSE-rfb2) and [ws](web/rgos/assets/LICENSE-ws) notices accompany the private build. In the Mac bundle the notices are under `Contents/Resources`.
-
 ## RGOS backups
 
 The private backup helper includes [age-encryption](https://github.com/FiloSottile/typage), [tar-stream](https://github.com/mafintosh/tar-stream) and their dependencies. The [backup licenses](rgos/mac/BackupLicenses.txt) also ship in the Mac bundle under `Contents/Resources`.

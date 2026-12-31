@@ -108,7 +108,7 @@ try {
       const source = owner ? btn('Message actions', page.getByRole('article').first()) : actions
       const opt = page.getByRole('menuitem', { name: 'Open in canvas', exact: true })
       if (mobile) {
-        await click(source)
+        await source.press('Enter')
         await click(opt)
       } else {
         await source.press('Enter')

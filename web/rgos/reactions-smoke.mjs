@@ -114,7 +114,7 @@ async function picker(page, row, byKeys = false) {
     await trigger.press('Enter')
     await react.press('Enter')
   } else {
-    await trigger.tap()
+    await trigger.press('Enter')
     await react.tap()
   }
   await expect(dialog(page)).toBeVisible()

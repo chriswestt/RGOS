@@ -81,7 +81,7 @@ try {
   const canvas = dialog.locator('canvas')
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
   const open = async () => {
-    await button('More actions').tap()
+    await button('Chat tools').tap()
     await page.getByRole('menuitem', { name: 'Draw', exact: true }).tap()
     await expect(dialog).toBeVisible()
   }

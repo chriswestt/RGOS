@@ -135,7 +135,7 @@ try {
   const review = button('Review brief')
   const submit = button('Send to specialists')
   const open = async () => {
-    await button('More actions', page).tap()
+    await button('Chat tools', page).tap()
     await choice.tap()
     await expect(panel).toBeVisible()
   }
@@ -315,7 +315,7 @@ try {
   await expect(
     page.getByRole('log', { name: 'Messages' }).getByText('Mika specialist answer', { exact: true }),
   ).toBeVisible()
-  await button('More actions', page).tap()
+  await button('Chat tools', page).tap()
   await expect(page.getByRole('menu')).toBeVisible()
   await expect(choice).toBeVisible()
   assert.deepEqual(errors, [])

@@ -559,11 +559,11 @@ svg.lucide {
   flex-shrink: 0;
 }
 .dot {
-  height: 9px;
-  width: 9px;
+  height: 7px;
+  width: 7px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: var(--blue);
+  background: #27c76f;
 }
 .chat-back {
   position: relative;
@@ -1163,47 +1163,130 @@ article.mine {
   letter-spacing: 0.05px;
   margin-bottom: 4px;
 }
-/* The model is available beside the answer on hover or keyboard focus.
-   On touch the message menu also offers task activity. */
-button.receipt.model-detail {
-  width: 24px;
-  height: 30px;
-  margin: 0 -6px 0 0;
-  flex: none;
-  justify-content: center;
-  border-radius: 50%;
-  opacity: 0;
-}
-article:hover .model-detail,
-button.model-detail:focus-visible {
-  pointer-events: auto;
-  opacity: 1;
-  background: var(--surface);
-}
-@media (hover: none), (max-width: 760px) {
-  button.receipt.model-detail {
-    display: none;
-  }
-}
 .msg {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.message-tools {
-  opacity: 0;
+.turn article {
+  position: relative;
+  gap: 0;
 }
-article:hover .message-tools,
-article[aria-current] .message-tools,
-.message-tools[data-popup-open],
+.turn article:not(.is-typing) .bubble {
+  max-width: min(78%, calc(100% - 85px));
+}
+.message-controls {
+  display: flex;
+  opacity: 0;
+  flex: none;
+  align-self: flex-end;
+  padding: 0 5px 6px;
+  pointer-events: none;
+}
+.message-controls .icon {
+  color: var(--muted);
+  width: 25px;
+  height: 28px;
+  padding: 0;
+}
+.message-tools {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  right: 0;
+  top: 0;
+}
+.mine .message-tools {
+  left: 0;
+  right: auto;
+}
 .message-tools:focus-visible {
   opacity: 1;
+  pointer-events: auto;
+  background: var(--surface);
+}
+article .bubble:hover + .message-controls,
+article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open])) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.menu.quick-actions {
+  min-width: 175px;
+  border-radius: 16px;
+}
+.quick-reactions {
+  display: flex;
+  justify-content: space-between;
+  gap: 1px;
+}
+.menu .quick-reactions [role='menuitem'] {
+  padding: 0;
+  justify-content: center;
+  width: 32px;
+  min-height: 33px;
+  font-size: 17px;
+}
+.quick-reactions svg {
+  color: var(--muted);
+}
+.choose-message {
+  align-self: center;
+}
+.point-search {
+  width: 100%;
+  padding: 10px;
+  background: var(--hover);
+  color: inherit;
+  border-radius: 12px;
+}
+.point-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.point-row > button:first-child {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  padding: 12px 4px;
+}
+.point-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.point-row:hover {
+  background: var(--hover);
+}
+.point-row + .point-empty {
+  display: none;
 }
 @media (hover: none) {
-  .message-tools {
-    opacity: 0.72;
-    height: 40px;
+  .turn article:not(.is-typing) .bubble {
+    max-width: 89%;
+  }
+  .message-controls {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+  }
+  .mine .message-controls {
+    right: auto;
+    left: 0;
+  }
+  .turn article .message-controls:not(:has(:focus-visible)) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .message-controls:focus-within {
+    background: var(--surface);
+    border-radius: 16px;
   }
 }
+
 .ops {
   margin-top: 11px;
   flex-wrap: wrap;

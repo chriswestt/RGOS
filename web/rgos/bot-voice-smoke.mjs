@@ -172,7 +172,7 @@ try {
     await expect(panel).toHaveCount(0)
   }
   async function read(name, factor) {
-    await button('Message actions', page.locator('article.theirs').last()).click()
+    await button('Message actions', page.locator('article.theirs').last()).press('Enter')
     await page.getByRole('menuitem', { name: 'Read aloud', exact: true }).click()
     await expect(button('Stop reading')).toBeVisible()
     assert.deepEqual((await log()).samples.at(-1), [name, factor, 'The next show is on Friday.'])

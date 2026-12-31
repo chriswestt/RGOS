@@ -294,7 +294,8 @@ test(
       ]) {
         const state = await worker.call('/api/state', { cookie: session })
         const apps = await worker.call('/api/integrations', { cookie: session })
-        assert.equal(JSON.parse(state.body).ownerComputer, enabled || undefined)
+        const machine = await worker.call('/api/computer', {cookie: session})
+        assert.equal(JSON.parse(machine.body).assigned, true)
         assert.equal(JSON.parse(apps.body).configured, enabled)
         for (const key of [a.cfg.projectKey, 'inherited-key', 'inherited-id'])
           assert(!(state.body + apps.body).includes(key))

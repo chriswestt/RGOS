@@ -153,7 +153,7 @@ try {
   const btn = (name) => p.getByRole('button', { name, exact: true })
   const menu = (name) => p.getByRole('menuitem', { name, exact: true })
   const openTool = async (name) => {
-    await btn('More actions').click()
+    await btn('Chat tools').click()
     await menu(name).click()
   }
   const shot = async (name) => {
@@ -166,7 +166,7 @@ try {
   await p.getByRole('menuitem', { name: /sapphire/ }).click()
   const focused = p.locator('article[aria-current=location]')
   await focused.filter({ hasText: 'sapphire' }).waitFor()
-  await focused.getByRole('button', { name: 'Message actions' }).click()
+  await focused.getByRole('button', { name: 'Message actions' }).press('Enter')
   await menu('Exclude exchange from recall').click()
   await btn('Restore').waitFor()
   await p.reload()

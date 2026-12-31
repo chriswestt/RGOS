@@ -40,7 +40,6 @@ const older = createServer((req, res) => {
 })
 const servers = [unused, unrelated, older]
 try {
-  // Observe the handoff from a disposable worker, without contacting Orgo.
   // No generic import of arbitrary startup fields or inherited secrets.
   mkdirSync(join(root, 'server'))
   const boot = join(root, 'bootstrap.mjs')
@@ -49,16 +48,8 @@ try {
     join(root, 'server/index.mjs'),
     `
     if (process.env.RGOS_OE_TEAM || process.env.RGOS_WORK_BOARD || process.env.RGOS_OE_URL ||
-        process.env.ORGO_API_KEY || process.env.RGOS_ORGO_COMPUTER_ID || process.env.RGOS_EXTRA)
+        process.env.RGOS_EXTRA)
       process.exit(1)
-    let count = 0
-    function receive({key, id}) {
-      if (key !== 'sk_synthetic-orgo' || id !== 'ab123456-1234-1234-1234-123456789012') process.exit(1)
-      count++
-    }
-    process.emit('rgos:orgo', receive)
-    process.emit('rgos:orgo', receive)
-    if (count !== 1) process.exit(1)
   `,
   )
   const pipe = (data) =>
@@ -68,27 +59,14 @@ try {
       encoding: 'utf8',
       timeout: 5000,
     })
-  const pair = {
-    ORGO_API_KEY: 'sk_synthetic-orgo',
-    RGOS_ORGO_COMPUTER_ID: 'ab123456-1234-1234-1234-123456789012',
-  }
   const handoff = pipe({
-    ...pair,
-    RGOS_EXTRA: 'sk_synthetic-orgo',
+    RGOS_EXTRA: 'ignored-secret',
     RGOS_OE_URL: 'https://retired.invalid',
     RGOS_OE_TEAM: 'ignored-legacy-feed',
     RGOS_WORK_BOARD: 'ignored-legacy-board',
   })
   assert.equal(handoff.status, 0)
   assert.equal(handoff.stdout + handoff.stderr, '')
-  for (const data of [
-    { ...pair, ORGO_API_KEY: undefined },
-    { ...pair, RGOS_ORGO_COMPUTER_ID: 'unknown' },
-  ]) {
-    const rejected = pipe(data)
-    assert.match(rejected.stderr, /Invalid private RGOS settings/)
-    assert.doesNotMatch(rejected.stdout + rejected.stderr, /synthetic-orgo|ab123456/)
-  }
   mkdirSync(destination)
   await run('./install.command', [destination], options)
   await assert.rejects(run('./install.command', [destination], options), /already exists/)
@@ -136,7 +114,6 @@ try {
       '-DRGOS_TESTING',
       '-parse-as-library',
       'Composio.swift',
-      'Orgo.swift',
       'TaskAlerts.swift',
       'LocalServer.swift',
       'PrivateHost.swift',
@@ -161,8 +138,6 @@ try {
       RGOS_COMPOSIO_USER_ID: 'ignored-parent-id',
       RGOS_WORK_BOARD: 'ignored-parent-board',
       RGOS_OE_TEAM: 'ignored-parent-feed',
-      ORGO_API_KEY: 'sk_ignored-parent-orgo',
-      RGOS_ORGO_COMPUTER_ID: 'ab123456-1234-1234-1234-123456789012',
     },
   })
   assert.equal(oldRequests, 2)
@@ -190,7 +165,6 @@ try {
   assert.deepEqual(backup('restore', '--into', recovery), created)
   assert.deepEqual(readdirSync(recovery).sort(), [
     'attachments',
-    'bot-computers.sqlite',
     'chat.sqlite',
     'tasks.sqlite',
   ])
@@ -200,7 +174,7 @@ try {
     if (statSync(path).isFile())
       assert.doesNotMatch(
         readFileSync(path, 'utf8'),
-        /synthetic-project-key|synthetic-user|replacement-key|ignored-parent-board|ignored-parent-feed|synthetic-orgo|ignored-parent-orgo|ABCDabcd-1234-1234-1234-123456789012/i,
+        /synthetic-project-key|synthetic-user|replacement-key|ignored-parent-board|ignored-parent-feed/i,
       )
   }
   // Simulate a synchronized Desktop on an ordinary disposable directory.
@@ -215,7 +189,7 @@ try {
   await assert.rejects(run('./install.command', [], options), /already exists/)
   assert.equal(redirected, false)
   console.log(
-    'PASS  Signed local bundle, installer guards, private data, restart, duplicate opens, activity cap, separate mock Keychain items for Orgo and Composio, private local tasks, worker alert pipe, private mock notices, mutes and click routes.',
+    'PASS  Signed local bundle, installer guards, private data, restart, duplicate opens, activity cap, mock Composio Keychain, private local tasks, worker alert pipe, private mock notices, mutes and click routes.',
   )
 } finally {
   for (const server of servers) server.close()

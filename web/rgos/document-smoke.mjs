@@ -137,7 +137,7 @@ try {
   const alert = dialog.getByRole('alert')
   const pick = (input) => dialog.locator('input[type=file]').setInputFiles(input)
   const open = async () => {
-    await page.getByRole('button', { name: 'More actions' }).tap()
+    await page.getByRole('button', { name: 'Chat tools' }).tap()
     await page.getByRole('menuitem', { name: 'Read a document' }).tap()
     await expect(dialog).toHaveAccessibleName('Read a document')
   }

@@ -99,7 +99,7 @@ try {
   const btn = (name, root = page) => root.getByRole('button', { name, exact: true })
   const article = page.getByRole('article')
   const menu = async (item, name) => {
-    await btn('Message actions', item).click()
+    await btn('Message actions', item).press('Enter')
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
@@ -359,7 +359,7 @@ try {
   await expect(launcher).toHaveCount(0)
   assert.equal(runtime.taskDetails(interrupted.runId).status, 'stopped')
   const archived = article.filter({ hasText: 'Second frame checked' })
-  await btn('Message actions', archived).click()
+  await btn('Message actions', archived).press('Enter')
   await expect(page.getByRole('menuitem', { name: 'Copy message', exact: true })).toBeVisible()
   await expect(
     page.getByRole('menuitem', { name: /Try another answer|exchange (from|to) recall|Reply/ }),
@@ -371,7 +371,7 @@ try {
   await menu(article.filter({ hasText: 'First frame checked' }), 'Task activity')
   await expect(btn('Edit and resend', dialog)).toBeVisible()
   await btn('Close', dialog).click()
-  await btn('More actions').click()
+  await btn('Chat tools').click()
   await page.getByRole('menuitem', { name: 'Chat memory', exact: true }).click()
   await dialog.getByLabel('Show', { exact: true }).selectOption('excluded')
   await expect(dialog.getByText('Earlier shared content stays out of recall')).toHaveCount(2)

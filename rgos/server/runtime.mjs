@@ -207,8 +207,7 @@ export function createRuntime({
   const board = createWorkRuns(db, work, requireInput)
   const reactions = createReactions(db, requireInput)
   const questions = createQuestions(db, requireInput)
-  // A suggestion is only a shortcut to a review surface. It carries no URL,
-  // computer ID, permissions, credentials or user-entered instructions.
+  // Keep the old, inert receipt table so prior backups remain restorable.
   db.exec(`CREATE TABLE IF NOT EXISTS computer_requests(
     messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     operation TEXT NOT NULL CHECK(operation IN ('login','youtube','studio','screen','drive','docs','gmail','canva','github','notion','wikipedia'))
@@ -234,24 +233,6 @@ export function createRuntime({
   })
   const allowances = createAllowances(db, runWithFallback, notify)
   const studioRevocations = new Map()
-  const computerReviews = new Set()
-  function computerSource(botId, taskId) {
-    if (closed || !text(botId, 64) || !text(taskId, 64)) return false
-    // Takeover saves a reference to the owner's original direct request.
-    // Reply authorization is checked again on hand-back by the send path.
-    return one(
-      `SELECT m.runId FROM messages m JOIN threads t ON t.id=m.threadId
-      JOIN runs r ON r.id=m.runId AND r.threadId=t.id
-      WHERE m.id=? AND m.botId IS NULL AND m.status='done' AND length(trim(m.text))>0
-      AND r.status='done' AND t.isGroup=0 AND t.members=?
-      AND m.runId NOT IN (SELECT runId FROM effective_exclusions)
-      AND EXISTS (SELECT 1 FROM messages b WHERE b.botId=? AND b.threadId=t.id
-        AND b.runId=r.id AND b.status='done')`,
-      taskId,
-      JSON.stringify([botId]),
-      botId,
-    )
-  }
   const bots = () =>
     many('SELECT * FROM bots WHERE name IS NOT NULL ORDER BY rowid').map(({ models, ...bot }) => ({
       ...bot,
@@ -517,9 +498,6 @@ export function createRuntime({
         : '',
       job.canAsk ? questionGuide : '',
       job.canAsk && !thread.group ? appGuide : '',
-      job.canAsk && !thread.group
-        ? 'Only when the owner explicitly wants a computer task, you may suggest a reviewed next step in "computer": "youtube" (open YouTube), "studio" (YouTube Studio), "drive" (Google Drive), "docs" (Google Docs), "gmail", "canva", "github", "notion", "wikipedia", "login" (owner takeover) or "screen" (owner reviews one screenshot). Never request credentials. You cannot control the computer, confirm a login, see its screen or verify an action yourself. After hand-back use the owner’s note and request a reviewed screen if needed. Do not combine a suggestion with questions or handoffs.'
-        : '',
       job.canAsk
         ? 'If appropriate you may add a single emoji in "reaction" alongside your answer to acknowledge the current message. A reaction cannot authorize any action.'
         : '',
@@ -596,24 +574,7 @@ export function createRuntime({
       if (!job.pendingQuestion) reactions.acknowledge(job, reply.reaction)
       const items = normalizeQuestions(reply.questions, reply.text)
       if (items) questions.save(job.messageId, items)
-      else if (
-        !thread.group &&
-        [
-          'login',
-          'youtube',
-          'studio',
-          'screen',
-          'drive',
-          'docs',
-          'gmail',
-          'canva',
-          'github',
-          'notion',
-          'wikipedia',
-        ].includes(reply.computer)
-      )
-        write('INSERT OR IGNORE INTO computer_requests VALUES(?,?)', job.messageId, reply.computer)
-      else if (!thread.group && appReaders.has(reply.appRequest))
+      else if (!thread.group && !reply.computer && appReaders.has(reply.appRequest))
         write('INSERT OR IGNORE INTO app_requests VALUES(?,?)', job.messageId, reply.appRequest)
     }
     const allowed = permissions.forJob(job).order.filter((id) => job.scope.permitted(id))
@@ -1514,33 +1475,8 @@ export function createRuntime({
       const row = one('SELECT models FROM bots WHERE id=? AND name IS NOT NULL', botId)
       return row && JSON.parse(row.models)
     },
-    computerTask: (botId, taskId) => !!computerSource(botId, taskId),
-    computerReviewGate(botId, taskId, signal) {
-      const source = computerSource(botId, taskId)
-      if (!source || signal.aborted) return () => false
-      // A frame can go only to a reviewing model this bot has now. Removing
-      // the model or excluding the source revokes it. Restore access only by
-      // capturing a new frame.
-      const enabled = (ids) => {
-        const models = JSON.parse(one('SELECT models FROM bots WHERE id=?', botId)?.models ?? '[]')
-        return permissions.forReply(
-          source.runId,
-          ids.filter((id) => models.includes(id)),
-        )
-      }
-      const permitted = new Map(enabled(['chatgpt', 'claude']).map((id) => [id, allowances.approval(id)]))
-      const narrow = () => {
-        const allowed = enabled([...permitted.keys()])
-        for (const id of permitted.keys()) if (!allowed.includes(id)) permitted.delete(id)
-      }
-      computerReviews.add(narrow)
-      signal.addEventListener('abort', () => computerReviews.delete(narrow), { once: true })
-      return (id) => !closed && !signal.aborted && !!permitted.get(id)?.()
-    },
     async action(payload) {
       const event = transaction(() => apply(payload))
-      if (payload.type === 'updateBot' || event.type === 'botRemoved' || (event.type === 'recall' && payload.excluded))
-        for (const narrow of computerReviews) narrow()
       if (event.type === 'botRemoved' || (payload.type === 'updateBot' && !payload.order.includes('chatgpt')))
         studioRevocations.set(event.botId, Symbol())
       if (payload.type === 'resume') allowances.resume(event.runId)
@@ -1580,7 +1516,6 @@ export function createRuntime({
     close() {
       if (closed) return
       closed = true
-      computerReviews.clear()
       allowances.close()
       drafts.close()
       calls.close()

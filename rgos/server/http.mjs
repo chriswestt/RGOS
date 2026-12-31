@@ -6,7 +6,6 @@ import { extname, join } from 'node:path'
 
 import { videoLayout } from './visuals.mjs'
 import { publicUsage } from './plan-usage.mjs'
-import { installLiveDisplay } from './live-display.mjs'
 import { createHookReceiver, issueHookKey } from './hooks-http.mjs'
 import { createSessions, loginThrottle } from './sessions.mjs'
 const types = {
@@ -46,58 +45,6 @@ function json(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(payload)
-}
-
-function computerResponse(result) {
-  if (Array.isArray(result.computers)) {
-    return {
-      computers: result.computers.map(({ id, name, state, diskGB, ramGB }) => ({
-        id,
-        name,
-        state,
-        diskGB,
-        ramGB,
-      })),
-    }
-  }
-  const { configured, state, managed, diskGB, ramGB, screens, hourly, endsAt, previewDenied } = result
-  const displays = result.displays?.map(({ id, width, height }) => ({ id, width, height }))
-  return {
-    configured,
-    state,
-    managed,
-    diskGB,
-    ramGB,
-    screens,
-    displays,
-    hourly,
-    endsAt,
-    previewDenied,
-    ...(result.assigned === true && { assigned: true }),
-    ...(result.legacy === true && { legacy: true }),
-    ...(result.legacyUnavailable === true && { legacyUnavailable: true }),
-  }
-}
-
-function botComputerResponse(result) {
-  const { botId, id, name, os, source, revision, connected, paused, assigned, canVisit, hostAvailable } =
-    result
-  return {
-    ...computerResponse(result),
-    botId,
-    id,
-    name,
-    os,
-    source,
-    revision,
-    connected,
-    paused,
-    taskId: result.taskId,
-    assigned,
-    canVisit,
-    hostAvailable,
-    sites: result.sites.map(({ name, url }) => ({ name, url })),
-  }
 }
 
 function subscriptionsResponse({ canLaunch, providers, message, command, signIn }) {
@@ -186,14 +133,12 @@ export function createApp({
   changed,
   phone,
   pairing,
-  ownerComputer = false,
   server = createServer(),
 }) {
   validateAccess({ origin, secret })
   const external = Boolean(origin)
   const buildID = external ? undefined : localBuildID(dist)
   if ((phone && external) || (pairing && !external)) throw Error('Invalid phone access mode.')
-  const hostedControls = external && !pairing && ownerComputer === true
   const receiveHook = pairing ? null : createHookReceiver(runtime)
   const ownerSessions = external && !pairing
   const throttle = loginThrottle()
@@ -208,7 +153,6 @@ export function createApp({
         } catch {}
       }
       videoExports?.revoke(row.scope)
-      computer?.revokeReview?.(row.scope)
     },
   })
   if (ownerSessions) push?.limitDeliveries?.((endpoint) => !!sessions.owner(endpoint))
@@ -219,28 +163,6 @@ export function createApp({
   // request, response or their captured data, for subsequent worker checks.
   const checkSession = (token) => () =>
     !external || (sessions.get(token)?.expires > Date.now() && (!pairing || pairing.paired()))
-  if (computer?.openLive && !pairing && (!external || hostedControls))
-    installLiveDisplay(
-      server,
-      (req) => {
-        const site = origin || 'http://127.0.0.1:' + server.address().port
-        const { headers, headersDistinct } = req
-        if (
-          headers.origin !== site ||
-          headersDistinct.origin?.length !== 1 ||
-          headers.host !== new URL(site).host ||
-          headersDistinct.host?.length !== 1 ||
-          (headers['sec-fetch-site'] && headers['sec-fetch-site'] !== 'same-origin')
-        )
-          return
-        const token = headers.cookie?.match(/(?:^|;\s*)__Host-rgos=([a-f0-9]{64})(?:;|$)/)?.[1]
-        const valid = checkSession(token)
-        if (!valid()) return
-        const { csrf, scope, readers, expires } = external ? sessions.get(token) : local
-        return { csrf, scope, valid, expires, signal: readers?.signal }
-      },
-      computer.openLive,
-    )
   if (external) server.once('close', sessions.clear)
   server.on('request', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
@@ -379,8 +301,21 @@ export function createApp({
       if (!post && path === '/api/team-tasks')
         return json(res, 200, work?.status() ?? { mode: 'unavailable' })
       if (!post && path === '/api/computer/setup') {
-        const setup = computer?.setup?.()
-        return json(res, 200, { configured: setup?.configured === true, assignedCount: setup?.assignedCount })
+        return json(res, 200, { configured: !!computer })
+      }
+      if (!post && (path === '/api/computer' || path === '/api/computer/bot')) {
+        const query = new URL(req.url, site).searchParams
+        const scoped = path.endsWith('/bot')
+        const botId = query.get('botId')
+        if (scoped ? query.size !== 1 || !botId || !runtime.editorModels?.(botId) : query.size) return deny()
+        if (!computer) return json(res, 503, { error: 'Host information unavailable.' })
+        const { configured, assigned, state, name, host, os, cores, uptime, memory, available, disk, free, browser } = computer()
+        return json(res, 200, { configured, assigned, state, name, host, os, cores, uptime, memory, available, disk, free, browser, ...(scoped && {botId}) })
+      }
+      if (path.startsWith('/api/computer/')) return deny()
+      if (post && path === '/api/computer') return deny()
+      if (pairing && post && path === '/api/subscriptions') {
+        return deny()
       }
       if (!post && path === '/api/visuals') {
         const available = await visuals?.status(external)
@@ -413,7 +348,6 @@ export function createApp({
             sessionAlerts: !!owner.endpoint && !!push?.registered?.(owner.endpoint),
           }),
           ...(subscriptions?.usage && { planUsage: true }),
-          ...(hostedControls && { ownerComputer: true }),
           ...(videoExports ? { backgroundExports: true } : {}),
           ...(browserEnabled && { browserEnabled: true }),
           ...(vault && { vaultEnabled: true }),
@@ -428,32 +362,6 @@ export function createApp({
       if (!post && path === pushPath + 'vapid-public-key') {
         if (!push.publicKey) return json(res, 404, { error: 'Push unavailable.' })
         return json(res, 200, { public_key: push.publicKey })
-      }
-      const botComputer = '/api/computer/bot'
-      if (!post && path === botComputer) {
-        const query = new URL(req.url, site).searchParams
-        if (query.size !== 1 || !query.has('botId')) return deny()
-        try {
-          const result = await computer.botStatus(query.get('botId'), signedIn)
-          if (!signedIn()) return signIn()
-          return json(res, 200, botComputerResponse(result))
-        } catch (error) {
-          if (!signedIn()) return signIn()
-          return json(res, error.expose ? error.status : 503, {
-            error: error.expose ? error.message : 'Computer settings unavailable.',
-          })
-        }
-      }
-      if (!post && path === '/api/computer') {
-        const status = (await computer?.status()) ?? { configured: false, state: 'unconfigured' }
-        if (!signedIn()) return signIn()
-        return json(
-          res,
-          200,
-          computerResponse(
-            pairing ? { ...status, managed: 'env', legacy: false, legacyUnavailable: false } : status,
-          ),
-        )
       }
       if (!post && path === '/api/integrations')
         return json(res, 200, {
@@ -504,45 +412,6 @@ export function createApp({
           if (res.headersSent) return res.destroy()
           if (error.expose) return json(res, error.status, { error: error.message })
           return json(res, 404, { error: 'File unavailable.' })
-        }
-      }
-      if (!post && (path === '/api/computer/screen' || path === botComputer + '/screen')) {
-        const scoped = path === botComputer + '/screen'
-        const query = new URL(req.url, site).searchParams
-        if (
-          scoped
-            ? query.getAll('botId').length !== 1 ||
-              query.getAll('revision').length !== 1 ||
-              [...query.keys()].some((k) => !['botId', 'revision', 'screen'].includes(k))
-            : query.has('botId') || query.has('revision')
-        )
-          return deny()
-        const screens = query.getAll('screen')
-        if (screens.length > 1 || (screens.length && !/^(?:default|screen-[1-9]\d{0,4})$/.test(screens[0])))
-          return json(res, 400, { error: 'Choose an available screen.' })
-        try {
-          const bytes = scoped
-            ? await computer.botScreenshot(query.get('botId'), query.get('revision'), screens[0], signedIn)
-            : await computer?.screenshot(screens[0])
-          if (!signedIn()) return signIn()
-          if (!Buffer.isBuffer(bytes) || !bytes.length) throw Error()
-          res.setHeader('Content-Type', bytes[0] === 0xff ? 'image/jpeg' : 'image/png')
-          return res.end(bytes)
-        } catch (error) {
-          if (!signedIn()) return signIn()
-          if (scoped && error.expose) return json(res, error.status, { error: error.message })
-          const errors = {
-            401: 'Check the Orgo key and try again.',
-            403: 'Orgo denied the preview. Check Control read access and the computer’s restrictions.',
-            404: 'Screen unavailable. Check status to refresh the list.',
-            409: 'Computer is asleep or changing state. Check status before retrying.',
-            429: 'Orgo is limiting previews. Try again later.',
-          }
-          return json(res, 503, {
-            error: Object.hasOwn(errors, error.status)
-              ? errors[error.status]
-              : 'Computer preview unavailable.',
-          })
         }
       }
       if (!post && path === '/api/events') {
@@ -946,60 +815,6 @@ export function createApp({
           return json(res, 400, { error: error?.expose ? error.message : 'Check private access on the Mac.' })
         }
       }
-      if (pairing && (path === '/api/subscriptions' || path === '/api/computer' || path === botComputer))
-        return deny()
-      // Reusing an inherited host key after recovery requires the local host.
-      if (external && path === '/api/computer' && data?.action === 'allowSharedPreview') return deny()
-      if (path === botComputer + '/control') {
-        if (
-          (external && !hostedControls) ||
-          pairing ||
-          !computer?.botControl ||
-          new URL(req.url, site).search
-        )
-          return deny()
-        try {
-          const result = await computer.botControl(data, () => signedIn() && !res.destroyed, runtime, scope)
-          if (!signedIn()) return signIn()
-          if (result.bytes) {
-            res.writeHead(200, {
-              'Content-Type': result.type,
-              'Cache-Control': 'no-store',
-              'X-Content-Type-Options': 'nosniff',
-              'X-RGOS-Frame': result.frame,
-              'X-RGOS-Reviewers': result.reviewers?.join(',') ?? '',
-            })
-            return res.end(result.bytes)
-          }
-          return json(res, 200, result)
-        } catch (error) {
-          return json(res, error?.expose ? error.status || 400 : 400, {
-            error: error?.expose ? error.message : 'Could not control this computer.',
-          })
-        }
-      }
-      if (path === botComputer) {
-        if ((external && !hostedControls) || new URL(req.url, site).searchParams.size) return deny()
-        try {
-          if (
-            data?.action === 'pause' &&
-            Object.hasOwn(data, 'taskId') &&
-            !runtime.computerTask?.(data.botId, data.taskId)
-          )
-            return json(res, 409, { error: 'This task changed. Reopen the computer to review it.' })
-          const result = await computer.botAction(data, () => signedIn() && !res.destroyed, scope)
-          if (!signedIn()) return signIn()
-          return json(res, 200, {
-            ...botComputerResponse(result),
-            ...(data.action === 'pause' && result.takeover && { takeover: result.takeover }),
-          })
-        } catch (error) {
-          if (!signedIn()) return signIn()
-          return json(res, error.expose ? error.status : 503, {
-            error: error.expose ? error.message : 'Could not update this computer.',
-          })
-        }
-      }
       if (path === '/api/draft-recovery') {
         // Deliberately separate from the general state, transcript, service
         // worker cache, push payloads and all provider-facing context.
@@ -1132,7 +947,7 @@ export function createApp({
         } finally {
           res.off('close', cancel)
         }
-      } else if (path === '/api/computer' || path === '/api/subscriptions') {
+      } else if (path === '/api/subscriptions') {
         try {
           if (path === '/api/subscriptions' && external && ['connect', 'cancelSignIn'].includes(data?.action))
             return deny()
@@ -1155,10 +970,7 @@ export function createApp({
               message: 'Available for future tasks. Paused requests still need Resume.',
             })
           }
-          const result =
-            path === '/api/computer'
-              ? computerResponse(await computer.action(data))
-              : subscriptionsResponse(await subscriptions.action(data))
+          const result = subscriptionsResponse(await subscriptions.action(data))
           if (!signedIn()) return signIn()
           return json(res, 200, result)
         } catch (error) {

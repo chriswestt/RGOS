@@ -112,7 +112,7 @@ try {
     const address = base + '/n/' + threadId
     await page.goto(address)
     await composer.fill(draft)
-    await press(button('More actions', page))
+    await press(button('Chat tools', page))
     await press(page.getByRole('menuitem', { name: 'Routines', exact: true }))
     await press(button('New routine'))
     await dialog.getByLabel('Name', { exact: true }).fill(title)

@@ -74,7 +74,7 @@ try {
   const box = (page, label) => page.getByRole('textbox', { name: label, exact: true })
   const btn = (page, label) => button(page, label).click()
   const more = async (page) => {
-    await btn(page, 'More actions')
+    await btn(page, 'Chat tools')
     await page.getByRole('menuitem', { name: 'Skills', exact: true }).click()
   }
   const capture = async (page, name) => {
@@ -154,7 +154,7 @@ try {
   await expect(button(wide, 'Archive skill')).toBeVisible()
   await close(wide)
   await wide.locator('article.theirs').last().hover()
-  await btn(wide.locator('article.theirs').last(), 'Message actions')
+  await button(wide.locator('article.theirs').last(), 'Message actions').press('Enter')
   await wide.getByRole('menuitem', { name: 'Save as skill', exact: true }).click()
   await expect(box(wide, 'Instructions')).toHaveValue('I checked the labels.')
   await expect.poll(async () => (await runtime.snapshot()).skills[0]?.archived).toBe(false)

@@ -107,8 +107,7 @@ export default function ChatPage({
         m.threadId === message.threadId &&
         m.status === 'done' &&
         m.text.trim() &&
-        !m.clarification &&
-        !m.computer,
+        !m.clarification,
     )
   }, [run, bot, message.threadId, messages])
   // Never re-submit a revision if any of the messages behind the

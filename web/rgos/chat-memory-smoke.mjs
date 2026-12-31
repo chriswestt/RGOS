@@ -47,7 +47,7 @@ try {
   const dialog = page.getByRole('dialog', { name: 'Chat memory' })
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const open = async () => {
-    await btn('More actions').click()
+    await btn('Chat tools').click()
     await page.getByRole('menuitem', { name: 'Chat memory', exact: true }).click()
     await expect(dialog).toContainText('Chat history only')
   }
@@ -71,7 +71,7 @@ try {
   await field.fill('What did we decide?')
   await send(2)
   const recent = page.locator('article.theirs').last()
-  await recent.getByRole('button', { name: 'Message actions' }).tap()
+  await recent.getByRole('button', { name: 'Message actions' }).press('Enter')
   await page.getByRole('menuitem', { name: 'Chat memory sources' }).click()
   await expect(dialog).toContainText('Use short paragraphs')
   assert.match(prompts[1], /Use short paragraphs/)

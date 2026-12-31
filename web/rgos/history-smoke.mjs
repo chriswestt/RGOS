@@ -174,7 +174,7 @@ try {
   assert.equal(page.url(), link)
   assert.equal(await compose.inputValue(), question)
 
-  await focused.getByRole('button', { name: 'Message actions' }).click()
+  await focused.getByRole('button', { name: 'Message actions' }).press('Enter')
   await menu('Exclude exchange from recall').click()
   await button('Restore').waitFor()
   await sidebar('Reviewer').click()
@@ -225,7 +225,7 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
   // Export must include offscreen rows exactly once and in original order.
-  await button('Share chat').tap()
+  await button('Chat tools').tap()
   const pendingDownload = page.waitForEvent('download')
   await menu('Export conversation').tap()
   const download = await pendingDownload

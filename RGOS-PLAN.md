@@ -15,7 +15,7 @@ Open the app on your phone to your conversations, with the most recent one first
 | Start a conversation | Tap **+** for **New bot** or **New group**. Name the bot, describe its job, choose its preferred model and drag its authorized alternatives into order. |
 | Change its brain | Tap the model in the chat header. Choose **This step**, **This task** or **Make default**. Ask for another model’s review directly in chat. |
 | Give it work | Send text, voice notes, files, screenshots or links. See progress, interrupt it or approve a specific action in the thread. Plan live one-to-one voice in the foreground after testing mobile audio and interruptions. |
-| Watch or help | Tap **Computer** to watch. Tap **Take over** to pause agent input, complete a login, then hand back control. |
+| Check the server | Open **Computer** for shared host status or **Bot computer** from a direct chat. |
 | Give it a routine | Say “Every weekday at 8, check my inbox and draft replies.” Confirm the timezone, actions and limits once in chat. |
 | Work with several bots | Create a group, @mention a bot or reply normally. Bots split work privately in the originating conversation. Mentions and delegated tasks never create or post to another group. |
 | Change what it remembers | Say “remember this,” “where did that come from?” or “forget that.” Tap the bot’s name for memory, connections, permissions and routines. |
@@ -43,7 +43,7 @@ With the Mac off, send one message from the installed web app to a bot whose pre
 | Gemini | [Google Antigravity CLI](https://antigravity.google/docs/plans/) | Invoke the unmodified client as a supported subagent for a bounded task. Respect [Google’s restrictions](https://antigravity.google/terms/) on using personal credentials as a raw model proxy. |
 | Grok | [Grok Build](https://docs.grok.com/build/overview) | Test device sign-in on the remote worker and an explicit [included model](https://docs.grok.com/build/agents-window/models-and-pricing). Disable paid overages and third-party model routing. |
 
-Keep each provider’s native credentials in an isolated account environment outside the shared desktop. Never collect passwords or copy browser cookies. Use separate bot sessions and scoped tools. Where official clients support them, disable extra usage and automatic top-ups before running tests. Leave a route disabled if subscription-only use cannot be enforced. No paid model APIs, purchased credits, proxy tricks or account rotation. Apply this rule to memory processing, model reviews and background tasks too.
+Keep each provider’s native credentials in an isolated account environment on the worker host. Never collect passwords or copy browser cookies. Use separate bot sessions and scoped tools. Where official clients support them, disable extra usage and automatic top-ups before running tests. Leave a route disabled if subscription-only use cannot be enforced. No paid model APIs, purchased credits, proxy tricks or account rotation. Apply this rule to memory processing, model reviews and background tasks too.
 
 ### How a bot chooses
 
@@ -85,18 +85,11 @@ Make the conversation history, decisions and task progress durable before asking
 - **Correct and forget.** Corrections supersede old facts. Remove forgotten items from active records, indexes, summaries and caches, prevent re-indexing, and reapply deletions after restore. Explain separate transcript and backup retention. Offer a temporary chat with no long-term learning.
 - **Test the quality.** Seed 1,000 messages across four bots and two groups. Run 50 known-answer questions before and after switching models, rebooting and rebuilding the index. Require at least 45 correct with evidence, all explicit corrections honored, zero cross-bot leaks and zero resurfaced deleted facts. Include questions with no answer.
 
-## 4 · Provider computers first, one shared desktop when needed
+## 4 · One shared server per installation
 
-Chat, model switching and group work must function without a rented desktop. Provider cloud tasks can reduce hosting costs. A task’s file or result can go to another model through RGOS. An open application or authenticated browser session cannot be assumed to follow it. [Cloud workflow verification checklist](rgos/COMPUTERS.md).
+All bots in an installation use the same [worker host](rgos/COMPUTERS.md). Display host resources and web reader availability without exposing credentials or remote control.
 
-For workflows that need one persistent screen across providers, test one shared Orgo Linux computer. Keep [MIOSA](https://github.com/Bennettxai/FounderOS/blob/main/desktop/backend-go/internal/founderos/miosa/client.go) available in FounderOS. The operator selects the machine. Do not automatically rent another machine on failure.
-
-1. [Grok Bot uses one computer with separate screens](https://docs.grok.com/grok-bot/computer-and-apps). Bind one persistent UUID to the owner, reuse its files, apps and authorized logins, and retain that UUID across model switches. [Orgo supports four Linux screens](https://docs.orgo.ai/api-reference/screens/create). Test two in parallel first. Assign a screen per active desktop job and queue excess jobs while allowing conversations and other work to continue.
-2. Isolate input per screen, lock shared browser profiles against concurrent writes and serialize anything that targets only the boot display. Never treat separate screens as security boundaries. Anyone with unrestricted shell access could reach shared files and logins. Keep credentials and sensitive tools on separate scoped services. Only trusted bots may access the shared desktop.
-3. Start with a read-only preview. For takeover keep [Orgo’s root-equivalent computer password](https://docs.orgo.ai/guides/embed-vms) server-side. Authenticate the viewer, relay input through revocable controls and pause the bot for sensitive login. Never expose a raw remote desktop or terminal port.
-4. [Orgo stop preserves disk, releases the IP and ends processes](https://docs.orgo.ai/api-reference/computers/stop). Save work and prevent a stop during any active job, upload or human session. Restore the same computer, recheck screens, profiles and logins after restart. Never export session cookies.
-5. [Grok’s storage guidance](https://docs.grok.com/grok-bot/troubleshooting) describes low space without a disk quota. Set a provisional 200 GB working disk plus expandable private archives. Once the reference size is known, target at least 20% more usable space, rounded up to the next supported increment. Check available capacity before any purchase. No claim of exceeding an unknown reference.
-6. Cap logs, caches, recordings and downloads. Check disk space on the host and desktop. At 70% identify growth and clean disposable caches, at 85% alert with largest folders and archive finished files, at 95% block large writes. Verify remote copies and ask before deleting user files. Protect browser profiles and active work. Test recovery from a separate backup.
+Cap logs, caches, recordings and downloads. Check disk space on the host and desktop. At 70% identify growth and clean disposable caches, at 85% alert with largest folders and archive finished files, at 95% block large writes. Verify remote copies and ask before deleting user files. Protect browser profiles and active work. Test recovery from a separate backup.
 
 ## 5 · Connections, autonomy and recovery
 
@@ -104,7 +97,7 @@ Use [Composio](https://docs.composio.dev/docs/sessions/connections) for all exte
 
 Support [reusable skills and event-driven routines](https://docs.grok.com/grok-bot/skills-routines-and-automations). When a task works, let the owner say “Do this every Friday” or “Do this when a report arrives.” Save the approved steps, accounts, triggers and budget. Preview the next run, allow edits and pause from chat. Reconfirm if the action, recipients or access requirements change.
 
-For finance, verify a supported read-only connector before promising balances or transactions. Do not put bank credentials in the bot. Orgo’s [residential network blocks banks and payment sites](https://docs.orgo.ai/guides/residential-blocked-sites). Keep money movement disabled. Require confirmation for sensitive sends, sharing, destructive actions and new spending. Tie approval to the exact recipient, action and contents. Invalidate it if the action changes.
+For finance, verify a supported read-only connector before promising balances or transactions. Do not put bank credentials in the bot. Keep money movement disabled. Require confirmation for sensitive sends, sharing, destructive actions and new spending. Tie approval to the exact recipient, action and contents. Invalidate it if the action changes.
 
 FounderOS currently [marks interrupted jobs on restart](https://github.com/Bennettxai/FounderOS/blob/main/desktop/backend-go/internal/founderos/agents/recover.go). Add durable job records, checkpoints, worker leases and unique action IDs. Retry safe reads. For a send with an unknown result, reconcile against the connected service or ask before retrying. Persist schedules, timezone, missed-run policy and approvals. A supervisor restarts failed services. An independent monitor alerts on stuck work, lost connectivity, low disk or low credits.
 
@@ -116,7 +109,7 @@ Telegram remains an optional private way to reach the same bot and thread. Restr
 2. **Opt in.** On iOS 16.4 or newer, ask for notification permission only after the owner taps **Enable notifications** in the installed app. Register the device’s subscription, send a test alert and make it easy to mute a bot. [WebKit documents Home Screen push](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) without Apple Developer Program membership.
 3. **Stay reachable.** The server runs jobs, receives bot messages and sends Web Push even when the app is closed. Start with one alert for a question, approval, failure or completed result. Keep intermediate bot exchanges quiet. Hide private text on the lock screen. Tapping the alert opens the relevant conversation after authentication. Use an unread marker if delivery fails or Focus silences the alert.
 4. **Recover.** Reconnect from the last message ID. Keep offline drafts, deduplicate retries and check live state before approving anything or taking control. Never approve from a stale notification. Revoke push on sign-out and clear sensitive caches. Remove expired subscriptions. Keep a separate device record for each install.
-5. **Prove it on hardware.** With the Mac off and the iPhone locked, trigger a scheduled run, receive a push, approve it once, close the app and receive a completion alert. Repeat on Android. Test denied permission, loss of network, notification taps after another device approved, photo and file upload, voice notes, desktop takeover and recovery after a web update.
+5. **Prove it on hardware.** With the Mac off and the iPhone locked, trigger a scheduled run, receive a push, approve it once, close the app and receive a completion alert. Repeat on Android. Test denied permission, loss of network, notification taps after another device approved, photo and file upload, voice notes, server status and recovery after a web update.
 
 Use [Grok Bot mobile](https://docs.grok.com/grok-bot/mobile) as the feature checklist. Record each workflow as tested, incomplete or platform-limited on phone and desktop. Keep native-only features such as Siri integration, Live Activities and control of other iPhone apps separate from web acceptance. For each missing capability, document a supported web alternative or the remaining gap. No native builds or app store accounts are in this release.
 
@@ -124,14 +117,14 @@ Use [Grok Bot mobile](https://docs.grok.com/grok-bot/mobile) as the feature chec
 
 **Paid model usage budget is zero.** Provider plan limits still apply. Keep the controller online, measure its separate cost and avoid automatically purchasing computers, credits or connectors.
 
-The first test uses the included provider environments wherever possible. If a persistent desktop is needed, [Orgo Starter](https://www.orgo.ai/pricing) includes one 40 GB computer for $29 a month. [Extra disk](https://docs.orgo.ai/guides/pricing) lists at $1 per 20 GB, so 160 GB extra would make **about $37 per month for one 200 GB computer**, pending [capacity confirmation](https://docs.orgo.ai/api-reference/account/add-capacity). That estimate excludes controller hosting, backups, taxes and any RAM or CPU increase needed after load testing. Keep independent backups, especially during trials. [Orgo can delete unfunded free-account machines after seven days](https://docs.orgo.ai/guides/account-limits).
+Budget for the worker host, its storage and independent backups. Check capacity before increasing limits.
 
 | Milestone | Evidence required before expanding |
 |---|---|
 | 1 · Subscription proof | Report eligibility, billing and limits for each of the four providers. Test a model switch with the Mac offline. An unavailable model stays clearly marked. |
 | 2 · Daily use | Four real provider contributions under one run ID, a bot-to-bot follow-up, a single final draft and a private approval that executes once. Force a limit on step three, resume without repeating steps one or two, and test Stop. Pass private and shared memory checks, a timed routine and an event-triggered routine. |
-| 3 · Desktop proof | 20 stop/start cycles on the same computer with file and profile checks, successful takeover, no leaked credentials, measured wake time and actual cost. |
+| 3 · Host checks | 20 stop/start cycles on the same computer with file and profile checks, consistent bot status, no leaked credentials, measured wake time and actual cost. |
 | 4 · Seven-day trial | Close the Mac, restart workers mid-task, disconnect the network, fill a test disk, expire a login and restore a backup. Require no lost accepted tasks, duplicate sends or manual service restarts. Explain any blocked task in chat. |
-| 5 · Release | Home Screen install and Web Push tested on physical iPhone and Android devices. Check FounderOS behavior against the inventory, test rollback and enforce owner-approved limits. Keep one shared desktop and revisit its capacity after the trial. |
+| 5 · Release | Home Screen install and Web Push tested on physical iPhone and Android devices. Check FounderOS behavior against the inventory, test rollback and enforce owner-approved limits. Keep one shared server and revisit its capacity after the trial. |
 
 **Planning estimate for one engineer** · Allow roughly one week for the four account tests and a working push notification, 2–4 more weeks for the core private chat and collaboration flows, then 3–6 weeks for persistence, recovery, phone testing and feature checks. Re-estimate after the first tests. These ranges assume supported provider access and exclude unrestricted feature parity with future Grok Bot releases. Keep database changes additive, back up before upgrades and retain the previous release until a restore test succeeds.

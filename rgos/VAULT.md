@@ -1,6 +1,6 @@
 # Shared vault
 
-Open **Vault** in the sidebar or **+ → Shared vault** in a chat. Choose **Add item**, select a category and enter a display name that is safe for agents to see. Use search to find entries by name, website, variable or account information. Select an entry to edit or remove it. When editing, leave the masked field empty to keep its saved value.
+Open **Vault** in the sidebar or **Chat tools → Shared vault** in a chat. Choose **Add item**, select a category and enter a display name that is safe for agents to see. Use search to find entries by name, website, variable or account information. Select an entry to edit or remove it. When editing, leave the masked field empty to keep its saved value.
 
 | Category | What you can save |
 | --- | --- |

@@ -243,6 +243,7 @@ export function Avatar({
   appearance?: BotAvatar
 }) {
   const { shape, photo, icon, letters } = appearance ?? getAvatar(bot.id, bot.appearance)
+  const round = !appearance && size <= 38
   const chars = letters || initials(bot.name)
   if (!photo && isGlyph(icon))
     return (
@@ -253,13 +254,13 @@ export function Avatar({
         style={{
           width: size,
           height: size,
-          borderRadius: 0,
-          background: 'transparent',
-          overflow: 'visible',
+          borderRadius: round ? '50%' : 0,
+          background: round ? 'var(--surface)' : 'transparent',
+          overflow: round ? 'hidden' : 'visible',
           boxShadow: 'none',
         }}
       >
-        <BotGlyph icon={icon} color={color || botColor(bot)} size={size} />
+        <BotGlyph icon={icon} color={color || botColor(bot)} size={round ? size*0.86 : size} />
       </span>
     )
   return (
@@ -269,7 +270,7 @@ export function Avatar({
       style={{
         width: size,
         height: size,
-        ...avatarShape(shape),
+        ...avatarShape(round ? 'Circle' : shape),
         overflow: 'hidden',
         backgroundColor: color || botColor(bot),
         fontSize: size * (chars.length === 3 ? 0.3 : chars.length === 2 ? 0.365 : 0.5),

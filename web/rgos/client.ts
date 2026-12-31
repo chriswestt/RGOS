@@ -97,18 +97,6 @@ export type Message = {
   botRemoval?: { id: string; name: string }
   formerBotName?: string
   appRequest?: string
-  computer?:
-    | 'login'
-    | 'studio'
-    | 'youtube'
-    | 'screen'
-    | 'drive'
-    | 'docs'
-    | 'gmail'
-    | 'canva'
-    | 'github'
-    | 'notion'
-    | 'wikipedia'
   reactions?: { botId?: string; emoji: string }[]
   clarification?: { questions: QuestionCard[]; answeredBy: string | null; remind?: true }
   progress?: {
@@ -156,7 +144,6 @@ export type Skill = {
 }
 export type Snapshot = {
   planUsage?: boolean
-  ownerComputer?: boolean
   profileRevisions?: Record<string, string>
   skills?: Skill[]
   backgroundExports?: boolean
@@ -191,18 +178,6 @@ export type Snapshot = {
 export type Action = (
   payload: Record<string, unknown>,
 ) => Promise<{ id?: string; revision?: number; threadId?: string; runId?: string; botId?: string }>
-export type Computer = {
-  assigned?: boolean
-  configured: boolean
-  managed?: 'env' | 'memory'
-  legacy?: true
-  legacyUnavailable?: true
-  state: string
-  diskGB?: number
-  ramGB?: number
-  screens?: number
-}
-
 export class PairingRequired extends Error {}
 export async function request<T>(
   path: string,

@@ -55,7 +55,6 @@ import {
   RotateCw,
   TextQuote,
   Settings2,
-  Share,
   Square,
   Users,
   X,
@@ -103,7 +102,7 @@ import type { Task } from './work-board'
 import { CurrentTasks } from './current-tasks'
 import { taskIndex, quickStop } from './task-index'
 
-import { lazyPanel } from './panels'
+import { Panel, lazyPanel } from './panels'
 import { useReadAloud } from './read-aloud'
 import { ChatAvatar } from './chat-avatar'
 
@@ -323,6 +322,7 @@ export function Chat({
   const [tool, setTool] = useState<
     | 'specialists'
     | 'memory'
+    | 'point'
     | 'computer'
     | 'draw'
     | 'record'
@@ -337,9 +337,9 @@ export function Chat({
     | 'files'
     | 'image'
   >()
-  const [skillChoice, chooseSkill] = useState<{ initial?: string; source?: string }>({})
+  const [skillChoice, chooseSkill] = useState<{ initial?: string; source?: string; teaching?: boolean }>({})
   const allSkills = useMemo(() => catalog(state.skills), [state.skills])
-  function openSkills(choice: { initial?: string; source?: string } = {}) {
+  function openSkills(choice: { initial?: string; source?: string; teaching?: boolean } = {}) {
     chooseSkill(choice)
     setTool('skills')
   }
@@ -661,15 +661,58 @@ export function Chat({
     setTool(undefined)
   }
   if (tool === 'apps' && staleApp) closeApps()
-  const [computerSource, setComputerSource] = useState('')
-  const computerMessage = computerSource
-    ? byId.get(computerSource)
-    : rows.findLast((m) => m.botId === agent.id && canReply(m))
-  const computerTask =
-    computerMessage && canReply(computerMessage) ? requests.get(computerMessage.runId) : undefined
-  function openComputer(messageId = '') {
-    setComputerSource(messageId)
+  const [pointSearch, searchPoints] = useState('')
+  function openComputer() {
     setTool('computer')
+  }
+  const [quickMenu] = useState(() => Menu.createHandle<{ message: Message; compact: boolean }>())
+  const [advanced, chooseMessage] = useState(false)
+  const selecting = useRef(false)
+  const [menuPoint, positionMenu] = useState<{
+    contextElement: Element
+    getBoundingClientRect: () => DOMRect
+  }>()
+  function showActions(event: React.MouseEvent<HTMLDivElement>, m: Message) {
+    if (
+      m.status === 'working' ||
+      (!m.text && !m.attachments?.length) ||
+      (event.target as Element).closest(
+        'a,button,input,textarea,select,summary,video,audio,[role="button"],[contenteditable]',
+      )
+    )
+      return
+    const extra = event.shiftKey || advanced
+    // WebKit selects the word under the pointer before dispatching contextmenu.
+    if (!extra && (event.type === 'contextmenu' ? selecting.current : !window.getSelection()?.isCollapsed))
+      return
+    event.preventDefault()
+    if (extra) {
+      chooseMessage(false)
+      if (selectedText.current?.id !== m.id) selectedText.current = undefined
+      messageMenu.open('tools-' + m.id)
+    } else {
+      // Anchor at the click even when the bottom of a long reply is offscreen.
+      const bubble = event.currentTarget
+      const rect = bubble.getBoundingClientRect()
+      const x = event.clientX - rect.left,
+        y = event.clientY - rect.top
+      positionMenu({
+        contextElement: bubble,
+        getBoundingClientRect: () => {
+          const current = bubble.getBoundingClientRect()
+          return new DOMRect(current.left + x, current.top + y, 0, 0)
+        },
+      })
+      quickMenu.open('quick-' + m.id)
+    }
+  }
+  async function quickReact(m: Message, emoji: string) {
+    try {
+      const active = !m.reactions?.some((r) => !r.botId && r.emoji === emoji)
+      await action({ type: 'react', messageId: m.id, emoji, active })
+    } catch (e) {
+      setError(failure(e))
+    }
   }
   const [reactionId, reactTo] = useState('')
   const [questionId, setQuestionId] = useState('')
@@ -696,6 +739,7 @@ export function Chat({
       listening ||
       voicePrompt ||
       openQuestion ||
+      !follow.current ||
       focus ||
       text ||
       files.length ||
@@ -817,6 +861,7 @@ export function Chat({
     return () => observer.disconnect()
   }, [hasMessages])
   useLayoutEffect(() => {
+    if (list.current && list.current.scrollTop < lastBottom.current - 1) follow.current = false
     if (atLatest() && follow.current) bottom()
     else promptJump('New messages')
   }, [latest?.id, latest?.text, latest?.botId, rows.length])
@@ -831,7 +876,7 @@ export function Chat({
     const anchor = mark ?? row
     row.focus({ preventScroll: true })
     anchor.scrollIntoView({ block: tall && !mark ? 'start' : 'center' })
-    follow.current = atLatest() && stream.scrollHeight - stream.clientHeight - stream.scrollTop < 48
+    follow.current = atLatest() && stream.scrollHeight - stream.clientHeight - stream.scrollTop <= 1
     promptJump(follow.current ? '' : 'Jump to latest')
     // Closing the dialog can restore the old trigger after this layout pass.
     // Finish navigation with focus on the message that is now in view.
@@ -1357,59 +1402,73 @@ export function Chat({
         {tool === 'computer' && !thread.group && (
           <Suspense fallback={<div role="status">Opening computer…</div>}>
             <BotComputer
-              key={agent.id}
               bot={agent}
-              state={state}
-              task={computerTask?.threadId === thread.id && canReply(computerTask) ? computerTask : undefined}
-              resolveTask={(id) => {
-                const original = byId.get(id)
-                return original && !original.botId && canReply(original) ? original : undefined
-              }}
-              suggestion={computerMessage?.computer}
-              insert={
-                !appsBusy &&
-                !text &&
-                !files.length &&
-                !replyTo &&
-                !target &&
-                !comparison &&
-                !quoteRange &&
-                !unconfirmedSend
-                  ? (id, result) => {
-                      const source = byId.get(id)
-                      if (!source || source.botId || !canReply(source) || !insertExcerpt(result)) return
-                      changeReply(id)
-                    }
-                  : undefined
-              }
-              action={action}
+              count={state.bots.length}
               close={() => setTool(undefined)}
-              shared={() => {
-                setTool(undefined)
-                connect('computer')
-              }}
-              review={
-                imageProvider &&
+              browse={
+                state.browserEnabled &&
                 !pending &&
-                !text &&
-                !files.length &&
-                !replyTo &&
                 !listening &&
                 !voicePrompt &&
                 !comparison &&
-                !model &&
+                !files.length &&
+                !replyTo &&
+                !text &&
                 !openingDrafts &&
                 !unconfirmedSend
-                  ? (file) => {
-                      if (!acceptsFile(file)) return
-                      setFiles([{ key: crypto.randomUUID(), file }])
-                      setText('Review this screen for the next step. Do not repeat sensitive details.')
-                      reviewImages()
+                  ? () => {
+                      setTool(undefined)
+                      setText('/browse ')
+                      requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
                     }
                   : undefined
               }
             />
           </Suspense>
+        )}
+        {tool === 'point' && (
+          <Panel title="Point in chat" close={() => setTool(undefined)}>
+            <input
+              className="point-search"
+              type="search"
+              placeholder="Search messages"
+              aria-label="Search messages"
+              value={pointSearch}
+              onChange={(e) => searchPoints(e.target.value)}
+            />
+            {rows
+              .filter((m) => canReply(m) && m.text.toLowerCase().includes(pointSearch.toLowerCase()))
+              .slice(-80)
+              .reverse()
+              .map((m) => (
+                <div className="point-row" key={m.id}>
+                  <button
+                    onClick={() => {
+                      setTool(undefined)
+                      changeReply(m.id)
+                    }}
+                  >
+                    <strong>
+                      {m.botId ? (state.bots.find((b) => b.id === m.botId)?.name ?? 'Bot') : 'You'} ·{' '}
+                      {clock(m.createdAt)}
+                    </strong>
+                    <span>{m.text.slice(0, 240)}</span>
+                  </button>
+                  <button
+                    className="icon"
+                    title="Quote a passage"
+                    aria-label="Quote a passage"
+                    onClick={() => {
+                      setTool(undefined)
+                      pick({ id: m.id })
+                    }}
+                  >
+                    <TextQuote size={16} />
+                  </button>
+                </div>
+              ))}
+            <p className="point-empty">No matching messages</p>
+          </Panel>
         )}
         {openQuestion && question && asker && (
           <Questions
@@ -1825,7 +1884,7 @@ export function Chat({
               onClick={chooseBot}
               title={thread.group ? 'Members' : 'Bot settings'}
             >
-              <Portrait thread={thread} bots={members} size={25} />
+              <Portrait thread={thread} bots={members} size={22} />
             </button>
             <button
               className="who-toggle"
@@ -1850,10 +1909,10 @@ export function Chat({
               <Monitor size={17} />
             </button>
             <Popup
-              label="Share chat"
+              label="Chat tools"
               side="bottom"
               className="icon frost"
-              button={copyId === 'url' ? <Check size={18} /> : <Share size={17} />}
+              button={copyId === 'url' ? <Check size={18} /> : <MoreHorizontal size={17} />}
             >
               <Menu.Item onClick={() => copy(location.origin + chatPath(thread.id), 'url')}>
                 <Link2 />
@@ -1869,6 +1928,131 @@ export function Chat({
               <Menu.Item disabled={!rows.length} onClick={() => download(thread, rows, state.bots)}>
                 <Download />
                 Export conversation
+              </Menu.Item>
+              <Menu.Item disabled={!rows.length} onClick={() => chooseMessage(true)}>
+                <MoreHorizontal />
+                Message tools
+              </Menu.Item>
+              <Menu.Separator />
+              <Menu.Item
+                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+                onClick={() => draw()}
+              >
+                <PencilLine />
+                Draw
+              </Menu.Item>
+              <Menu.Item
+                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+                onClick={() => setTool('record')}
+              >
+                <Mic />
+                Record voice note
+              </Menu.Item>
+              {!thread.group && (
+                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('voice')}>
+                  <Headphones />
+                  Voice mode
+                </Menu.Item>
+              )}
+              <Menu.Item disabled={pending || listening} onClick={() => setTool('documents')}>
+                <FilePenLine /> Documents
+              </Menu.Item>
+              <Menu.Item disabled={pending || listening} onClick={() => setTool('document')}>
+                <BookOpenText />
+                Read a document
+              </Menu.Item>
+              {state.browserEnabled && !thread.group && (
+                <Menu.Item
+                  disabled={
+                    pending ||
+                    listening ||
+                    voicePrompt ||
+                    !!comparison ||
+                    !!files.length ||
+                    !!replyTo ||
+                    !!text.trim()
+                  }
+                  onClick={() => {
+                    setText('/browse ')
+                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+                  }}
+                >
+                  <Globe /> Read a public page
+                </Menu.Item>
+              )}
+              {state.vaultEnabled && (
+                <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
+                  <LockKeyhole /> Shared vault
+                </Menu.Item>
+              )}
+              {state.skills && (
+                <Menu.Item disabled={!canUseSkill} onClick={() => openSkills()}>
+                  <BookOpenCheck />
+                  Skills
+                </Menu.Item>
+              )}
+              {!thread.group && (
+                <Menu.Item
+                  disabled={pending || listening || voicePrompt}
+                  onClick={() => setTool('specialists')}
+                >
+                  <UsersRound /> Ask specialists
+                </Menu.Item>
+              )}
+              <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('tasks')}>
+                <ListChecks />
+                Team tasks
+              </Menu.Item>
+              <Menu.Item
+                disabled={pending || listening || voicePrompt}
+                onClick={() => {
+                  chooseTrace(undefined)
+                  setTool('memory')
+                }}
+              >
+                <History /> Chat memory
+              </Menu.Item>
+              {!thread.group && (
+                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('calls')}>
+                  <PhoneOutgoing /> Calls and meetings
+                </Menu.Item>
+              )}
+              <Menu.Item disabled={appsBusy} onClick={() => openApps()}>
+                <FolderInput />
+                Add from apps
+              </Menu.Item>
+              <Menu.Item onClick={() => connect()}>
+                <Blocks />
+                Connect apps
+              </Menu.Item>
+              <Menu.Item onClick={() => connect('computer')}>
+                <Monitor />
+                Shared computer
+              </Menu.Item>
+              <Menu.Separator />
+              {!thread.group && (
+                <Menu.Item disabled={!canSchedule} onClick={scheduleDraft} aria-label="Schedule message">
+                  <CalendarClock />
+                  {canSchedule
+                    ? 'Schedule message'
+                    : unconfirmedSend
+                      ? 'Check previous send'
+                      : text.trim().length > 4000
+                        ? 'Schedule · 4,000 characters max'
+                        : comparison || model
+                          ? 'Schedule · Use default model'
+                          : 'Schedule · Plain text only'}
+                </Menu.Item>
+              )}
+              {!thread.group && (
+                <Menu.Item onClick={() => routines()}>
+                  <CalendarClock />
+                  Routines
+                </Menu.Item>
+              )}
+              <Menu.Item onClick={settings}>
+                <Settings2 />
+                Settings
               </Menu.Item>
             </Popup>
           </div>
@@ -1886,14 +2070,16 @@ export function Chat({
               !focus &&
               follow.current &&
               end === rows.length &&
-              distance >= 48 &&
+              distance > 1 &&
               el.scrollTop >= lastBottom.current - 1
             ) {
               bottom()
               return
             }
-            follow.current = end === rows.length && distance < 48
+            follow.current = end === rows.length && distance <= 1
             if (follow.current) lastBottom.current = el.scrollTop
+            // Hold the start of the visible batch while new turns arrive.
+            else if (!range && !focus) showPage({ first, focus })
             promptJump((old) => (follow.current ? '' : old || 'Jump to latest'))
           }}
         >
@@ -1957,7 +2143,7 @@ export function Chat({
                 const original = own && run?.revisionOf ? requests.get(run.revisionOf) : undefined
                 const pause = m.status === 'paused' && run?.status === 'paused'
                 const selected = focus?.id === m.id
-                const document = isPage(m) && !m.handoffTo && !m.computer && !m.appRequest
+                const document = isPage(m, requests.get(m.runId))
                 const inline = inlinePages.has(m.id) || !!(selected && focus?.pattern)
                 const compact = document && !inline
                 const quoted = own && m.context?.length === 1 ? m.context[0] : undefined
@@ -1993,7 +2179,15 @@ export function Chat({
                       aria-current={selected ? 'location' : undefined}
                       tabIndex={selected ? -1 : undefined}
                     >
-                      <div className="bubble">
+                      <div
+                        className="bubble"
+                        onPointerDown={(e) => {
+                          selecting.current = window.getSelection()?.isCollapsed === false
+                          selectedText.current = { id: m.id, initial: selectedPassage(e.currentTarget, m) }
+                        }}
+                        onClick={(e) => showActions(e, m)}
+                        onContextMenu={(e) => showActions(e, m)}
+                      >
                         {m.botRemoval && (
                           <button type="button" className="pill" onClick={() => void confirmRemoval(m)}>
                             Delete {m.botRemoval.name}
@@ -2167,26 +2361,6 @@ export function Chat({
                             open={openApps}
                           />
                         )}
-                        {!thread.group && m.computer && canReply(m) && (
-                          <button className="pill" onClick={() => openComputer(m.id)}>
-                            <Monitor size={15} />
-                            {
-                              {
-                                youtube: 'Review YouTube visit',
-                                studio: 'Review YouTube Studio visit',
-                                drive: 'Review Google Drive visit',
-                                docs: 'Review Google Docs visit',
-                                gmail: 'Review Gmail visit',
-                                canva: 'Review Canva visit',
-                                github: 'Review GitHub visit',
-                                notion: 'Review Notion visit',
-                                wikipedia: 'Review Wikipedia visit',
-                                login: 'Review takeover',
-                                screen: 'Review screen',
-                              }[m.computer]
-                            }
-                          </button>
-                        )}
                         {m.clarification && canReply(m) && (
                           <QuestionButton
                             answer={
@@ -2280,16 +2454,6 @@ export function Chat({
                           </div>
                         )}
                       </div>
-                      {provider && !typing && !detail && (
-                        <button
-                          className="receipt model-detail"
-                          onClick={() => inspect({ id: m.runId })}
-                          title={names[provider] + ' · Task activity'}
-                          aria-label={'Task activity · ' + names[provider]}
-                        >
-                          <ProviderLogo id={provider} size={15} />
-                        </button>
-                      )}
                       {inlineTask?.id === m.id && (
                         <div className="typing-tools">
                           {singleTask && (
@@ -2316,18 +2480,54 @@ export function Chat({
                         </div>
                       )}
                       {!typing && (m.text || m.attachments?.length) && (
-                        <Menu.Trigger
-                          handle={messageMenu}
-                          payload={m}
-                          onPointerDownCapture={(e) => {
-                            selectedText.current = { id: m.id, initial: selectedPassage(e.currentTarget, m) }
-                          }}
-                          className="icon message-tools"
-                          title="Message actions"
-                          aria-label={copyId === m.id ? 'Copied' : 'Message actions'}
-                        >
-                          {copyId === m.id ? <Check size={16} /> : <MoreHorizontal size={17} />}
-                        </Menu.Trigger>
+                        <>
+                          <div className="message-controls">
+                            <Menu.Trigger
+                              handle={quickMenu}
+                              payload={{ message: m, compact: false }}
+                              id={'quick-' + m.id}
+                              className="icon"
+                              title="React"
+                              aria-label="React"
+                            >
+                              <SmilePlus size={15} />
+                            </Menu.Trigger>
+                            <button
+                              className="icon"
+                              disabled={!canReply(m) || pending}
+                              title="Reply"
+                              aria-label="Reply"
+                              onClick={() => changeReply(m.id)}
+                            >
+                              <Reply size={15} />
+                            </button>
+                            <Menu.Trigger
+                              handle={quickMenu}
+                              payload={{ message: m, compact: true }}
+                              className="icon"
+                              title="More"
+                              aria-label="More message options"
+                            >
+                              {copyId === m.id ? <Check size={15} /> : <MoreHorizontal size={15} />}
+                            </Menu.Trigger>
+                          </div>
+                          <Menu.Trigger
+                            handle={messageMenu}
+                            payload={m}
+                            onPointerDownCapture={(e) => {
+                              selectedText.current = {
+                                id: m.id,
+                                initial: selectedPassage(e.currentTarget, m),
+                              }
+                            }}
+                            className="icon message-tools"
+                            id={'tools-' + m.id}
+                            title="Message actions"
+                            aria-label={copyId === m.id ? 'Copied' : 'Message actions'}
+                          >
+                            {copyId === m.id ? <Check size={16} /> : <Settings2 size={16} />}
+                          </Menu.Trigger>
+                        </>
                       )}
                     </article>
                     {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (
@@ -2375,6 +2575,82 @@ export function Chat({
             </div>
           )}
         </div>
+        {advanced && (
+          <button className="pill choose-message" onClick={() => chooseMessage(false)}>
+            Select a message for more tools · Cancel
+          </button>
+        )}
+        <Menu.Root
+          handle={quickMenu}
+          modal={false}
+          onOpenChange={(open) => {
+            if (!open) positionMenu(undefined)
+          }}
+        >
+          {({ payload }) => {
+            const m = payload && byId.get(payload.message.id)
+            if (!m || !payload) return null
+            const value = m.text || m.attachments?.map((a) => a.name).join('\n') || ''
+            return (
+              <Menu.Portal>
+                <Menu.Positioner
+                  anchor={menuPoint}
+                  side={menuPoint ? 'bottom' : 'top'}
+                  align={menuPoint ? 'start' : 'center'}
+                  sideOffset={5}
+                  collisionPadding={10}
+                  className="menu-pos"
+                >
+                  <Menu.Popup className="menu quick-actions">
+                    {!payload.compact && (
+                      <>
+                        {m.status === 'done' && (
+                          <>
+                            <div className="quick-reactions">
+                              {['👍', '👎', '❤️', '😂', '🎉'].map((emoji) => (
+                                <Menu.Item
+                                  key={emoji}
+                                  aria-label={'React ' + emoji}
+                                  disabled={pending}
+                                  onClick={() => void quickReact(m, emoji)}
+                                >
+                                  {emoji}
+                                </Menu.Item>
+                              ))}
+                              <Menu.Item
+                                aria-label="More reactions"
+                                disabled={pending}
+                                onClick={() => reactTo(m.id)}
+                              >
+                                <SmilePlus />
+                              </Menu.Item>
+                            </div>
+                            <Menu.Separator />
+                          </>
+                        )}
+                        <Menu.Item disabled={!canReply(m) || pending} onClick={() => changeReply(m.id)}>
+                          <Reply />
+                          Reply
+                        </Menu.Item>
+                      </>
+                    )}
+                    <Menu.Item disabled={!value} onClick={() => copy(value, m.id)}>
+                      <Copy />
+                      Copy
+                    </Menu.Item>
+                    <Menu.Item
+                      disabled={!supported || !m.text || listening || voicePrompt}
+                      onClick={() => read(m.text, undefined, m.botId ?? undefined)}
+                    >
+                      <Volume2 />
+                      Read Aloud
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            )
+          }}
+        </Menu.Root>
         <Menu.Root handle={messageMenu} modal={false}>
           {({ payload: m }) =>
             m && (
@@ -2887,129 +3163,21 @@ export function Chat({
                 Attach files
               </Menu.Item>
               <Menu.Item
-                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
-                onClick={() => draw()}
-              >
-                <PencilLine />
-                Draw
-              </Menu.Item>
-              <Menu.Item
-                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
-                onClick={() => setTool('record')}
-              >
-                <Mic />
-                Record voice note
-              </Menu.Item>
-              {!thread.group && (
-                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('voice')}>
-                  <Headphones />
-                  Voice mode
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={pending || listening} onClick={() => setTool('documents')}>
-                <FilePenLine /> Documents
-              </Menu.Item>
-              <Menu.Item disabled={pending || listening} onClick={() => setTool('document')}>
-                <BookOpenText />
-                Read a document
-              </Menu.Item>
-              {state.browserEnabled && !thread.group && (
-                <Menu.Item
-                  disabled={
-                    pending ||
-                    listening ||
-                    voicePrompt ||
-                    !!comparison ||
-                    !!files.length ||
-                    !!replyTo ||
-                    !!text.trim()
-                  }
-                  onClick={() => {
-                    setText('/browse ')
-                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
-                  }}
-                >
-                  <Globe /> Read a public page
-                </Menu.Item>
-              )}
-              {state.vaultEnabled && (
-                <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
-                  <LockKeyhole /> Shared vault
-                </Menu.Item>
-              )}
-              {state.skills && (
-                <Menu.Item disabled={!canUseSkill} onClick={() => openSkills()}>
-                  <BookOpenCheck />
-                  Skills
-                </Menu.Item>
-              )}
-              {!thread.group && (
-                <Menu.Item
-                  disabled={pending || listening || voicePrompt}
-                  onClick={() => setTool('specialists')}
-                >
-                  <UsersRound /> Ask specialists
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('tasks')}>
-                <ListChecks />
-                Team tasks
-              </Menu.Item>
-              <Menu.Item
-                disabled={pending || listening || voicePrompt}
+                disabled={pending || listening || voicePrompt || !!comparison || !rows.some(canReply)}
                 onClick={() => {
-                  chooseTrace(undefined)
-                  setTool('memory')
+                  searchPoints('')
+                  setTool('point')
                 }}
               >
-                <History /> Chat memory
+                <TextQuote />
+                Point in chat
               </Menu.Item>
-              {!thread.group && (
-                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('calls')}>
-                  <PhoneOutgoing /> Calls and meetings
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={appsBusy} onClick={() => openApps()}>
-                <FolderInput />
-                Add from apps
-              </Menu.Item>
-              <Menu.Item onClick={() => connect()}>
-                <Blocks />
-                Connect apps
-              </Menu.Item>
-              {!thread.group && (
-                <Menu.Item onClick={() => openComputer()}>
-                  <Monitor /> Bot computer
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={() => connect('computer')}>
-                <Monitor />
-                Shared computer
-              </Menu.Item>
-              <Menu.Separator />
-              {!thread.group && (
-                <Menu.Item disabled={!canSchedule} onClick={scheduleDraft} aria-label="Schedule message">
-                  <CalendarClock />
-                  {canSchedule
-                    ? 'Schedule message'
-                    : unconfirmedSend
-                      ? 'Check previous send'
-                      : text.trim().length > 4000
-                        ? 'Schedule · 4,000 characters max'
-                        : comparison || model
-                          ? 'Schedule · Use default model'
-                          : 'Schedule · Plain text only'}
-                </Menu.Item>
-              )}
-              {!thread.group && (
-                <Menu.Item onClick={() => routines()}>
-                  <CalendarClock />
-                  Routines
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={settings}>
-                <Settings2 />
-                Settings
+              <Menu.Item
+                disabled={!canUseSkill || text.length > 12000}
+                onClick={() => openSkills({ source: text, teaching: true })}
+              >
+                <BookOpenCheck />
+                Teach a task
               </Menu.Item>
             </Popup>
             <textarea

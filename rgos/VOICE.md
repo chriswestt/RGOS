@@ -10,7 +10,7 @@ Choices are saved per bot in this browser. A different device can have different
 
 Open a one-to-one chat and choose the phone button beside the message field. Check the bot and model order. **Start call** turns on the microphone. Keep the call in the foreground. The conversation uses the browser’s speech recognition, ordinary RGOS chat requests and spoken replies from a voice the browser reports as local.
 
-**Hands-free** starts enabled on the phone button’s confirmation screen. The browser waits for a break in speech. Each final transcript goes to this chat automatically, up to five turns per start. Turn Hands-free off to edit each message before sending it. **+ → Voice mode** opens with review enabled. Neither entry starts listening until you choose Start.
+**Hands-free** starts enabled on the phone button’s confirmation screen. The browser waits for a break in speech. Each final transcript goes to this chat automatically, up to five turns per start. Turn Hands-free off to edit each message before sending it. **Chat tools → Voice mode** opens with review enabled. Neither entry starts listening until you choose Start.
 
 - **Review** stops the current take and lets you edit or discard the text. Incomplete speech and words that appear to repeat the last answer also require review.
 - **Speaker on** switches spoken replies to text. The microphone has its own controls. If the browser has no local voice, choose **Use text replies** to continue speaking and read the answers.
@@ -33,7 +33,7 @@ In a supported browser, go to **Settings → General → Recording microphone �
 
 ## Send a voice note
 
-Choose the microphone button or **+ → Record voice note**. If your browser offers **Live transcript**, enable it before recording to draft words as you speak. It is off by default. The browser may send audio to its speech service when enabled.
+Choose the microphone button or **Chat tools → Record voice note**. If your browser offers **Live transcript**, enable it before recording to draft words as you speak. It is off by default. The browser may send audio to its speech service when enabled.
 
 1. Choose **Start recording**. Pause and resume as needed. Stopping or leaving the screen finishes the take. Record up to five minutes and 25 MiB.
 2. Listen, edit the optional transcript or choose **Retake**. If transcription is unavailable or stops early, add the words yourself.

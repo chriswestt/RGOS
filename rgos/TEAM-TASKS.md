@@ -1,6 +1,6 @@
 # Team tasks
 
-Open **+ → Team tasks** in a chat to see who owns a task, claim work or record a result. The board works without a model connection. Only sending work to a bot requires a provider.
+Open **Chat tools → Team tasks** in a chat to see who owns a task, claim work or record a result. The board works without a model connection. Only sending work to a bot requires a provider.
 
 This private board belongs to your RGOS installation. Paired devices see the same tasks. Other people’s installations have their own boards. The owner appears as **You**. Tasks live in `tasks.sqlite` in the RGOS data directory.
 

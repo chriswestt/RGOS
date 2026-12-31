@@ -136,6 +136,7 @@ function collect(state: Snapshot, thread: Thread) {
   return {
     current,
     past,
+    requests,
     documents: documents.reverse(),
     files: [...files.values()].reverse(),
   }
@@ -235,6 +236,7 @@ export default function Details({
   const {
     current,
     past,
+    requests,
     documents,
     files: attachments,
   } = useMemo(() => collect(state, thread), [state, thread])
@@ -366,7 +368,9 @@ export default function Details({
       : item.paused
         ? 'Paused'
         : item.webhook
-          ? item.webhook.configured ? 'Webhook · ' + item.webhook.event : 'Webhook · Needs key'
+          ? item.webhook.configured
+            ? 'Webhook · ' + item.webhook.event
+            : 'Webhook · Needs key'
           : item.nextAt
             ? 'Next · ' + stamp.format(item.nextAt)
             : 'No next run'
@@ -395,7 +399,9 @@ export default function Details({
       />
     )
   }
-  const pages = documents.filter((m) => isPage(m) || pageSessions.has(thread.id + '.' + m.id))
+  const pages = documents.filter(
+    (m) => isPage(m, requests.get(m.runId)) || pageSessions.has(thread.id + '.' + m.id),
+  )
   const draftDocs = documents.filter((m) => canvases.has(thread.id + '.' + m.id))
   const textDocs = documents.filter((m) => !canvases.has(thread.id + '.' + m.id))
   const content = (
@@ -551,14 +557,14 @@ export default function Details({
                   <Row
                     icon={<Monitor size={17} />}
                     title="Bot computer"
-                    note="Watch or take over"
+                    note="Shared RGOS server"
                     click={() => launch(botComputer)}
                   />
                 )}
                 <Row
                   icon={<Monitor size={17} />}
                   title="Shared computer"
-                  note="View connection settings"
+                  note="View server status"
                   click={() => launch(computer)}
                 />
               </Section>

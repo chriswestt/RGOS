@@ -131,7 +131,7 @@ try {
     const approve = dialog.getByRole('checkbox', { name: /Approve incoming events/ })
     const save = button('Save webhook')
     const open = async () => {
-      await click(button('More actions', page))
+      await click(button('Chat tools', page))
       await click(page.getByRole('menuitem', { name: 'Routines', exact: true }))
       await expect(dialog).toHaveAccessibleName('Routines')
     }
@@ -206,7 +206,7 @@ try {
 
     await page.goto(origin + '/n/' + threadId)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-    await click(button('More actions', page))
+    await click(button('Chat tools', page))
     await click(page.getByRole('menuitem', { name: 'Settings', exact: true }))
     await expect(dialog.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
     await expect(dialog.getByText('0 of 40 drafts')).toBeVisible()

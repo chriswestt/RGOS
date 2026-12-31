@@ -111,16 +111,9 @@ If nothing appears, check browser permission, macOS notification settings and Fo
 
 On supported Macs, **Edit avatar → Generate** uses Apple Image Playground. Keep its window in front until the portrait is ready. You can also choose a built-in shape or upload a picture.
 
-## Optional Orgo computer
+## Shared server
 
-A direct chat’s [Bot computer](../COMPUTERS.md) can reserve an existing machine for that bot, pause capture for a dashboard login and resume with an owner note. An approved visit needs Control write on an eligible Linux machine. The general viewer below remains read-only.
-
-1. Start the local worker from **RGOS.app**. Finish active work before saving changes. A restart can pause tasks.
-2. Choose **RGOS → Connect Orgo…** in the Mac menu bar. Paste the **Computer ID** of an existing Orgo computer and its **Orgo API key**. Use a key scoped to the computer’s workspace. The ID is a UUID. The key begins with `sk_`.
-3. Choose **Save and Restart**. This replaces the **RGOS Orgo** item in the local Keychain. Open **Computer** in RGOS to check access. Saving alone makes no Orgo request and provisions no computer.
-4. To rotate a key, save the new pair and verify it before revoking the previous key in Orgo. **RGOS → Remove Orgo settings…** deletes this Mac’s Keychain item and restarts the app-owned worker. It leaves the remote computer, billing and API key unchanged.
-
-The launcher never imports an older key from `computer.sqlite`. If RGOS reports a previously saved key, choose **Computer → Remove saved key → Confirm removal** and consider rotating that key. If a Keychain item is locked or damaged, chat still opens. Restore Keychain access and restart the server, or replace the pair. A separately started worker keeps its own settings.
+[Computer](../COMPUTERS.md) shows the machine running the worker, including when the Mac connects to a Hetzner installation.
 
 ## Optional Composio setup
 
@@ -132,9 +125,8 @@ The launcher never imports an older key from `computer.sqlite`. If RGOS reports 
 
 ## How saved connections reach the worker
 
-The app uses separate Keychain items for **RGOS Orgo** and **RGOS Composio**. It launches Node with a limited environment. A one-time pipe supplies the configured values for `ORGO_API_KEY`, `RGOS_ORGO_COMPUTER_ID`, `COMPOSIO_API_KEY` and `RGOS_COMPOSIO_USER_ID`. The Orgo pair goes directly to the computer connection in memory and stays out of the process environment. The launcher keeps keys out of command arguments, browser storage and logs. Never put keys in the checkout. For other host environment settings, use the [server setup](../README.md#one-private-host-for-phone-and-desktop) instead.
+The launcher uses the **RGOS Composio** Keychain item. A one-time pipe supplies its key and user ID to the worker. Never put keys in the checkout.
 
 ## Verify locally
 
-`node mac/test.mjs
-node mac/window-test.mjs` builds in a temporary folder, verifies the bundle and icon, runs the bundled worker on a disposable port, and exercises repeated opens, restarts, port conflicts and settings changes with a fake store. It checks all four connections independently, including locked or invalid Orgo and task settings and the one-time Orgo handoff. A synthetic task with no connected provider verifies the alert pipe before and after restart. A mock backend checks permission, privacy, duplicates, mute settings and click routes. The helper leaves live profiles, Keychain and Notification Center alone. The native dialogs, actual alert delivery, browser handoff and real Keychain prompt still require a foreground check on the intended Mac.
+Run `node mac/test.mjs` and `node mac/window-test.mjs` to test the local bundle, installer and window behavior. These checks use disposable profiles. Test actual notifications and Keychain access on the intended Mac.

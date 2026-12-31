@@ -144,7 +144,6 @@ test('upgrade preserves the old transcript and pending receipts without reopenin
     assert.equal(row(item).blockedBy, undefined)
     assert.equal(row(item).excluded, undefined)
   }
-  assert.equal(app.computerTask(botId, historic.owner), false)
   await assert.rejects(app.action({ type: 'resume', runId: paused.runId }), /retired source/)
   await app.action({ type: 'stop', runId: paused.runId })
   await assert.rejects(

@@ -6,7 +6,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAvatar } from './avatar.mjs'
-import { createComputerControl } from './computer-control.mjs'
 import { createEditor } from './editor.mjs'
 import { createRuntime } from './runtime.mjs'
 import { openStorage } from './storage.mjs'
@@ -90,7 +89,7 @@ test('critical space stops sends and resumes before any writes, keeps stop avail
   assert.equal((await app.snapshot()).storage.state, 'ok')
 })
 
-test('Studio, robot designs and computer suggestions surface the storage error before using a model', async (t) => {
+test('Studio and robot designs surface the storage error before using a model', async (t) => {
   const { open } = fixture(t)
   let free = 0
   let calls = 0
@@ -99,8 +98,6 @@ test('Studio, robot designs and computer suggestions surface the storage error b
   const runtime = open(() => space(free)).protect({
     editorModels: (id) => (id === botId ? ['chatgpt'] : []),
     studioReviewGate: () => valid,
-    computerTask: valid,
-    computerReviewGate: () => valid,
     async runEditor() {
       calls++
       return { provider: 'chatgpt', text: '{"start":0,"end":4,"muted":true,"cuts":[],"captions":[]}' }
@@ -137,16 +134,6 @@ test('Studio, robot designs and computer suggestions surface the storage error b
   }
   const visual = () => suggest.visual(review, async () => Buffer.from(png), valid, signal)
   await assert.rejects(visual(), blocked)
-  const entry = {}
-  const control = createComputerControl({
-    exact() {},
-    access: () => ({ entry, client: { screenshot: async () => Buffer.from(png) } }),
-    launching: new Set(),
-  })
-  t.after(() => control.revoke())
-  const step = (payload) => control.botControl({ botId, taskId: 'work', ...payload }, valid, runtime)
-  const { frame } = await step({ action: 'frame' })
-  await assert.rejects(step({ action: 'suggest', frame, goal: 'Find the menu.' }), blocked)
   assert.equal(calls, 0)
 
   free = GiB

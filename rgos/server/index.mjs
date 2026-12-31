@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createVisuals } from './visuals.mjs'
 import { createApp, validateAccess } from './http.mjs'
-import { createComputerConnection } from './computer.mjs'
+import { hostComputer } from './computer.mjs'
 import { openLibrary } from './library.mjs'
 import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
@@ -27,14 +27,6 @@ process.umask(0o077)
 // read them into a service or pass them through to children.
 delete process.env.RGOS_OE_TEAM
 delete process.env.RGOS_WORK_BOARD
-// A packaged launch passes this pair directly from its one-shot private
-// pipe. Also keep standalone environment keys out of future child processes.
-let orgo = { key: process.env.ORGO_API_KEY, id: process.env.RGOS_ORGO_COMPUTER_ID }
-delete process.env.ORGO_API_KEY
-delete process.env.RGOS_ORGO_COMPUTER_ID
-process.emit('rgos:orgo', ({ key, id }) => {
-  orgo = { key, id }
-})
 let vaultKey = process.env.RGOS_VAULT_KEY
 delete process.env.RGOS_VAULT_KEY
 process.emit('rgos:vault', (key) => {
@@ -50,7 +42,7 @@ if (!existsSync(join(dist, 'index.html'))) throw Error('Run npm run build in rgo
 const data = process.env.RGOS_DATA_DIR || join(homedir(), '.rgos', 'data')
 const listeners = new Set()
 const server = createServer()
-let subscriptions, runtime, work, push, phone, storage, computer, attachments, scheduler
+let subscriptions, runtime, work, push, phone, storage, attachments, scheduler
 
 function onChange(event) {
   for (const fn of listeners) fn()
@@ -82,7 +74,6 @@ function shutdown() {
   runtime?.close()
   work?.close()
   push?.close()
-  computer?.close()
 }
 
 server.on('error', () => {
@@ -110,12 +101,6 @@ server.listen(Number(port), '127.0.0.1', () => {
   } catch {
     console.warn('Could not inspect interrupted image reviews. Check private storage permissions.')
   }
-  computer = createComputerConnection({
-    directory: data,
-    ...orgo,
-    hasBot: (id) => !!runtime?.editorModels(id),
-  })
-  orgo = undefined
   subscriptions = createSubscriptions({
     directory: data,
     remote: Boolean(origin),
@@ -169,7 +154,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     changed: () => onChange({ type: 'phone' }),
     dist,
     runtime: protectedRuntime,
-    computer,
+    computer: hostComputer({ directory: data, socket: process.env.RGOS_BROWSER_SOCKET }),
     subscriptions,
     integrations: createIntegrations(),
     openComposio: process.listenerCount('rgos:open-composio')
@@ -196,7 +181,6 @@ server.listen(Number(port), '127.0.0.1', () => {
     secret,
     push,
     phone,
-    ownerComputer: process.env.RGOS_OWNER_COMPUTER === '1',
   })
   console.log('RGOS is ready at ' + (origin || 'http://127.0.0.1:' + server.address().port))
 })

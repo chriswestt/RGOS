@@ -197,7 +197,7 @@ try {
   await reject({ ...release(since), provider: 'chatgpt' }, 400)
   assert.equal((await hold()).since, since)
 
-  await btn('More actions').tap()
+  await btn('Chat tools').tap()
   await page.getByRole('menuitem', { name: 'Connect apps', exact: true }).tap()
   await expect(btn('Manage Claude', dialog)).toContainText('Usage limit')
   await btn('Manage Claude', dialog).tap()

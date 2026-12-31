@@ -78,13 +78,13 @@ try {
       })
   }
   await page.goto(url)
-  await btn('More actions').tap()
+  await btn('Chat tools').tap()
   await menu('Settings').tap()
   await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
   await expect(page.getByText('0 of 40 drafts')).toBeVisible()
   await page.keyboard.press('Escape')
   await field.fill('Make this the opening constraint.')
-  await btn('Message actions', article.nth(1)).tap()
+  await btn('Message actions', article.nth(1)).press('Enter')
   await menu('Quote a passage').tap()
   await expect(selection).toHaveValue(answer.text)
   await expect(btn('Quote selection')).toBeDisabled()
@@ -148,7 +148,7 @@ try {
       },
       [start, start + part.length],
     )
-  await btn('Message actions', article.nth(1)).click()
+  await article.nth(1).locator('.bubble').click({modifiers:['Shift']})
   await menu('Quote a passage').click()
   await expect(picker.getByRole('status')).toContainText(part)
   await btn('Close', picker).click()
@@ -156,7 +156,7 @@ try {
 
   // A change on another client invalidates the open picker. Restoring the
   // source later must not reopen it over whatever the owner is doing now.
-  await btn('Message actions', article.nth(1)).click()
+  await btn('Message actions', article.nth(1)).press('Enter')
   await menu('Quote a passage').click()
   await expect(picker).toBeVisible()
   await runtime.action({ type: 'setRecall', runId: answer.runId, excluded: true })
@@ -167,7 +167,7 @@ try {
 
   // Draft recovery, attachments, quoting and comparing can all be on at once.
   await page.setViewportSize({ width: 320, height: 568 })
-  await btn('Message actions', article.nth(1)).tap()
+  await btn('Message actions', article.nth(1)).press('Enter')
   await menu('Quote a passage').tap()
   await selection.focus()
   await selection.evaluate((el) => el.setSelectionRange(0, 10))
@@ -188,7 +188,7 @@ try {
   await expect.poll(() => extras.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
   await expect(send).toBeInViewport({ ratio: 1 })
   await expect(send).toBeEnabled()
-  await expect(btn('More actions')).toBeInViewport({ ratio: 1 })
+  await expect(btn('Chat tools')).toBeInViewport({ ratio: 1 })
   await btn('Edit model comparison').scrollIntoViewIfNeeded()
   await expect(send).toBeInViewport({ ratio: 1 })
   await capture('landscape')

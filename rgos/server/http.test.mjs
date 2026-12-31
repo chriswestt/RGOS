@@ -1,3 +1,4 @@
+import { hostComputer } from './computer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -158,8 +159,6 @@ test('app shell and push deep links are public, while private files and cross-or
   const { json } = await send('/api/state')
   assert.equal(json.remote, false)
   assert.equal(json.publicKey, null)
-  assert.deepEqual((await send('/api/computer')).json, { configured: false, state: 'unconfigured' })
-  assert.equal((await send('/api/computer/screen')).status, 503)
 })
 
 test('owner cookie and session-specific CSRF guard private routes, mutations and logout', async (t) => {
@@ -395,41 +394,6 @@ for (const phone of [false, true]) {
   })
 }
 
-test('authenticated computer status and binary capture never expose raw Orgo records or errors', async (t) => {
-  const bytes = Buffer.from('89504e470d0a1a0a', 'hex')
-  const info = { configured: true, state: 'running', ramGB: 4, diskGB: 100, screens: 2 }
-  let count = 0
-  const computer = {
-    async status() {
-      return { ...info, vncPassword: sensitive }
-    },
-    async screenshot() {
-      count++
-      return bytes
-    },
-  }
-  const { send, login } = await setup(t, { ...remote, computer })
-  assert.equal((await send('/api/computer/screen')).status, 401)
-  const headers = await login()
-  assert.deepEqual((await send('/api/computer', { headers })).json, info)
-  assert.equal(count, 0)
-  const shot = await send('/api/computer/screen?time=1', { headers })
-  assert.equal(shot.status, 200)
-  assert.deepEqual(shot.data, bytes)
-  assert.equal(shot.headers['content-type'], 'image/png')
-  assert.equal(shot.headers['cache-control'], 'no-store')
-  assert.equal(shot.headers['cross-origin-resource-policy'], 'same-origin')
-  assert.equal(shot.headers['x-content-type-options'], 'nosniff')
-  computer.screenshot = async () => Buffer.from('ffd8ff', 'hex')
-  assert.equal((await send('/api/computer/screen', { headers })).headers['content-type'], 'image/jpeg')
-  computer.screenshot = async () => {
-    throw Error(sensitive)
-  }
-  const failed = await send('/api/computer/screen', { headers })
-  assert.equal(failed.status, 503)
-  assert.ok(!failed.text.includes(sensitive))
-})
-
 test(
   'an active event stream receives only invalidations and stops after logout',
   { timeout: 3000 },
@@ -558,18 +522,6 @@ test(
 
 test('owner connection changes require both login and CSRF, and responses contain only UI fields', async (t) => {
   const actions = []
-  const info = { configured: true, state: 'frozen', managed: 'memory', legacy: true }
-  const item = { id: 'test-machine', name: 'Shared', state: 'frozen' }
-  const computer = {
-    status: async () => ({ ...info, key: sensitive }),
-    action: async (data) => {
-      actions.push(data.action)
-      if (data.action === 'list') return { computers: [{ ...item, vnc_password: sensitive }], key: sensitive }
-      if (data.action === 'connect') return { ...info, key: data.key }
-      if (data.action === 'disconnect') return { configured: false, state: 'unconfigured' }
-      throw Error(sensitive)
-    },
-  }
   const provider = { id: 'chatgpt', client: 'codex', enabled: false, installed: true }
   const status = { canLaunch: false, providers: [{ ...provider, token: sensitive }], key: sensitive }
   const subscriptions = {
@@ -581,7 +533,7 @@ test('owner connection changes require both login and CSRF, and responses contai
       throw Error(sensitive)
     },
   }
-  const { send, login } = await setup(t, { ...remote, computer, subscriptions })
+  const { send, login } = await setup(t, { ...remote, subscriptions })
   const headers = await login()
   const csrf = (await send('/api/v1/auth/csrf', { headers })).json.csrf_token
   const auth = { ...headers, 'x-csrf-token': csrf }
@@ -597,18 +549,6 @@ test('owner connection changes require both login and CSRF, and responses contai
     )
   }
   assert.deepEqual(actions, [])
-  assert.deepEqual((await send('/api/computer', { headers })).json, info)
-  assert.equal(
-    (await post('computer', { action: 'allowSharedPreview', id: item.id, confirmed: true })).status,
-    403,
-  )
-  assert.deepEqual(actions, [])
-  assert.deepEqual((await post('computer', { action: 'list', key: sensitive })).json, { computers: [item] })
-  assert.deepEqual((await post('computer', { action: 'connect', id: item.id, key: sensitive })).json, info)
-  assert.deepEqual((await post('computer', { action: 'disconnect' })).json, {
-    configured: false,
-    state: 'unconfigured',
-  })
   const expected = { canLaunch: false, providers: [provider] }
   assert.deepEqual((await send('/api/subscriptions', { headers })).json, expected)
   assert.deepEqual((await post('subscriptions', { action: 'prepare', provider: 'chatgpt' })).json, {
@@ -617,8 +557,8 @@ test('owner connection changes require both login and CSRF, and responses contai
     command: 'test command',
   })
   assert.equal((await post('subscriptions', { action: 'login' })).json.error, 'Manual sign-in required.')
-  assert.deepEqual(actions, ['list', 'connect', 'disconnect', 'prepare', 'login'])
-  for (const path of ['computer', 'subscriptions']) {
+  assert.deepEqual(actions, ['prepare', 'login'])
+  for (const path of ['subscriptions']) {
     const failed = await post(path, { action: 'unknown' })
     assert.equal(failed.status, 400)
     assert.ok(!failed.text.includes(sensitive))
@@ -686,10 +626,6 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
       status: () => ({ canLaunch: true, command: sensitive, providers: [{ id: 'grok', managed: false }] }),
       action: () => credentials++,
     },
-    computer: {
-      status: () => ({ configured: false, managed: 'memory', legacy: true }),
-      action: () => credentials++,
-    },
   })
   const pair = (body) => send('/api/pair', { body })
   assert.equal((await send('/api/state')).json.pairing, true)
@@ -720,9 +656,6 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
   assert.equal(providers.json.canLaunch, false)
   assert.equal(providers.json.providers[0].managed, true)
   assert(!providers.text.includes(sensitive))
-  assert.deepEqual((await send('/api/computer', { headers })).json, { configured: false, managed: 'env' })
-  assert.equal((await send('/api/computer', { body: { action: 'removeLegacy' }, headers })).status, 403)
-  assert.equal((await send('/api/computer', { body: { action: 'allowSharedPreview' }, headers })).status, 403)
   for (const path of ['/api/subscriptions', '/api/computer'])
     assert.equal((await send(path, { body: { action: 'connect' }, headers })).status, 403)
   assert.equal(credentials, 0)
@@ -895,87 +828,6 @@ test('external browser draft keys require authenticated CSRF and die with the lo
   assert.equal((await unlock(two.headers)).json.key, two.key)
 })
 
-test('bot computer status, approvals and screenshots require scoped, authenticated, current access', async (t) => {
-  const { createComputerConnection } = await import('./computer.mjs')
-  const { randomUUID } = await import('node:crypto')
-  const directory = mkdtempSync(join(tmpdir(), 'rgos-bot-screen-'))
-  const botId = randomUUID(),
-    id = randomUUID(),
-    key = 'sk_fake-host-screen'
-  const png = Buffer.from('89504e470d0a1a0a00', 'hex')
-  const calls = []
-  const computer = createComputerConnection({
-    directory,
-    key,
-    id,
-    hasBot: (bot) => bot === botId,
-    fetchImpl: async (url, options) => {
-      calls.push(options.method)
-      if (url.endsWith('/screens')) return Response.json({ screens: [{ id: 'default' }] })
-      if (url.endsWith('/bash'))
-        return Response.json({ success: true, action: 'bash', exit_code: 0, output: sensitive })
-      if (url.includes('/screenshot?')) return new Response(png, { headers: { 'Content-Type': 'image/png' } })
-      return Response.json({
-        id,
-        status: 'running',
-        os: 'linux',
-        name: key,
-        vnc_password: sensitive,
-        desktop_api_token: sensitive,
-      })
-    },
-  })
-  t.after(() => {
-    computer.close()
-    rmSync(directory, { recursive: true, force: true })
-  })
-  const app = await setup(t, { ...remote, computer, ownerComputer: true })
-  const path = '/api/computer/bot',
-    status = path + '?botId=' + botId
-  assert.equal((await app.send(status)).status, 401)
-  const owner = await app.login()
-  const get = (url) => app.send(url, { headers: owner })
-  const empty = (await get(status)).json
-  const assign = { action: 'assign', botId, id, confirmed: true, revision: empty.revision }
-  assert.equal((await app.send(path, { headers: owner, body: assign })).status, 403)
-  assert.equal((await get(status + '&botId=' + botId)).status, 403)
-  assert.equal((await get('/api/computer/screen?botId=' + botId)).status, 403)
-  assert.equal(calls.length, 0)
-  const headers = { ...owner, 'x-csrf-token': (await get('/api/state')).json.csrf }
-  const post = (body) => app.send(path, { headers, body })
-  const response = await post(assign)
-  assert.equal(response.status, 200)
-  assert(!response.text.includes(key) && !response.text.includes(sensitive))
-  assert.equal(response.json.canVisit, true)
-  assert.equal((await get('/api/computer')).json.assigned, true)
-  const { revision } = response.json
-  const shot = path + '/screen?botId=' + botId + '&revision=' + revision
-  assert.equal((await get(shot + '&revision=' + revision)).status, 403)
-  assert.equal((await get(shot + '&screen=default&screen=default')).status, 400)
-  const capture = await get(shot + '&screen=default')
-  assert.deepEqual(capture.data, png)
-  assert.equal(capture.headers['cache-control'], 'no-store')
-  const approved = { botId, revision, confirmed: true, action: 'visit', url: 'https://www.youtube.com/' }
-  const paired = await setup(t, {
-    ...remote,
-    computer,
-    pairing: { poll: () => true, paired: () => true },
-    push: { hasDevices: () => false },
-  })
-  const login = await paired.send('/api/pair', { body: { action: 'poll', ticket: 'fixture' } })
-  const cookie = login.headers['set-cookie'][0].split(';')[0]
-  const state = (await paired.send('/api/state', { headers: { cookie } })).json
-  const phoneHeaders = { cookie, 'x-csrf-token': state.csrf }
-  assert.equal((await paired.send(status, { headers: phoneHeaders })).status, 200)
-  assert.equal((await paired.send(path, { headers: phoneHeaders, body: approved })).status, 403)
-  const launch = await post(approved)
-  assert.equal(launch.status, 200)
-  assert(!launch.text.includes(key) && !launch.text.includes(sensitive))
-  assert.equal((await post(approved)).status, 409)
-  assert.equal((await get(shot)).status, 409)
-  assert.equal(calls.filter((x) => x === 'POST').length, 1)
-})
-
 test('Mac connection controls need a local CSRF request and never launch on a remote session', async (t) => {
   let requests = 0
   const options = {
@@ -1028,72 +880,6 @@ test('retired cross-installation endpoints stay closed even with an authenticate
   }
   assert.deepEqual((await send('/api/team-tasks')).json, { mode: 'local' })
   assert.equal((await send('/api/team-tasks', { headers, body: { action: 'openSetup' } })).status, 403)
-})
-
-test('default screen control stays local and requires CSRF', async (t) => {
-  const opened = []
-  const config = {
-    computer: {
-      botControl: (input, valid) => {
-        assert(valid())
-        opened.push('control')
-        if (input.action === 'capture')
-          return { type: 'image/png', frame: 'test-frame', bytes: Buffer.from('image') }
-        throw Error(sensitive)
-      },
-    },
-  }
-  const local = await setup(t, config)
-  const remoteApp = await setup(t, { ...config, ...remote })
-  const remoteHeaders = await remoteApp.login()
-  remoteHeaders['x-csrf-token'] = (await remoteApp.send('/api/state', { headers: remoteHeaders })).json.csrf
-  const headers = { 'x-csrf-token': (await local.send('/api/state')).json.csrf }
-  assert.equal(
-    (await remoteApp.send('/api/computer/bot', { body: { action: 'visit' }, headers: remoteHeaders })).status,
-    403,
-  )
-  const path = '/api/computer/bot/control'
-  const body = { action: 'capture' }
-  assert.equal((await local.send(path, { body })).status, 403)
-  assert.equal((await local.send(path + '?extra=1', { body, headers })).status, 403)
-  assert.equal((await remoteApp.send(path, { body, headers: remoteHeaders })).status, 403)
-  const result = await local.send(path, { body, headers })
-  assert.equal(result.status, 200)
-  assert.equal(result.headers['x-rgos-frame'], 'test-frame')
-  assert.equal(result.headers['cache-control'], 'no-store')
-  assert.equal(result.text, 'image')
-  const failed = await local.send(path, { body: {}, headers })
-  assert.equal(failed.status, 400)
-  assert(!failed.text.includes(sensitive))
-  assert.deepEqual(opened, ['control', 'control'])
-})
-
-test('hosted computer control requires opt-in, owner authentication and CSRF, and revokes reviews on sign-out', async (t) => {
-  let scope
-  const revoked = []
-  const computer = {
-    botControl(data, valid, runtime, key) {
-      assert.ok(valid())
-      assert.ok(key && key !== 'local')
-      scope = key
-      return { ok: true }
-    },
-    revokeReview: (key) => revoked.push(key),
-  }
-  const path = '/api/computer/bot/control'
-  const { send, login } = await setup(t, { ...remote, ownerComputer: true, computer })
-  const body = { action: 'frame' }
-  assert.equal((await send(path, { body })).status, 401)
-  const headers = await login()
-  const state = (await send('/api/state', { headers })).json
-  assert.equal(state.ownerComputer, true)
-  assert.equal((await send(path, { headers, body })).status, 403)
-  headers['x-csrf-token'] = state.csrf
-  assert.equal((await send(path, { headers, body })).status, 200)
-  assert.ok(scope)
-  assert.equal((await send('/api/logout', { headers, body: {} })).status, 200)
-  assert.deepEqual(revoked, [scope])
-  assert.equal((await send(path, { headers, body })).status, 401)
 })
 
 test('plan usage is a private owner read with CSRF, explicit inputs and a minimal no-store response', async (t) => {
@@ -1339,3 +1125,26 @@ test(
     assert.equal(body.split('data: changed\n\n').length, 2)
   },
 )
+
+test('paired owner sees the same read-only computer for every active bot', async (t) => {
+  const computer = hostComputer({ directory: tmpdir(), provider: 'Hetzner' })
+  const {send, login} = await setup(t, { ...remote, computer, runtime: {
+    editorModels: (id) => ['one','two'].includes(id) ? ['claude'] : undefined,
+  }})
+  assert.notEqual((await send('/api/computer')).status, 200)
+  const headers = await login()
+  const shared = (await send('/api/computer', {headers})).json
+  assert.equal(shared.host, 'Hetzner')
+  assert.ok(shared.memory > 0 && shared.cores >= 1 && shared.disk > 0)
+  for (const botId of ['one','two']) {
+    const {json} = await send('/api/computer/bot?botId='+botId, {headers})
+    assert.equal(json.botId, botId)
+    assert.equal(json.name, shared.name)
+    assert.ok(json.assigned && json.configured)
+  }
+  const auth = {...headers, 'x-csrf-token':(await send('/api/v1/auth/csrf',{headers})).json.csrf_token}
+  for (const path of ['/api/computer/bot?botId=missing','/api/computer/bot','/api/computer/screen'])
+    assert.equal((await send(path, {headers})).status, 403)
+  for (const path of ['/api/computer','/api/computer/bot'])
+    assert.equal((await send(path, {headers:auth,body:{action:'connect'}})).status, 403)
+})

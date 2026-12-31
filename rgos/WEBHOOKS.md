@@ -4,7 +4,7 @@ For example, a new order can prompt a bot to flag missing details in your chat. 
 
 ## Create the routine
 
-1. On the host, open one bot’s chat and choose **+ → Routines → New webhook**.
+1. On the host, open one bot’s chat and choose **Chat tools → Routines → New webhook**.
 2. Enter a name, the sender’s exact event name and the instructions you want the bot to follow. For Composio, the event name is the trigger slug.
 3. Check the models, approve incoming events and choose **Save webhook**. **Run now** tests the instructions alone.
 4. Copy **Webhook URL**. Choose **Create key**, confirm and put the key in the sender’s secret store. A paired phone cannot view or issue keys. Closing the panel hides the key. **Replace key** immediately invalidates the old one.

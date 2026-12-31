@@ -47,23 +47,6 @@ private func check(_ condition: Bool, _ message: String) throws {
 }
 
 // Intentionally never construct the real Keychain store in this executable.
-private actor FakeOrgoStore: OrgoStore {
-    private var entry: Data?
-    private var denied = false
-    private(set) var reads = 0
-    func load() throws -> OrgoSettings? {
-        reads += 1
-        guard !denied else { throw OrgoSettings.Problem.keychain }
-        return try entry.map { try OrgoSettings(data: $0) }
-    }
-    func save(_ settings: OrgoSettings?) throws {
-        guard !denied else { throw OrgoSettings.Problem.keychain }
-        entry = try settings?.encoded()
-    }
-    func deny(_ value: Bool) { denied = value }
-    func corrupt() { entry = Data("{}".utf8) }
-}
-
 private actor FakeStore: SettingsStore {
     private var entry: Data?
     private var denied = false
@@ -278,8 +261,7 @@ private struct TestHost {
         let resources = URL(fileURLWithPath: args[1])
         let home = URL(fileURLWithPath: args[2])
         let store = FakeStore()
-        let orgo = FakeOrgoStore()
-        let host = LocalServer(resources: resources, home: home, settings: store, orgo: orgo, port: port)
+        let host = LocalServer(resources: resources, home: home, settings: store, port: port)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         func read(_ route: String) async throws -> [String: Any] {
@@ -297,26 +279,6 @@ private struct TestHost {
                       status["nativeSetup"] as? Bool == true && catalog?.count == 2 &&
                       (catalog?["total"] as? Int ?? 0) > 2000 && catalog?["updated"] is String,
                       "Unexpected directory or private settings response")
-        }
-        func verifyOrgo(_ managed: Bool) async throws {
-            // GET /api/computer would contact Orgo. Disconnect is local-only
-            // and must be refused when the worker received a Keychain pair.
-            let state = try await read("api/state")
-            var request = URLRequest(url: host.url.appendingPathComponent("api/computer"))
-            request.httpMethod = "POST"
-            request.setValue(host.url.absoluteString, forHTTPHeaderField: "Origin")
-            request.setValue(state["csrf"] as? String, forHTTPHeaderField: "X-CSRF-Token")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["action":"disconnect"])
-            let (data, response) = try await session.data(for: request)
-            let result = try JSONSerialization.jsonObject(with: data) as? [String:Any]
-            try check((response as? HTTPURLResponse)?.statusCode == (managed ? 400 : 200), "Wrong Orgo ownership")
-            if managed {
-                try check((result?["error"] as? String)?.contains("host manages") == true, "Missing host guard")
-            } else {
-                try check(result?["configured"] as? Bool == false, "Expected no Orgo settings")
-            }
-            try check(!String(describing: result).contains("synthetic-orgo"), "Orgo key in response")
         }
         func verifyTasks() async throws {
             let status = try await read("api/team-tasks")
@@ -369,14 +331,13 @@ private struct TestHost {
             try await occupied.start()
             throw Failure(message: "Accepted another service")
         } catch LocalServer.Problem.port {}
-        let stale = LocalServer(resources: resources, home: home, settings: store, orgo: orgo, port: older)
+        let stale = LocalServer(resources: resources, home: home, settings: store, port: older)
         for reason in ["missing", "different"] {
             do {
                 try await stale.start()
                 throw Failure(message: "Accepted an RGOS server with a \(reason) build ID")
             } catch LocalServer.Problem.differentBuild {}
         }
-        try check(await orgo.reads == 0, "Consulted Orgo before acquiring an available port")
         try check(await store.reads == 0, "Consulted settings before acquiring an available port")
         let secret = try Composio(key: " synthetic-project-key ", user: " synthetic-user ")
         try check(secret.key == "synthetic-project-key" && secret.user == "synthetic-user", "Input trimming")
@@ -384,16 +345,7 @@ private struct TestHost {
                             ("k", String(repeating: "a", count: 129)), (String(repeating: "b", count: 2049), "id")] {
             try check((try? Composio(key: key, user: user)) == nil, "Accepted invalid settings")
         }
-        let id = "ABCDabcd-1234-1234-1234-123456789012"
-        let computer = try OrgoSettings(id: " \(id) ", key: " sk_synthetic-orgo \n")
-        try check(computer.fields == ["ORGO_API_KEY":"sk_synthetic-orgo", "RGOS_ORGO_COMPUTER_ID":id], "Orgo payload mismatch")
-        for bad in ["", "sk_", "sk_clean key", "sk_bad\nkey", "key", "sk_é", "sk_" + String(repeating: "x", count: 2046)] {
-            try check((try? OrgoSettings(id: id, key: bad)) == nil, "Accepted invalid Orgo key")
-        }
-        for bad in ["", "computer", id + "/", String(id.dropFirst()), id.replacingOccurrences(of: "-", with: "_")] {
-            try check((try? OrgoSettings(id: bad, key: computer.key)) == nil, "Accepted invalid computer ID")
-        }
-        let other = LocalServer(resources: resources, home: home, settings: store, orgo: orgo, port: port)
+        let other = LocalServer(resources: resources, home: home, settings: store, port: port)
         do {
             try await host.start()
             try check(host.ownsServer, "Did not acquire worker")
@@ -402,7 +354,6 @@ private struct TestHost {
                 throw Failure(message: "Reused a worker without a local build ID")
             } catch LocalServer.Problem.build {}
             try await verifyTasks()
-            try await verifyOrgo(false)
             let state = try await read("api/state")
             try check((state["bots"] as? [Any])?.isEmpty == true, "Expected fresh chat")
             let bot = try await action(["type": "createBot", "order": ["chatgpt"], "name": "Fixture editor"],
@@ -438,11 +389,6 @@ private struct TestHost {
             try await other.start()
             try check(!other.ownsServer && host.ownsServer, "Reopen started a duplicate")
             try check(await store.reads == 1, "Consulted Keychain on reopen")
-            try check(await orgo.reads == 1, "Consulted Orgo on reopen")
-            do {
-                try await other.configureOrgo(computer)
-                throw Failure(message: "Set Orgo credentials on an external server")
-            } catch Composio.Problem.existing {}
             do {
                 try await other.configure(secret)
                 throw Failure(message: "Set credentials on an external server")
@@ -475,31 +421,6 @@ private struct TestHost {
             #endif
             try await host.configure(secret)
             try await verifySettings(true)
-            try await host.configureOrgo(computer)
-            try await verifyOrgo(true)
-            try await host.stop()
-            try await host.start()
-            try await verifyOrgo(true)
-            await orgo.deny(true)
-            do {
-                try await host.configureOrgo(nil)
-                throw Failure(message: "Removed locked Orgo settings")
-            } catch OrgoSettings.Problem.keychain {}
-            try check(host.ownsServer && host.orgoUnavailable, "Orgo access failure blocked local chat")
-            try await verifyOrgo(false)
-            await orgo.deny(false)
-            try check(try await orgo.load()?.fields == computer.fields, "Lost locked Orgo settings")
-            await orgo.corrupt()
-            try await host.stop()
-            try await host.start()
-            try check(host.orgoUnavailable, "Ignored damaged Orgo settings")
-            try await verifyOrgo(false)
-            try await host.configureOrgo(try OrgoSettings(id: id, key: "sk_synthetic-orgo-replacement"))
-            try await verifyOrgo(true)
-            try await host.configureOrgo(nil)
-            try await verifyOrgo(false)
-            try check(try await orgo.load() == nil, "Removed Orgo key still present")
-            try check(!host.orgoUnavailable && !host.history.joined().contains(computer.key), "Orgo status or log error")
             try await verifyTasks()
             try await verifySettings(true)
             _ = try await triggerAlert(thread: thread)

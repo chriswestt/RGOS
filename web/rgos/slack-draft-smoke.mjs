@@ -88,7 +88,7 @@ try {
   const copy = button('Copy message')
   const openSlack = dialog.getByRole('link', { name: 'Open Slack' })
   const open = async () => {
-    await page.getByRole('article').last().getByRole('button', { name: 'Message actions' }).click()
+    await page.getByRole('article').last().getByRole('button', { name: 'Message actions' }).press('Enter')
     await page.getByRole('menuitem', { name: 'Draft for Slack', exact: true }).click()
     await expect(dialog).toHaveAccessibleName('Draft for Slack')
     await expect(body).toHaveValue(answer)
@@ -109,7 +109,7 @@ try {
       })
   }
   await composer.fill('Private idea waiting in chat')
-  await page.getByRole('article').first().getByRole('button', { name: 'Message actions' }).click()
+  await page.getByRole('article').first().getByRole('button', { name: 'Message actions' }).press('Enter')
   await expect(page.getByRole('menuitem', { name: 'Draft for Slack' })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await open()

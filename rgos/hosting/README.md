@@ -46,7 +46,7 @@ Use a private editor to add settings to `workers/owner.env` inside the generated
 
 - For [private memory](engine.md), give each linked direct chat its own workspace and restricted key. Local chat recall works without a connection.
 - For [connected apps](../CONNECTED-APPS.md), supply both `COMPOSIO_API_KEY` and `RGOS_COMPOSIO_USER_ID`. Use a dedicated project. A project key can reach other identities within the same project. The key accepts 1–2048 printable ASCII characters without spaces. The ID must be nonempty after trimming and at most 128 UTF-16 units. Omit control characters and single quotes.
-- Set `RGOS_OWNER_COMPUTER=1` to allow the signed-in owner to connect an existing [bot computer](../COMPUTERS.md) on a private HTTPS worker. Paired phones cannot use these controls. Keep Orgo keys out of the file.
+- Check [Computer](../COMPUTERS.md) for the worker host’s resources. This requires no cloud account credentials.
 - For optional [phone notifications](../PHONE.md), use a valid `RGOS_PUSH_CONTACT` HTTPS or mailto address. Follow the permission and device setup steps separately.
 
 ## Install only after review
@@ -122,7 +122,7 @@ Only direct requests with a permitted model list can retrieve matching text. Up 
 
 ### Public pages on a dedicated Linux host
 
-Use **More actions → Read a public page** in an empty direct chat or schedule a request like `/browse https://example.org/ What is this page for?`. An optional line `follow: Documentation` follows one exact, unique link label on the same origin. Use public pages only. The address and request are part of chat history. The selected provider receives the request and up to 12,000 characters of rendered text. Pages requiring sign-in or scripts, query strings, cross-origin redirects, and non-HTML downloads are unsupported.
+Use **Chat tools → Read a public page** in an empty direct chat or schedule a request like `/browse https://example.org/ What is this page for?`. An optional line `follow: Documentation` follows one exact, unique link label on the same origin. Use public pages only. The address and request are part of chat history. The selected provider receives the request and up to 12,000 characters of rendered text. Pages requiring sign-in or scripts, query strings, cross-origin redirects, and non-HTML downloads are unsupported.
 
 The optional renderer runs separately. Review [the unit](rgos-browser.service) for the installation paths. Use an unprivileged dedicated rgos-browser account and an owner-only worker. Keep the worker data directory private. Install a pinned playwright-core release and its matching Chromium headless shell under root-owned `/opt/rgos/browser`. The tested version is 1.65.1. From that directory, after installing the browser's OS dependencies, run
 

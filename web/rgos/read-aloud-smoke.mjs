@@ -145,7 +145,7 @@ try {
   const log = () => page.evaluate(() => window.readerFixture.log)
   const voices = (on) => page.evaluate((value) => window.readerFixture.voices(value), on)
   const button = (name, root = page) => root.getByRole('button', { name, exact: true })
-  const open = (index = 1) => button('Message actions', page.getByRole('article').nth(index)).tap()
+  const open = (index = 1) => button('Message actions', page.getByRole('article').nth(index)).press('Enter')
   const menu = page.getByRole('menuitem', { name: 'Read aloud', exact: true })
   const unavailable = async (index = 1) => {
     await open(index)
@@ -234,7 +234,7 @@ try {
   assert.equal((await log()).cancel, before.cancel + 1)
   assert.equal((await log()).spoken.length, before.spoken.length)
   await read()
-  await button('More actions').tap()
+  await button('Chat tools').tap()
   await page.getByRole('menuitem', { name: 'Read a document' }).tap()
   await expect(player).toHaveCount(0)
   await button('Close', page.getByRole('dialog')).tap()

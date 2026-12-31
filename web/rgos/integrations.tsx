@@ -356,7 +356,7 @@ function Detail({
               readButton +
               '” when you’re ready to fetch an excerpt.'
             : ['bland_ai', 'recallai'].includes(app.slug)
-              ? 'In a direct chat choose + → Calls and meetings to review a request. Calls and meetings can incur provider charges.'
+              ? 'In a direct chat choose Chat tools → Calls and meetings to review a request. Calls and meetings can incur provider charges.'
               : app.slug === 'gmail'
                 ? 'Use Add from apps in chat to review excerpts. On a direct answer, choose Create Gmail draft to edit and approve an unsent copy.'
                 : reader

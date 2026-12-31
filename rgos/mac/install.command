@@ -48,7 +48,7 @@ bundle="$work/RGOS.app"
 content="$bundle/Contents"
 resources="$content/Resources"
 /bin/mkdir -p "$content/MacOS" "$resources/server" "$resources/dist/assets"
-/usr/bin/xcrun swiftc -parse-as-library -O Composio.swift Orgo.swift TaskAlerts.swift MacNotifications.swift \
+/usr/bin/xcrun swiftc -parse-as-library -O Composio.swift TaskAlerts.swift MacNotifications.swift \
   LocalServer.swift PrivateHost.swift Backups.swift ChatDownloads.swift ChatWindow.swift RGOS.swift -o "$content/MacOS/RGOS"
 /usr/bin/xcrun swiftc -parse-as-library -O ReadText.swift -o "$content/MacOS/RGOSReadText"
 /usr/bin/codesign --force --sign - "$content/MacOS/RGOSReadText"

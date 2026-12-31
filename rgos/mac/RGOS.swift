@@ -9,10 +9,8 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let restart = NSMenuItem(title: "Restart local server", action: #selector(restartServer), keyEquivalent: "")
     private let connect = NSMenuItem(title: "Connect Composio…", action: #selector(connectComposio), keyEquivalent: "")
     private let remove = NSMenuItem(title: "Remove Composio settings…", action: #selector(removeComposio), keyEquivalent: "")
-    private let orgoConnect = NSMenuItem(title: "Connect Orgo…", action: #selector(connectOrgo), keyEquivalent: "")
-    private let orgoRemove = NSMenuItem(title: "Remove Orgo settings…", action: #selector(removeOrgo), keyEquivalent: "")
     private let host = LocalServer(resources: Bundle.main.resourceURL!, home: FileManager.default.homeDirectoryForCurrentUser,
-                                   settings: ComposioKeychain(), orgo: OrgoKeychain())
+                                   settings: ComposioKeychain())
     private let center = MacNotifications()
     private let alertMenu = NSMenu(title: "Mac task alerts")
     private let hostingMenu = NSMenu(title: "Private host")
@@ -98,8 +96,6 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(connect)
         menu.addItem(remove)
         menu.addItem(.separator())
-        menu.addItem(orgoConnect)
-        menu.addItem(orgoRemove)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit RGOS", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items where !item.isSeparatorItem { item.target = self }
@@ -125,8 +121,6 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restart.isEnabled = !busy && host.ownsServer
         connect.isEnabled = !busy
         remove.isEnabled = !busy
-        orgoConnect.isEnabled = !busy && host.ownsServer
-        orgoRemove.isEnabled = !busy
     }
 
     private func alert(_ message: String) {
@@ -237,7 +231,7 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let login = hosting.system.login
             let retry = hosting.delay.map { "Restart scheduled after \($0) seconds" } ?? (hosting.recover ? "On" : "Off")
             let power = !local && hosting.keepAwake ? "Needs this app’s worker" : hosting.powerLabel
-            let access = [host.settingsUnavailable ? "Composio" : nil, host.orgoUnavailable ? "Orgo" : nil]
+            let access = [host.settingsUnavailable ? "Composio" : nil]
                 .compactMap { $0 }.joined(separator: ", ")
             alert("Worker · \(worker)\nOpen at login · \(login.rawValue)" +
                   (login == .approval ? " in Login Items" : "") +
@@ -363,71 +357,6 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let id = sender.representedObject as? UUID { alerts.toggleMute(id) }
     }
 
-    @objc private func connectOrgo() {
-        guard !busy, host.ownsServer else { return }
-        let panel = NSAlert()
-        panel.messageText = "Connect Orgo"
-        panel.informativeText = "Use an existing computer and a key scoped to its workspace. Saving replaces the Orgo entry in Keychain and restarts the local server. Active tasks may pause."
-        let computer = NSTextField()
-        let key = NSSecureTextField()
-        computer.placeholderString = "Computer UUID"
-        key.placeholderString = "sk_…"
-        let fields = NSStackView()
-        fields.orientation = .vertical
-        fields.alignment = .leading
-        for (label, field) in [("Computer ID", computer), ("Orgo API key", key as NSTextField)] {
-            fields.addArrangedSubview(NSTextField(labelWithString: label))
-            field.widthAnchor.constraint(equalToConstant: 320).isActive = true
-            field.setAccessibilityLabel(label)
-            fields.addArrangedSubview(field)
-        }
-        fields.setFrameSize(fields.fittingSize)
-        panel.accessoryView = fields
-        panel.addButton(withTitle: "Save and Restart")
-        panel.addButton(withTitle: "Cancel")
-        panel.window.initialFirstResponder = computer
-        computer.nextKeyView = key
-        defer { key.stringValue = ""; computer.stringValue = "" }
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .alertFirstButtonReturn else { return }
-        do { applyOrgo(try OrgoSettings(id: computer.stringValue, key: key.stringValue)) }
-        catch { alert(error.localizedDescription) }
-    }
-
-    @objc private func removeOrgo() {
-        guard !busy else { return }
-        let panel = NSAlert()
-        panel.messageText = "Remove Orgo settings from this Mac?"
-        panel.informativeText = "This removes the Keychain entry. Your Orgo key stays active and the computer keeps its current state." +
-            (host.ownsServer ? " RGOS will restart the local server. Active tasks may pause." : " Any other server keeps its own settings.")
-        panel.addButton(withTitle: "Cancel")
-        panel.addButton(withTitle: "Remove")
-        NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .alertSecondButtonReturn { applyOrgo(nil) }
-    }
-
-    private func applyOrgo(_ value: OrgoSettings?) {
-        guard !busy else { return }
-        busy = true
-        status("Updating Orgo settings…")
-        Task {
-            defer { if pendingChat != nil { openApp() } }
-            do {
-                try await host.configureOrgo(value)
-                busy = false
-                runningStatus()
-                if value == nil { alert("Orgo settings removed from this Mac.") }
-                else if !host.ownsServer { alert("Saved to Keychain. A separately started server is running. Stop it, then choose Open RGOS.") }
-                else if host.orgoUnavailable { alert(OrgoSettings.Problem.keychain.localizedDescription) }
-                else { alert("Saved to Keychain. Open Computer in RGOS to check access.") }
-            } catch {
-                busy = false
-                runningStatus()
-                alert(error.localizedDescription)
-            }
-        }
-    }
-
     @objc private func connectComposio() {
         guard !busy else { return }
         guard host.ownsServer else { return alert(Composio.Problem.existing.localizedDescription) }
@@ -495,7 +424,6 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func runningStatus() {
         if !host.ownsServer { status("Open RGOS to check server") }
-        else if host.orgoUnavailable { status("Orgo settings unavailable") }
         else { status(host.settingsUnavailable ? "Running without Composio" : "Local server running") }
     }
 

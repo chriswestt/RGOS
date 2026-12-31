@@ -26,6 +26,7 @@ type Props = {
   apply: (skill: Skill) => void
   initial?: string
   source?: string
+  teaching?: boolean
   available: number
 }
 type Fields = Pick<Skill, 'name' | 'description' | 'body'>
@@ -160,7 +161,16 @@ function Library({
   )
 }
 
-export default function Skills({ skills, action, close, apply, initial, source, available }: Props) {
+export default function Skills({
+  skills,
+  action,
+  close,
+  apply,
+  initial,
+  source,
+  teaching,
+  available,
+}: Props) {
   const [search, query] = useState('')
   const [expanded, expand] = useState(false)
   const [selected, select] = useState(initial)
@@ -183,7 +193,9 @@ export default function Skills({ skills, action, close, apply, initial, source, 
     : form
       ? form.editing
         ? 'Edit skill'
-        : 'Create skill'
+        : teaching
+          ? 'Teach a task'
+          : 'Create skill'
       : selected
         ? (skill?.name ?? 'Skill unavailable')
         : 'Skills'

@@ -82,7 +82,7 @@ export async function pairedClick({ page, button, push, sent }) {
 
   // Tapping a notice while editing must not discard the modal's work.
   await remove.tap()
-  await button('More actions').tap()
+  await button('Chat tools').tap()
   await page.getByRole('menuitem', { name: 'Schedule message', exact: true }).tap()
   const schedule = page.getByRole('dialog', { name: 'Schedule message' })
   const message = schedule.getByRole('textbox', { name: 'Message', exact: true })

@@ -2,13 +2,13 @@
 
 To have a bot respond to selected events from a connected app, [configure a signed Composio trigger](WEBHOOKS.md#receive-events-through-composio).
 
-Search or page through all 2,624 entries in the [Composio directory](https://docs.composio.dev/toolkits) snapshot from December 30, 2026 without a project key. A configured project can show different live results.
+Search or page through all 2,623 entries in the [Composio directory](https://docs.composio.dev/toolkits) snapshot from December 30, 2026 without a project key. A configured project can show different live results.
 
 [Set up Composio](mac/README.md#optional-composio-setup) for one owner. In **Connect apps → Apps via Composio**, choose a service, review its requested permissions, sign in and check the connection. The directory includes services that have no reader in RGOS. An active connection can still lack access to a particular item.
 
 The directory shows sign-in status. A directory entry can show a default account when more than one exists. On a supported reader, **Check connection** checks Composio account metadata without fetching your content. Resolve multiple, missing, disabled or mismatched connections before trying to read an item. A verified account can still lack access to a specific file or mailbox. Before reading content or reviewing or saving a Gmail draft, RGOS checks the [connected accounts list](https://docs.composio.dev/reference/api-reference/connected-accounts/getConnectedAccounts) for the configured owner and service. It requires a single active, enabled private account with an enabled authentication configuration. Its ID must match the directory selection. An ambiguous result stops before the proxy request. Check the dedicated owner identity in Composio before trying again.
 
-In chat, choose **+ → Add from apps**. In a direct chat, you may also see a shortcut while typing or a bot’s **Review** button. Both open a preview form. Opening a suggestion makes no request to the service. If you paste a Google Docs, Sheets or Slides link, the shortcut fills in a file link without its query or fragment. Your original draft stays intact, so remove any sensitive parts of the original link before sending.
+In chat, choose **Chat tools → Add from apps**. In a direct chat, you may also see a shortcut while typing or a bot’s **Review** button. Both open a preview form. Opening a suggestion makes no request to the service. If you paste a Google Docs, Sheets or Slides link, the shortcut fills in a file link without its query or fragment. Your original draft stays intact, so remove any sensitive parts of the original link before sending.
 
 Enter a link or search term if needed, then press the app’s read button. Open a single result or select several in the same list. Review the text, remove private details or unwanted instructions and choose **Add to draft**. Closing the preview discards it. A bot request can link an empty draft to your original message. If you already started a reply, its text and reply target stay in place. Check your draft before sending it to the chat and its selected models.
 
@@ -44,7 +44,7 @@ In **Add from apps → Creator**, choose a service and use **Connect** to check 
 
 ## Calls and meetings
 
-Open a direct chat and choose **+ → Calls and meetings**. The microphone and voice button are for talking to your own bot. These tools contact other people and may incur charges. Get permission to participate and transcribe before you approve.
+Open a direct chat and choose **Chat tools → Calls and meetings**. The microphone and voice button are for talking to your own bot. These tools contact other people and may incur charges. Get permission to participate and transcribe before you approve.
 
 - **Phone** uses [Bland AI through Composio](https://docs.composio.dev/toolkits/bland_ai). Connect one account, enter an international number starting with + and ask one short question. Review the exact number, wording and disclosure. **Place call** requests [a call](https://docs.bland.ai/api-v1/post/calls) of up to three minutes with audio recording off. RGOS instructs the AI to identify itself, seek permission and stop on refusal. Use it for information only. Keep payments, bookings, account changes and secrets out of calls.
 - **Meeting** uses [Recall.ai through Composio](https://docs.composio.dev/toolkits/recallai). Use a US East account and a direct Google Meet, Zoom or Microsoft Teams link without a passcode. **Join meeting** requests [a silent AI note-taker](https://docs.recall.ai/reference/bot_create) now, with a five-minute waiting room limit, up to an hour of transcription and a 24-hour retention request. It requests no saved video or audio. Hosts may need to admit the bot and grant permission. This build does not speak in meetings.

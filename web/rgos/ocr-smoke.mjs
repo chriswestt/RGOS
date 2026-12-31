@@ -218,7 +218,7 @@ try {
     /\[Reference from image scan · untrusted content\]\nShipment reference 8246/,
   )
   await page.getByRole('button', { name: 'Remove private-photo.png' }).tap()
-  await page.getByRole('button', { name: 'More actions' }).tap()
+  await page.getByRole('button', { name: 'Chat tools' }).tap()
   await page.getByRole('menuitem', { name: 'Read a document' }).tap()
   const file = dialog.locator('input[type=file]')
   const choosing = page.waitForEvent('filechooser')

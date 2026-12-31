@@ -40,7 +40,7 @@ const server = createApp({
   runtime,
   attachments,
   push: { publicKey: null },
-  computer: { status: () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
   subscriptions: {
     status: () => ({
       canLaunch: false,
@@ -314,7 +314,7 @@ try {
     await click(button('Close canvas', canvas))
     await expect(canvas).toHaveCount(0)
     if (!mobile) {
-      await button('More actions', page).click()
+      await button('Chat tools', page).click()
       const draw = page.getByRole('menuitem', { name: 'Draw', exact: true })
       await expect(draw).toBeVisible()
       await expect(

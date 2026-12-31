@@ -124,7 +124,7 @@ try {
   }
   const url = origin + '/n/' + owner.threadId
   await page.goto(url)
-  await btn('More actions').click()
+  await btn('Chat tools').click()
   await menu('Settings').click()
   await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
   await expect(page.getByText('0 of 40 drafts')).toBeVisible()
@@ -216,7 +216,7 @@ try {
   await btn('Resume').tap()
   await expect(btn('Resume')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: titles.chatgpt, exact: true })).toBeVisible()
-  await expect(btn('Open page · ' + titles.chatgpt)).toBeVisible()
+  await expect(btn('Open page · ' + titles.chatgpt)).toHaveCount(0)
   assert.deepEqual(calls.slice(5), [
     ['claude', false],
     ['chatgpt', false],

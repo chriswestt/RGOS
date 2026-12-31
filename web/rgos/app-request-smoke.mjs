@@ -107,7 +107,7 @@ try {
   await button('Add from Google Docs').click()
   await expect(dialog.getByRole('textbox')).toHaveValue(link)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await button('More actions').click()
+  await button('Chat tools').click()
   await page.getByRole('menuitem', { name: 'Add from apps' }).click()
   await expect(dialog).toHaveAccessibleName('Add from apps')
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()

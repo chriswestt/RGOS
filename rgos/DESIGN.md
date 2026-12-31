@@ -12,7 +12,7 @@ The compact rail, colored initials, overlapping group portraits, dark message su
 | 2 | Keep important conversations at the top. Hidden chats must stay findable by search and link, with a visible way to restore them even when everything is hidden. Explain that hiding leaves work and notifications running. | [Managing bots](https://docs.grok.com/grok-bot/bots) and [phone controls](https://docs.grok.com/grok-bot/mobile) |
 | 3 | Keep active, paused and failed work distinguishable at avatar size. Include accessible text, time and a useful preview in the expanded list. Show specifics only when the owner opens a task. | [Grok Bot design notes](https://grok.com/news/designing-grok-bot) |
 | 4 | Let the owner reply to one result, inspect a handoff and jump back to its origin. Keep authorization in a private conversation with the precise action, target and contents visible before confirmation. | [Collaboration guide](https://docs.grok.com/grok-bot/chat-and-collaboration) and [approvals guide](https://docs.grok.com/grok-bot/approvals-security-and-privacy) |
-| 5 | Open an existing computer preview beside the chat on wide screens. On a phone, offer a full-width view with an obvious return to chat. Reserve takeover for a tested server-side control handoff. | [Computer and apps](https://docs.grok.com/grok-bot/computer-and-apps) and [design notes](https://grok.com/news/designing-grok-bot) |
+| 5 | Show the worker’s live resources and web reader status on desktop and phone. |
 
 ## Acceptance checks
 

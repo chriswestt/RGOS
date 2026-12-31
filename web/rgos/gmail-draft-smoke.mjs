@@ -118,7 +118,7 @@ try {
   const composer = page.getByRole('textbox', { name: 'Message', exact: true })
   const open = async () => {
     const last = page.getByRole('article').last()
-    await button('Message actions', last).click()
+    await button('Message actions', last).press('Enter')
     await page.getByRole('menuitem', { name: 'Create Gmail draft', exact: true }).click()
     await expect(dialog).toBeVisible()
   }

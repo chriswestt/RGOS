@@ -89,7 +89,7 @@ try {
     await expect(draft).toBeVisible()
   }
   const menu = async (name) => {
-    await btn('More actions', page).click()
+    await btn('Chat tools', page).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
   const capture = async (name) => {
@@ -216,7 +216,7 @@ try {
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await open(mara)
   const item = page.getByRole('log').getByRole('article').filter({ hasText: revised })
-  await btn('Message actions', item).click()
+  await btn('Message actions', item).press('Enter')
   await expect(page.getByRole('menuitem', { name: 'Task activity' })).toHaveCount(0)
   await expect(page.getByRole('menuitem', { name: 'Edit and resend' })).toHaveCount(0)
   await page.keyboard.press('Escape')

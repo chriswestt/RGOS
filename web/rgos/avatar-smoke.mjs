@@ -224,7 +224,7 @@ try {
   await sync.tap()
   await button('Create bot').tap()
   await portrait.locator('svg').waitFor()
-  assert.equal(await portrait.evaluate((el) => el.style.borderRadius), '27%')
+  assert.equal(await portrait.evaluate((el) => el.style.borderRadius), '50%')
   await page.reload()
   await portrait.locator('svg').waitFor()
   const prefs = () => page.evaluate(() => JSON.parse(localStorage.getItem('rgos.preferences.v1')))

@@ -150,7 +150,7 @@ const server = createApp({
     listeners.add(f)
     return () => listeners.delete(f)
   },
-  computer: { status: () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
 })
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -202,7 +202,7 @@ try {
   ]) {
     await page.goto(origin + '/n/' + thread.threadId)
     if (wk && id === 'chatgpt') {
-      await b('More actions', page).first().click()
+      await b('Chat tools', page).first().click()
       await page.getByRole('menuitem', { name: 'Connect apps', exact: true }).click()
     } else await b('Connect apps', page).first().click()
     await b('Connect ' + provider).click()

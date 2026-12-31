@@ -103,7 +103,7 @@ try {
     const composer = page.getByRole('textbox', { name: 'Message', exact: true })
     const draft = 'Private draft, still unsent'
     const shelf = async () => {
-      await press(btn('More actions', page))
+      await press(btn('Chat tools', page))
       await press(page.getByRole('menuitem', { name: 'Documents', exact: true }))
       await expect(library).toBeVisible()
     }
@@ -136,7 +136,7 @@ try {
     const address = origin + '/n/' + threadId
     await page.goto(address)
     await composer.fill(draft)
-    await press(btn('Message actions', page.getByRole('article').last()))
+    await btn('Message actions', page.getByRole('article').last()).press('Enter')
     await press(page.getByRole('menuitem', { name: 'Open in canvas', exact: true }))
     await expect(editor).toHaveValue(source)
     await editor.fill(first)

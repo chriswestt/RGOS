@@ -94,7 +94,7 @@ try {
   const access = button('Check team task access')
   const pref = () => page.evaluate(() => sessionStorage.getItem('rgos:task-hints:v1'))
   const open = async () => {
-    await button('More actions').tap()
+    await button('Chat tools').tap()
     await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
     await expect(toggle).toBeVisible()
   }

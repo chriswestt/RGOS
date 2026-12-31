@@ -27,7 +27,7 @@ const server = createApp({
   },
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
   push: { publicKey: null },
-  computer: { status: () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
   subscriptions: {
     status: () => ({
       canLaunch: false,
@@ -214,7 +214,7 @@ try {
   await page.setViewportSize({ width: 881, height: 650 })
   await capture('wide-name')
   await checkHeader()
-  await btn('Share chat').click()
+  await btn('Chat tools').click()
   await expect(item('Export conversation')).toBeDisabled()
   await page.keyboard.press('Escape')
   await open()
@@ -233,7 +233,7 @@ try {
   await expect(dialog).toContainText('calls use the system input')
   await escape()
   const note = async () => {
-    await btn('More actions').click()
+    await btn('Chat tools').click()
     await item('Record voice note').click()
     await expect(dialog).toHaveAccessibleName('Voice note')
   }
@@ -355,7 +355,7 @@ try {
     await tab('Connections')
     await btn(new RegExp('^' + model), dialog).click()
     await expect(
-      dialog.getByRole('heading', { name: model === 'Shared computer' ? 'Orgo' : model, exact: true }),
+      dialog.getByRole('heading', { name: model === 'Shared computer' ? 'Computer' : model, exact: true }),
     ).toBeVisible()
     await btn('Close dialog').click()
   }
@@ -366,9 +366,9 @@ try {
   assert(!(await page.evaluate(() => !!window.voice)))
   await btn('Dictate message').click()
   await btn('Start').click()
-  await btn('More actions').click()
+  await btn('Chat tools').click()
   for (const name of ['Create visuals', 'Video studio', 'Video exports']) await expect(item(name)).toHaveCount(0)
-  for (const name of ['Record voice note', 'Draw', 'Attach files'])
+  for (const name of ['Record voice note', 'Draw'])
     await expect(item(name)).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(btn('Stop dictation')).toBeVisible()
@@ -405,19 +405,19 @@ try {
   assert(attempts[0])
   assert.deepEqual(attempts, [attempts[0], attempts[0]])
   await expect(page.getByRole('log').locator('article.mine')).toHaveCount(1)
-  await btn('Share chat').click()
+  await btn('Chat tools').click()
   await item('Copy private link').click()
   await expect.poll(() => page.evaluate(() => window.lastCopy)).toBe(url)
-  await btn('Share chat').click()
+  await btn('Chat tools').click()
   const download = page.waitForEvent('download')
   await item('Export conversation').click()
   const exported = await download
   assert.equal(exported.suggestedFilename(), name + '.txt')
   assert.match(await readFile(await exported.path(), 'utf8'), /Test dictation[\s\S]*Fixture reply\./)
-  await btn('Message actions').first().click()
+  await btn('Message actions').first().press('Enter')
   await item('Copy message').click()
   await expect.poll(() => page.evaluate(() => window.lastCopy)).toBe('Test dictation')
-  await btn('More actions').click()
+  await btn('Chat tools').click()
   await item('Settings').click()
   await tab('Usage')
   await expect(dialog).toContainText('Completed1')
@@ -438,7 +438,7 @@ try {
   await expect(page.locator('article[aria-current=location]')).toContainText('Test dictation')
   await page.keyboard.press('Escape')
   for (const command of ['Shared computer', 'Connect apps']) {
-    await btn('More actions').click()
+    await btn('Chat tools').click()
     await item(command).click()
     await expect(dialog).toHaveAccessibleName('Connect apps')
     await escape()
@@ -510,7 +510,7 @@ try {
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   )
   await phone.goto(url)
-  await btn('More actions', phone).tap()
+  await btn('Chat tools', phone).tap()
   await phone.getByRole('menuitem', { name: 'Settings' }).tap()
   await phone.setViewportSize({ width: 320, height: 568 })
   await btn('Check devices', phone).tap()
@@ -562,7 +562,7 @@ try {
     [844, 390],
   ]) {
     await phone.setViewportSize({ width, height })
-    await btn('More actions', phone).tap()
+    await btn('Chat tools', phone).tap()
     const menu = phone.getByRole('menu')
     await expect(menu).toBeInViewport({ ratio: 0.98 })
     const settings = menu.getByRole('menuitem', { name: 'Settings' })

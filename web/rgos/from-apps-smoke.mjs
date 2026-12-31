@@ -358,7 +358,7 @@ const server = createApp({
   subscribe: () => () => {},
   push: { publicKey: null },
   subscriptions: { status: () => ({ providers: [] }) },
-  computer: { status: () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
 })
 server.listen(0, '127.0.0.1')
@@ -393,7 +393,7 @@ try {
   const preview = dialog.getByRole('textbox', { name: 'Text to add' })
   const open = async (source) => {
     const count = calls.length
-    await page.getByRole('button', { name: 'More actions' }).tap()
+    await page.getByRole('button', { name: 'Chat tools' }).tap()
     await page.getByRole('menuitem', { name: 'Add from apps' }).tap()
     await expect(dialog).toHaveAccessibleName('Add from apps')
     if (source) await button(new RegExp('^' + source)).tap()

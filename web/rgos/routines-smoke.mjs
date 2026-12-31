@@ -64,7 +64,7 @@ try {
   const dialog = page.getByRole('dialog')
   const button = (name) => dialog.getByRole('button', { name, exact: true })
   const open = async () => {
-    await page.getByRole('button', { name: 'More actions' }).tap()
+    await page.getByRole('button', { name: 'Chat tools' }).tap()
     await page.getByRole('menuitem', { name: 'Routines' }).tap()
     await expect(dialog).toHaveAccessibleName('Routines')
   }
@@ -88,7 +88,7 @@ try {
   const zone = dialog.getByRole('combobox', { name: 'Time zone', exact: true })
   const firstChat = origin + '/n/' + alice.threadId
   await page.goto(origin + '/n/' + group.threadId)
-  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('button', { name: 'Chat tools' }).click()
   await expect(page.getByRole('menuitem', { name: 'Routines' })).toHaveCount(0)
   await page.goto(firstChat)
   const draft = page.getByLabel('Message', { exact: true })

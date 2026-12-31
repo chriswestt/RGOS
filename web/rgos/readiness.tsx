@@ -6,14 +6,11 @@ import { Panel } from './panels'
 import { Recognition } from './voice-input'
 import './readiness.css'
 
-// Read only the host's configuration and local capabilities. In particular,
-// GET /api/computer can contact Orgo. Use its passive setup route instead.
 const paths = ['computer/setup', 'integrations', 'team-tasks', 'visuals', 'ocr'] as const
 type Path = (typeof paths)[number]
 type Flag = true | false | null | undefined
 type Scan = {
   configured?: boolean
-  assignedCount?: number
   available?: boolean
   mode?: string
   image?: boolean
@@ -33,10 +30,8 @@ function project(path: Path, value: Record<string, unknown>): Scan | null {
     return typeof value.available === 'boolean' ? { available: value.available } : null
   const configured = bool(value.configured)
   if (configured === undefined) return null
-  const count = value.assignedCount
   return {
     configured,
-    assignedCount: typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined,
   }
 }
 async function read(path: Path, signal: AbortSignal) {
@@ -144,7 +139,7 @@ function Report({ state, go }: { state: Snapshot; go: Props['go'] }) {
   const active = models.filter((id) => state.providers[id]?.ready && !state.providers[id]?.quotaHold)
   const missing = state.bots.filter((bot) => !bot.order.some((id) => active.includes(id))).length
   const holds = models.some((id) => state.providers[id]?.quotaHold)
-  const orgo = results['computer/setup']
+  const host = results['computer/setup']
   const board = results['team-tasks']
   const speech = typeof Recognition === 'function' && window.isSecureContext
   const recording =
@@ -248,9 +243,8 @@ function Report({ state, go }: { state: Snapshot; go: Props['go'] }) {
         {jump('Bots', 'Review bot access')}
       </Group>
       <Group name="Apps and teamwork">
-        <Item title="Shared Orgo computer" present={available(orgo)}>
-          {orgo?.assignedCount !== undefined && <>Bot assignments · {orgo.assignedCount}. </>}Use RGOS →
-          Connect Orgo… on the Mac for an existing computer. Running state and access are unchecked.
+        <Item title="Shared server" present={available(host)}>
+          All bots use the computer running RGOS. Open Computer to check its status.
         </Item>
         <Item title="Composio" present={available(results.integrations)}>
           Use RGOS → Connect Composio… on the Mac. Authorize apps separately in Connect apps.

@@ -58,12 +58,7 @@ const server = createApp({
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
   phone: { active: () => true, action: forbidden },
   macAlerts: true,
-  computer: {
-    setup: () => ({ configured, assignedCount: 2 }),
-    status: forbidden,
-    action: forbidden,
-    screenshot: forbidden,
-  },
+  computer: forbidden,
   subscriptions: { status: forbidden },
   integrations: {
     get configured() {
@@ -171,7 +166,7 @@ try {
       })
   }
   async function settings() {
-    await button('More actions', page).tap()
+    await button('Chat tools', page).tap()
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).tap()
     await expect(general).toBeVisible()
   }
@@ -190,6 +185,7 @@ try {
   await capture('entry', general)
   assert.equal(checks.length, 0)
   await check()
+  await expect(row('Shared server')).toContainText('Configured')
   await expect(report).toContainText('Private setup · one owner')
   await expect(row('Host storage')).toContainText('Critical')
   await expect(row('Claude')).toContainText('Signed in')
@@ -198,8 +194,6 @@ try {
   await expect(row('Bot access')).toContainText('1 without an available model')
   await expect(row('Team tasks')).toContainText('Private board')
   await expect(row('Team knowledge')).toHaveCount(0)
-  await expect(row('Shared Orgo computer')).toContainText('Bot assignments · 2')
-  await expect(row('Shared Orgo computer')).toContainText('Not set up')
   await expect(row('Studio export')).toHaveCount(0)
   await expect(row('Video from scenes')).toHaveCount(0)
   await expect(row('Image Playground')).toContainText('Styles detected')
@@ -213,7 +207,7 @@ try {
   deny = true
   await check(button('Check again'))
   await expect(row('Team tasks')).toContainText('Unknown')
-  await expect(row('Shared Orgo computer')).toContainText('Configured')
+  await expect(row('Shared server')).toContainText('Configured')
   await expect(row('Composio')).toContainText('Configured')
   await expect(row('Image Playground')).toContainText('bot avatar')
   deny = false

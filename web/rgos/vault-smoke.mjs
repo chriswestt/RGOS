@@ -76,7 +76,7 @@ try {
   await expect(field).toHaveValue('Keep this draft')
   await page.reload()
   await expect(field).toHaveValue('Keep this draft')
-  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('button', { name: 'Chat tools' }).click()
   await page.getByText('Shared vault', { exact: true }).click()
   await page.getByText('Demo', { exact: true }).click()
   await expect(page.getByText('SERVICE_ACCESS_KEY')).toBeVisible()

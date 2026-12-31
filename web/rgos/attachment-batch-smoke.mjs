@@ -131,7 +131,7 @@ try {
       await saved()
     }
     await page.goto(url)
-    await btn('More actions').click()
+    await btn('Chat tools').click()
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
     await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
     await expect(page.getByText('0 of 40 drafts')).toBeVisible()

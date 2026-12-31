@@ -69,10 +69,6 @@ export function openStorage({ directory, statfs = statfsSync }) {
       avatarPhoto: runtime.avatarPhoto,
       hasThread: runtime.hasThread,
       alertBot: runtime.alertBot,
-      // Computer reviews and takeover validate the original request and
-      // the current model permission through the same protected runtime.
-      computerTask: runtime.computerTask,
-      computerReviewGate: runtime.computerReviewGate,
       editorModels: runtime.editorModels,
       studioReviewGate: runtime.studioReviewGate,
       runEditor(...args) {

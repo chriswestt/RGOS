@@ -70,7 +70,7 @@ test('the complete public Composio catalog pages offline, without auth state or 
   const service = createIntegrations({ env: {}, fetch: () => requests++ })
   assert.equal(service.configured, false)
   assert.equal(snapshot.source, 'https://docs.composio.dev/toolkits')
-  assert.deepEqual(service.catalog, { total: 2624, updated: '2026-12-30' })
+  assert.deepEqual(service.catalog, { total: 2623, updated: '2026-12-30' })
   const source = new Map(snapshot.toolkits)
   assert.equal(source.size, service.catalog.total)
   const seen = new Set()

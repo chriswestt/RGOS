@@ -74,7 +74,7 @@ try {
     dialog.getByRole(name.startsWith('Search ') ? 'searchbox' : 'textbox', { name, exact: true })
   const check = (name) => dialog.getByText(name, { exact: true })
   const open = async () => {
-    await button('More actions').click()
+    await button('Chat tools').click()
     await page.getByRole('menuitem', { name: 'Calls and meetings' }).click()
     await expect(field('Phone number')).toBeVisible()
   }

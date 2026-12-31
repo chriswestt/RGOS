@@ -94,7 +94,7 @@ try {
   const chip = (p = page) => p.locator('.dr-open')
   const choice = () => page.evaluate(() => localStorage.getItem('rgos.keep-drafts.v1'))
   const settings = async () => {
-    await button('More actions').click()
+    await button('Chat tools').click()
     await menu('Settings').click()
     await expect(toggle).toBeVisible()
   }
@@ -163,7 +163,7 @@ try {
   await page.keyboard.press('Escape')
   await field.fill('')
   await count(0)
-  await button('Message actions', page.getByRole('article').nth(1)).click()
+  await button('Message actions', page.getByRole('article').nth(1)).press('Enter')
   await menu('Reply').click()
   await button('Reply to').click()
   await menu('Bob').click()

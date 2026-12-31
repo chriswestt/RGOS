@@ -52,7 +52,7 @@ try {
     const task = await runtime.action({
       type: 'send',
       threadId,
-      text: 'Plan the harbor shoot.',
+      text: 'Draft a script for the harbor shoot.',
       requestId: crypto.randomUUID(),
     })
     await expect.poll(() => runtime.taskDetails(task.runId).status).toBe('done')
@@ -279,7 +279,7 @@ try {
     })
     await expect.poll(() => runtime.taskDetails(ref.runId).status).toBe('done')
     await page.goto(address)
-    await press(btn('Message actions', page.getByRole('article').last()))
+    await btn('Message actions', page.getByRole('article').last()).press('Enter')
     await press(page.getByRole('menuitem', { name: 'Open as page', exact: true }))
     await expect(btn('Crew brief')).toBeVisible()
     await press(btn('Save'))

@@ -96,7 +96,7 @@ const destinations: Destination[] = [
     tab: 'Connections',
     name: 'Apps and devices',
     section: 'Apps and devices',
-    terms: 'computer orgo composio plugin connect integrations',
+    terms: 'computer hetzner server composio plugin connect integrations',
   },
 ]
 

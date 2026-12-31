@@ -193,13 +193,12 @@ test('revoke only a complete, confirmed selection with the current login and mat
 })
 
 test(
-  'remote sign out closes just the selected streams, private exports and computer reviews and denies a late response',
+  'remote sign out closes just the selected streams and private exports and denies a late response',
   { timeout: 5000 },
   async (t) => {
     const pending = Promise.withResolvers(),
       begun = Promise.withResolvers()
-    const expired = [],
-      reviews = []
+    const expired = []
     const f = await fixture(t, {
       runtime: {
         async action() {
@@ -209,7 +208,6 @@ test(
         },
       },
       exports: { revoke: (id) => expired.push(id) },
-      computer: { revokeReview: (id) => reviews.push(id) },
     })
     const a = await f.login(),
       b = await f.login()
@@ -228,7 +226,6 @@ test(
     assert.equal(String((await current.next()).value), 'data: changed\n\n')
     assert.equal(expired.length, 1)
     assert.notEqual(expired[0], target.id)
-    assert.deepEqual(reviews, expired)
     const result = await processing
     assert.equal(result.status, 401)
     assert.ok(!JSON.stringify(result).includes('private response'))

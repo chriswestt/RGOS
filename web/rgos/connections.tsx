@@ -17,7 +17,7 @@ import {
 import { Overlay, ProviderLogo, ProviderTile } from './marks'
 import { names, request, failure, type Model, type Snapshot } from './client'
 import { lastAttempt } from './provider-outcome'
-import { ComputerPreview, type ComputerStatus as Status } from './ComputerPreview'
+import { HostDetails, type HostStatus as Status } from './bot-computer'
 import { AppMatches, ComposioEntry, Integrations, type Toolkit } from './integrations'
 import './connections.css'
 
@@ -49,13 +49,6 @@ type Accounts = {
   message?: string
   command?: string
 }
-type Machine = {
-  id: string
-  name: string
-  state: string
-  diskGB?: number
-  ramGB?: number
-}
 const clients: Record<Model, string> = {
   chatgpt: 'Codex',
   claude: 'Claude Code',
@@ -81,7 +74,7 @@ const planChecks: Record<Model, { note: string; url: string }> = {
   },
 }
 const catalog: Client[] = ['chatgpt', 'claude', 'gemini', 'grok', 'computer']
-const titles = { ...names, computer: 'Orgo' }
+const titles = { ...names, computer: 'Computer' }
 const tabs = ['All', 'Subscriptions', 'Computers', 'Connected']
 function Icon({ id }: { id: Client }) {
   return id === 'computer' ? <Monitor size={14} /> : <ProviderLogo id={id} size={14} />
@@ -199,7 +192,7 @@ export function Connections({
       return false
     const terms =
       id === 'computer'
-        ? 'shared computer cloud desktop orgo'
+        ? 'shared computer hetzner server host'
         : names[id] +
           ' ' +
           clients[id] +
@@ -299,12 +292,9 @@ export function Connections({
                   ticket && account?.signIn?.provider === id
                     ? 'Finishing sign-in on this Mac…'
                     : id === 'computer'
-                      ? computer?.legacy
-                        ? 'Old saved key · review on host'
-                        : active
-                          ? (computer?.managed === 'memory' ? 'This session only · ' : 'Shared desktop · ') +
-                            computer?.state
-                          : 'Connect an existing cloud computer'
+                      ? computer
+                        ? computer.host + ' · ' + computer.name + ' · Online'
+                        : 'Server unavailable'
                       : state.providers[id].quotaHold
                         ? 'Usage limit · skipped on new tasks'
                         : active
@@ -385,7 +375,10 @@ export function Connections({
               )}
             </>
           ) : page === 'computer' && computer ? (
-            <ComputerSetup status={computer} csrf={state.csrf} update={setComputer} remote={state.remote} />
+            <>
+              <h2>Computer</h2>
+              <HostDetails initial={computer} count={state.bots.length} />
+            </>
           ) : page !== 'computer' && account && info ? (
             <Subscription
               key={info.id}
@@ -787,353 +780,6 @@ function Subscription({
         <ShieldCheck size={15} />
         Only providers in a bot’s model order can receive its requests.
       </div>
-    </>
-  )
-}
-function ComputerSetup({
-  status,
-  csrf,
-  update,
-  remote,
-}: {
-  status: Status
-  csrf: string
-  update: (s: Status) => void
-  remote: boolean
-}) {
-  const [key, setKey] = useState('')
-  const [id, setId] = useState('')
-  const [mode, setMode] = useState<'list' | 'id'>('id')
-  const [machines, list] = useState<Machine[]>()
-  const [busy, work] = useState('')
-  const [error, report] = useState('')
-  const [confirm, ask] = useState<'disconnect' | 'removeLegacy'>()
-  const [removed, markRemoved] = useState(false)
-  const locked = useRef(false)
-  const disconnect = confirm === 'disconnect'
-  const removeLegacy = confirm === 'removeLegacy'
-  const memory = status.managed === 'memory'
-  const feedback = useRef<HTMLParagraphElement>(null)
-  const legacyBox = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (removeLegacy) legacyBox.current?.scrollIntoView({ block: 'start' })
-  }, [removeLegacy])
-  useEffect(() => {
-    if (error) feedback.current?.scrollIntoView({ block: 'nearest' })
-  }, [error])
-  async function run(action: string) {
-    if (locked.current) return
-    locked.current = true
-    work(action)
-    report('')
-    try {
-      if (action === 'list') {
-        const data = await request<{ computers: Machine[] }>(
-          '/api/computer',
-          { action, key: key.trim() },
-          csrf,
-        )
-        list(data.computers)
-      } else {
-        const data = await request<Status>(
-          '/api/computer',
-          action === 'refresh'
-            ? undefined
-            : action === 'connect'
-              ? { action, key: key.trim(), id: id.trim() }
-              : action === 'allowSharedPreview'
-                ? { action, id: id.trim(), confirmed: true }
-                : { action },
-          csrf,
-        )
-        update(data)
-        ask(undefined)
-        if (action === 'removeLegacy') {
-          markRemoved(true)
-          return
-        }
-        markRemoved(false)
-        setKey('')
-        setId('')
-        list(undefined)
-      }
-    } catch (e) {
-      report(failure(e))
-    } finally {
-      locked.current = false
-      work('')
-    }
-  }
-  const session = (
-    <div>
-      <b>This session only</b>
-      <p id="orgo-session">
-        The RGOS host keeps this key in memory until you disconnect or restart the host. Closing this tab
-        keeps the connection active.
-      </p>
-    </div>
-  )
-  const keep = (
-    <p className="ca-note">
-      <b>Keep access across restarts</b>
-      <br />
-      On a Mac, choose <b>RGOS → Connect Orgo…</b> in the menu bar to use Keychain. Finish running work first.
-      Saving restarts the RGOS host.
-    </p>
-  )
-  return (
-    <>
-      <Intro id="computer">
-        {status.configured ? 'Shared computer · ' + status.state : 'Connect your shared computer'}
-      </Intro>
-      {status.legacy ? (
-        <section className="ca-box" ref={legacyBox} aria-label="Old saved key">
-          <b>Old saved key</b>
-          <p>
-            An earlier RGOS version saved a key in plain text on this host. RGOS ignores that entry. Removing
-            it leaves your current connection and Mac Keychain unchanged.
-          </p>
-          {removeLegacy && <p>Removal can’t be undone. To invalidate the key itself, revoke it in Orgo.</p>}
-          <div className="ca-actions">
-            <button
-              className="pill danger"
-              disabled={!!busy || disconnect}
-              onClick={() => (removeLegacy ? run('removeLegacy') : ask('removeLegacy'))}
-            >
-              {removeLegacy ? 'Confirm removal' : 'Remove saved key'}
-            </button>
-            {removeLegacy && (
-              <button className="pill" disabled={!!busy} onClick={() => ask(undefined)}>
-                Cancel
-              </button>
-            )}
-          </div>
-        </section>
-      ) : status.legacyUnavailable ? (
-        <p role="alert" className="ca-error">
-          RGOS couldn’t check an older computer settings file and won’t use it. Check its permissions on the
-          host. Revoke any old key in Orgo if needed.
-        </p>
-      ) : removed ? (
-        <p className="ca-note" role="status">
-          Old saved key removed from this host.
-        </p>
-      ) : null}
-      {status.state === 'locked' ? (
-        <section className="ca-box">
-          <b>Shared previews locked after recovery</b>
-          {remote ? (
-            <p>Open Orgo settings on the RGOS host to review shared access.</p>
-          ) : (
-            <>
-              <p>
-                The backup left out computer assignments. To keep this computer with one bot, open its chat
-                and choose Bot computer.
-              </p>
-              <p>
-                To share this screen with your paired devices, close private pages in Orgo and enter the
-                computer ID saved on this host. Approval stays in effect after restart.
-              </p>
-              <label className="ca-input">
-                Shared computer ID
-                <input
-                  value={id}
-                  onChange={(e) => setId(e.currentTarget.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={!!busy}
-                  placeholder="Orgo computer UUID"
-                />
-              </label>
-              <button
-                className="pill primary"
-                disabled={
-                  !!busy || !!confirm || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id.trim())
-                }
-                onClick={() => run('allowSharedPreview')}
-              >
-                Allow shared previews
-              </button>
-            </>
-          )}
-        </section>
-      ) : status.configured ? (
-        <>
-          <div className="ca-box">
-            <b>{status.state === 'running' ? 'Computer online' : 'Computer ' + status.state}</b>
-            <p>
-              {[
-                status.diskGB && status.diskGB + ' GB disk',
-                status.ramGB && status.ramGB + ' GB RAM',
-                status.screens && status.screens + (status.screens === 1 ? ' screen' : ' screens'),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            {(!busy || busy === 'removeLegacy') && !disconnect && <ComputerPreview status={status} />}
-            {memory ? session : <b>Managed by the host</b>}
-            <div className="ca-actions">
-              <button className="pill" disabled={!!busy || !!confirm} onClick={() => run('refresh')}>
-                <RefreshCw size={14} />
-                {busy === 'refresh' ? 'Checking…' : 'Check status'}
-              </button>
-              {memory && (
-                <button
-                  className="pill danger"
-                  disabled={!!busy || removeLegacy}
-                  onClick={() => (disconnect ? run('disconnect') : ask('disconnect'))}
-                >
-                  {disconnect ? 'Confirm disconnect' : 'Disconnect'}
-                </button>
-              )}
-              {disconnect && (
-                <button className="pill" disabled={!!busy} onClick={() => ask(undefined)}>
-                  Cancel
-                </button>
-              )}
-            </div>
-            <small>Read-only previews. Disconnecting leaves the computer and its billing unchanged.</small>
-            {!memory && !remote && (
-              <small>
-                If you used Mac Keychain, choose RGOS → Remove Orgo settings… on the Mac. This restarts the
-                host.
-              </small>
-            )}
-          </div>
-          {memory && keep}
-        </>
-      ) : status.managed === 'env' ? (
-        <p className="ca-body">Set up Orgo on the host to preview its screen on this device.</p>
-      ) : (
-        <>
-          <p className="ca-body">
-            Check status and preview an existing computer. RGOS won’t create, wake or control it.
-          </p>
-          <div className="ca-box">
-            {session}
-            <label className="ca-input">
-              <span>
-                <KeyRound size={15} />
-                Orgo API key
-              </span>
-              <input
-                disabled={!!busy}
-                type="password"
-                aria-describedby="orgo-session"
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={key}
-                onChange={(e) => {
-                  setKey(e.target.value)
-                  list(undefined)
-                  setId('')
-                  report('')
-                }}
-                placeholder="sk_…"
-              />
-            </label>
-            <a
-              className="ca-link"
-              href="https://docs.orgo.ai/api-reference/api-keys/manage"
-              target="_blank"
-              rel="noreferrer"
-            >
-              How to get a restricted key <ArrowUpRight size={14} />
-            </a>
-            <div className="ca-tabs">
-              {(['id', 'list'] as const).map((m) => (
-                <button
-                  key={m}
-                  disabled={!!busy}
-                  aria-pressed={m === mode}
-                  onClick={() => {
-                    setMode(m)
-                    setId('')
-                    report('')
-                  }}
-                >
-                  {m === 'id' ? 'Enter ID' : 'Choose from list'}
-                </button>
-              ))}
-            </div>
-            {mode === 'list' ? (
-              <>
-                {!machines ? (
-                  <>
-                    <p>
-                      Use a workspace key. Listing with an account key can create an empty default workspace
-                      on a new account.
-                    </p>
-                    <button
-                      className="pill primary"
-                      disabled={!key.trim() || !!busy || removeLegacy}
-                      onClick={() => run('list')}
-                    >
-                      {busy === 'list' ? 'Checking…' : 'Find computers'}
-                    </button>
-                  </>
-                ) : !machines.length ? (
-                  <p>No computers found. Check the key’s scope or enter the computer ID.</p>
-                ) : (
-                  <div className="ca-machines">
-                    {machines.map((m) => (
-                      <button
-                        key={m.id}
-                        disabled={!!busy}
-                        aria-pressed={id === m.id}
-                        onClick={() => setId(m.id)}
-                      >
-                        <Monitor size={18} />
-                        <span>
-                          {m.name}
-                          <small>
-                            {m.state}
-                            {m.diskGB ? ' · ' + m.diskGB + ' GB' : ''}
-                          </small>
-                        </span>
-                        {id === m.id && <Check size={16} />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            ) : (
-              <label className="ca-input">
-                Computer ID
-                <input
-                  disabled={!!busy}
-                  value={id}
-                  onChange={(e) => setId(e.target.value)}
-                  placeholder="Paste the computer UUID"
-                  spellCheck={false}
-                />
-              </label>
-            )}
-            {(mode === 'id' || !!machines?.length) && (
-              <button
-                className="pill primary"
-                disabled={!key.trim() || !id.trim() || !!busy || removeLegacy}
-                onClick={() => run('connect')}
-              >
-                {busy === 'connect' ? 'Connecting…' : 'Connect computer'}
-              </button>
-            )}
-          </div>
-          {keep}
-          <div className="ca-foot">
-            <LockKeyhole size={14} />
-            Use a restricted key with Computers read. For screen previews add Control read, which also grants
-            file access. RGOS only requests screens. For the list, add Workspaces read.
-          </div>
-        </>
-      )}
-      {error && (
-        <p ref={feedback} role="alert" className="ca-error">
-          {error}
-        </p>
-      )}
     </>
   )
 }

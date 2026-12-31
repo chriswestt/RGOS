@@ -202,7 +202,7 @@ async function check(page, hex, mode) {
         file: ratio(pixel(bg), pixel(style('.mine .file-link small').color)),
         send: ratio(pixel(sender.backgroundColor), pixel(sender.color)),
         reply: ratio(pixel(reply), pixel(style('.theirs .msg').color)),
-        receipt: ratio(pixel(reply), pixel(style('.theirs .receipt').color)),
+        controls: ratio(pixel(style('html').backgroundColor), pixel(style('.theirs .message-controls .icon').color)),
         focus: ratio(pixel(style('html').backgroundColor), pixel(style('.composer').borderTopColor)),
       },
     }

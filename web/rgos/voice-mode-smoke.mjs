@@ -228,7 +228,7 @@ try {
   }
   const menu = page.getByRole('menuitem', { name: 'Voice mode', exact: true })
   async function open() {
-    await button('More actions').tap()
+    await button('Chat tools').tap()
     await menu.tap()
     await expect(dialog).toBeVisible()
   }
@@ -622,7 +622,7 @@ try {
   await button('Group', page.locator('.roster')).tap()
   await expect(page).toHaveURL(origin + '/n/' + group.threadId)
   await expect(page.locator('.call-button')).toHaveCount(0)
-  await button('More actions').tap()
+  await button('Chat tools').tap()
   await expect(page.getByRole('menuitem', { name: 'Record voice note' })).toBeVisible()
   await expect(menu).toHaveCount(0)
   assert.deepEqual(errors, [])

@@ -197,7 +197,7 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await button(desktop, 'Close').click()
     await expect(photo(desktop)).toHaveAttribute('src', '/api/appearance/' + changed.version)
     await expect(portrait(desktop)).toHaveCSS('background-color', 'rgb(215, 32, 56)')
-    await expect.poll(() => portrait(desktop).evaluate((el) => el.style.clipPath)).toMatch(/^polygon/)
+    await expect(portrait(desktop)).toHaveCSS('border-radius', '50%')
     // Resume a saved design with no provider available on this paired server.
     const id = (await runtime.snapshot()).bots[0].id
     const local = () =>
@@ -286,7 +286,8 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     assert.equal((await current()).icon, 'Prism')
     assert.equal((await current()).robot, undefined)
     assert.equal(await local(), undefined)
-    assert.equal(await portrait(desktop).evaluate((el) => el.style.borderRadius), '27%')
+    assert.equal((await current()).shape, 'Rounded')
+    await expect(portrait(desktop)).toHaveCSS('border-radius', '50%')
     await desktop.reload()
     await expect(portrait(desktop).locator('svg')).toBeVisible()
     await edit(phone)
@@ -297,7 +298,7 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await save(phone)
     assert.equal((await current()).icon, 'Owl')
     assert.equal((await current()).shape, 'Flower')
-    await expect.poll(() => portrait(desktop).evaluate((el) => el.style.clipPath)).toMatch(/^polygon/)
+    await expect(portrait(desktop)).toHaveCSS('border-radius', '50%')
     assert.deepEqual(errors, [])
     console.log(
       'PASS: paired avatar privacy, consent, protected thumbnails, live changes, conflicts, keep local, follow, remove and resync.',

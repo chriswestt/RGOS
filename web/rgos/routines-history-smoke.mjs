@@ -152,7 +152,7 @@ try {
     const rows = region.locator('.routine-history li')
     const unsent = 'Private unsent notes'
     async function open() {
-      await click(btn('More actions', page))
+      await click(btn('Chat tools', page))
       await click(page.getByRole('menuitem', { name: 'Routines', exact: true }))
       await expect(dialog).toHaveAccessibleName('Routines')
       await expect(region).toBeVisible()

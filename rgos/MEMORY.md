@@ -10,13 +10,13 @@ Older versions offered sharing between people’s installations. Upgrading leave
 
 ## Import notes from another assistant
 
-1. Open **Settings → Bots → Import memory** on Mac or phone. From **+ → Chat memory → Import memory**, the current direct chat is already selected.
+1. Open **Settings → Bots → Import memory** on Mac or phone. From **Chat tools → Chat memory → Import memory**, the current direct chat is already selected.
 2. Choose **Copy prompt** in RGOS. Paste the prompt into the other assistant, then paste its answer back into RGOS. You can also paste your own list. Use one fact per line. Remove anything you don’t want a bot to use. Check dates, names and amounts.
 3. For saved notes, use **Add files** or drop up to 10 UTF-8 `.txt` or `.md` files into the panel (256 KB total per selection). RGOS appends their text to the draft. Keep each fact on a separate line. Markdown headings and table rows count as notes. RGOS removes list, task, quote and heading markers, turns tabs into spaces and skips lines with no letters or numbers, such as rules and code fences. Your own notes carry no assistant label. Choose a source to add one. File names stay on the device.
 4. Choose **Edit notes** to correct, remove or categorize individual lines. RGOS splits up to 240 lines into batches of up to 24 notes and 8,000 characters. Keep each note within 500 characters and choose up to eight direct chats. A repeated note names the earlier row. RGOS does not decline a note for its wording.
 5. **Review import** sends the selected lines in the current batch to your private worker. Check the bots, future model access and connected memory destinations. **Add to memory** saves each new note as its own message. No model runs during import. If a chat has an Optimal Engine connection, this also submits its new notes to that private workspace. The receipt distinguishes confirmed saves from unconfirmed ones.
 6. Select **Next batch** to review the next group. Your bot choices carry over. Closing the panel discards outstanding batches and keeps confirmed notes.
-7. In each receiving chat, choose **+ → Chat memory → Show → Imported notes**. Search by text or category. Follow a note back to its message, or exclude it and its linked replies from future recall. Each chat has an independent copy.
+7. In each receiving chat, choose **Chat tools → Chat memory → Show → Imported notes**. Search by text or category. Follow a note back to its message, or exclude it and its linked replies from future recall. Each chat has an independent copy.
 
 The worker holds an unapproved review in memory for up to three minutes. Changing destinations or permissions requires a fresh review. Repeating a note skips existing imports in that chat, even excluded copies, after normalizing capitalization, spacing and Unicode. Check for paraphrases yourself. An interrupted save can leave local messages without a confirmed engine receipt. Check the destination before taking further action.
 
@@ -26,7 +26,7 @@ Imports use normal chat history, access controls and exclusions. They can influe
 
 Open **Message actions → Chat memory sources** to see links to recent chat messages, earlier matches and referenced exchanges in the last successful answer step. Only message identifiers are recorded. Source links open the original message, even when just an excerpt was used. Old replies have no retroactive record. Specialized reviews, image questions and task-board assignments use separate inputs. The list is not a record of model reasoning, tools, private profiles or external workspace data.
 
-In **+ → Chat memory**, search your messages and explicit remember requests, inspect the latest 200 verified receipts on the currently configured route, or manage excluded exchanges. A receipt reports a past save. Exclusion changes future recall and leaves the transcript and connected copies intact. To correct outdated details, write a new correction, check the draft and send it. Fact, preference and process choices format a normal Remember request. They do not create another knowledge store.
+In **Chat tools → Chat memory**, search your messages and explicit remember requests, inspect the latest 200 verified receipts on the currently configured route, or manage excluded exchanges. A receipt reports a past save. Exclusion changes future recall and leaves the transcript and connected copies intact. To correct outdated details, write a new correction, check the draft and send it. Fact, preference and process choices format a normal Remember request. They do not create another knowledge store.
 
 ## What works today
 

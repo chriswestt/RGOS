@@ -24,9 +24,32 @@ export function canOpenPage(m: Message) {
   return !!m.botId && m.status === 'done' && !m.clarification && !!m.text.trim()
 }
 
-// Surface documents in the transcript without turning short answers into cards.
-export function isPage(m: Message) {
-  return canOpenPage(m) && (/^\s*#{1,3}\s+\S/.test(m.text) || m.text.length >= 800)
+// Formatting alone (especially headings and lists) says little about intent.
+// Only a request from this exchange can turn a shorter answer into a document.
+const deliverable =
+  /\b(?:scripts?|screenplays?|(?:email|ad|sales|landing page|website|marketing|social(?: media)?) copy|emails?|newsletters?|articles?|blog posts?|proposals?|reports?|briefs?|memos?|documents?|pages?|checklists?|templates?|contracts?|spreadsheets?|decks?|presentations?|press releases?|captions?|outlines?|deliverables?|files?|pdfs?|docx|csv)\b/i
+const create =
+  /\b(?:write|compose|draft|prepare|create|generate|build|produce|rewrite|design|make|give me|send me|return|put together|turn .{1,60} into|i (?:need|want))\b/i
+export function isPage(m: Message, request?: Message) {
+  if (!canOpenPage(m) || m.handoffTo || m.appRequest || m.avatarReview || m.botRemoval) return false
+  const prompt = request?.runId === m.runId && !request.botId ? request.text.trim() : ''
+  if (
+    /\b(?:in (?:the )?chat|no pages?|don['’]t (?:make|create|use) (?:a )?page|reply inline)\b/i.test(prompt)
+  )
+    return false
+  if (m.text.length >= 4000) return true
+  if (!prompt) return false
+  const start = prompt.slice(0, 500).split(/\n\s*\n/, 1)[0]
+  if (/\b(?:as a page|in a document|as a document)\b/i.test(start)) return true
+  if (/\b(?:don't|do not|without|never) (?:write|create|make|draft|produce|send|generate)\b/i.test(start))
+    return false
+  const item = deliverable.exec(start)
+  if (!item) return false
+  const before = start.slice(0, item.index)
+  return (
+    /^(?:please )?(?:an? |the |new |content |video |short |reel |youtube |instagram ){0,4}$/i.test(before) ||
+    create.test(before.slice(-120))
+  )
 }
 
 export type PagePart = { title: string; range?: QuoteRange; id: string; gap: string }

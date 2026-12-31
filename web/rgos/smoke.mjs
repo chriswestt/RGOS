@@ -46,7 +46,7 @@ const runtime = createRuntime({
 const server = createApp({
   runtime,
   push: { publicKey: null },
-  computer: { status: async () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
   subscriptions: {
     status: async () => ({
       canLaunch: false,
@@ -184,7 +184,7 @@ try {
     .waitFor()
   await portrait()
   await btn('Shared computer').click()
-  await p.getByRole('heading', { name: 'Orgo', exact: true }).waitFor()
+  await p.getByRole('heading', { name: 'Computer', exact: true }).waitFor()
   await p.getByText('Connect your shared computer', { exact: true }).waitFor()
   await p.keyboard.press('Escape')
   await p.setViewportSize({ width: 1280, height: 780 })
@@ -209,7 +209,7 @@ try {
       value: { writeText: async (text) => (window.copied = text) },
     })
   })
-  await focused.getByRole('button', { name: 'Message actions' }).click()
+  await focused.getByRole('button', { name: 'Message actions' }).press('Enter')
   await menuItem('Copy private message link').click()
   const weeklyLink = await p.evaluate(() => window.copied)
   assert.equal(weeklyLink, p.url())

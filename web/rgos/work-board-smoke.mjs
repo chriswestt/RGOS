@@ -113,7 +113,7 @@ try {
   const notes = input('Evidence or note')
   const save = button('Save status')
   const open = async (label = 'Private board') => {
-    await button('More actions', page).tap()
+    await button('Chat tools', page).tap()
     await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText(label)
@@ -167,7 +167,7 @@ try {
   await page.goto(origin + '/n/' + threadId)
   await field.fill(unsent)
   // Sharing with another installation is absent. Chat memory and bot collaboration remain.
-  await button('More actions', page).tap()
+  await button('Chat tools', page).tap()
   await expect(page.getByRole('menuitem', { name: 'Team knowledge' })).toHaveCount(0)
   await expect(page.getByRole('menuitem', { name: 'Chat memory' })).toBeVisible()
   await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()

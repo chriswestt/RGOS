@@ -26,7 +26,7 @@ const server = createApp({
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
   push: { publicKey: null },
   phone: { active: () => false, action: () => ({ state: 'missing' }) },
-  computer: { status: () => ({ configured: false, state: 'unconfigured' }) },
+  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
   subscriptions: {
     status: () => ({
       canLaunch: false,
@@ -203,13 +203,13 @@ try {
     await expect(field).toBeEditable()
     await expect(field).toHaveValue('')
     await menuCheck(button('Message actions').first(), 'message-actions')
-    await menuCheck(button('Share chat'), 'share')
-    await openMenu(button('Share chat'))
+    await menuCheck(button('Chat tools'), 'share')
+    await openMenu(button('Chat tools'))
     await choose('Chat files')
     await expect(dialog).toHaveAccessibleName('Chat files')
     await inspect('chat-files')
     await close()
-    await expect(button('Share chat')).toBeFocused()
+    await expect(button('Chat tools')).toBeFocused()
     await menuCheck(button('Model for this message'), 'model')
     await menuCheck(button('More actions'), 'more')
     await reach(field)
@@ -227,12 +227,12 @@ try {
       // The second open often mounts synchronously after the lazy import.
       // In both cases the menu item disappears before the dialog closes.
       for (let attempt = 0; attempt < 2; attempt++) {
-        const more = button('More actions')
+        const more = button('Chat tools')
         await openMenu(more)
         await choose(action)
         await expect(dialog).toHaveAccessibleName(title || action)
         if (action === 'Shared computer')
-          await dialog.getByRole('heading', { name: 'Orgo', exact: true }).waitFor()
+          await dialog.getByRole('heading', { name: 'Computer', exact: true }).waitFor()
         await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true)
         if (!attempt) await inspect(action.replaceAll(' ', '-'))
         await close()
@@ -282,7 +282,7 @@ try {
     await close()
     // A composer tool has its own modal. Workspace shortcuts must not
     // mount another dialog behind it or discard the draft by changing chats.
-    await openMenu(button('More actions'))
+    await openMenu(button('Chat tools'))
     await choose('Draw')
     await expect(dialog).toHaveAccessibleName('Draw')
     for (const key of ['Control+,', 'Control+k', 'Control+2']) {

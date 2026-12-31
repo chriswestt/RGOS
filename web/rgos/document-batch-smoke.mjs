@@ -234,7 +234,7 @@ try {
       /redacted-note|private-note|private\.txt|omit-this|unknown bytes|XXX/,
     )
     const open = async () => {
-      await button('More actions').click()
+      await button('Chat tools').click()
       await page.getByRole('menuitem', { name: 'Read a document' }).click()
       await expect(page.getByRole('dialog', { name: 'Read a document' })).toBeVisible()
     }

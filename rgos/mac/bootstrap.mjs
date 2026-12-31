@@ -46,21 +46,7 @@ function configure() {
       vaultKey,
       COMPOSIO_API_KEY: key,
       RGOS_COMPOSIO_USER_ID: user,
-      ORGO_API_KEY: computerKey,
-      RGOS_ORGO_COMPUTER_ID: computerId,
     } = JSON.parse(input)
-    if (computerKey !== undefined || computerId !== undefined) {
-      if (
-        typeof computerKey !== 'string' ||
-        !/^sk_[!-~]{1,2045}$/.test(computerKey) ||
-        typeof computerId !== 'string' ||
-        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(computerId)
-      )
-        throw Error()
-      // Only the worker starting in this process can consume this pair,
-      // exactly once. Even a subprocess inheriting process.env never gets it.
-      process.once('rgos:orgo', (receive) => receive({ key: computerKey, id: computerId }))
-    }
     if (vaultKey) process.once('rgos:vault', receive => receive(vaultKey))
     connect(channel)
     if (key === undefined && user === undefined) return

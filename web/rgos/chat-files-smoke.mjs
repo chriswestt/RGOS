@@ -228,7 +228,7 @@ try {
     const filter = dialog.getByRole('combobox', { name: 'Filter by date' })
     const draft = page.getByLabel('Message', { exact: true })
     const open = async () => {
-      const share = btn('Share chat', page)
+      const share = btn('Chat tools', page)
       if (mobile) await click(share)
       else await share.press('Enter')
       const menu = page.getByRole('menuitem', { name: 'Chat files', exact: true })

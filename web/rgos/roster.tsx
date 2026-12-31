@@ -251,7 +251,7 @@ export function RosterList({
             onClick={() => visit(t.id)}
           >
             <span className="portrait">
-              <Portrait thread={t} bots={state.bots} size={expanded ? 38 : 36} />
+              <Portrait thread={t} bots={state.bots} size={expanded ? 32 : 30} />
               {pinned && <Pin className="pinned" size={15} />}
               {running && <i aria-label="Working" className="busy-ring" />}
               {!running && !!queued && <Clock3 size={16} className="queued" aria-hidden />}

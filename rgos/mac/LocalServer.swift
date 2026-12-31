@@ -36,8 +36,6 @@ final class LocalServer {
     private var worker: Process?
     private let client: URLSession
     private let settings: any SettingsStore
-    private let orgo: (any OrgoStore)?
-    private(set) var orgoUnavailable = false
     private(set) var settingsUnavailable = false
     private(set) var history = [String]()
     var ownsServer: Bool { worker?.isRunning == true }
@@ -49,7 +47,7 @@ final class LocalServer {
     var taskAlert: ((TaskEvent) -> Void)?
 
     init(resources: URL, home: URL, settings: any SettingsStore,
-         orgo: (any OrgoStore)? = nil, port: Int = 4317) {
+         port: Int = 4317) {
         self.resources = resources
         let marker = resources.appendingPathComponent("dist/rgos-build.txt")
         if let value = try? String(contentsOf: marker, encoding: .utf8),
@@ -60,7 +58,6 @@ final class LocalServer {
         }
         self.home = home
         self.settings = settings
-        self.orgo = orgo
         self.port = port
         self.url = URL(string: "http://127.0.0.1:\(port)")!
         let config = URLSessionConfiguration.ephemeral
@@ -102,19 +99,6 @@ final class LocalServer {
         do {
             try await settings.save(value)
         } catch {
-            if restart { try? await start() }
-            throw error
-        }
-        if restart { try await start() }
-    }
-
-    func configureOrgo(_ value: OrgoSettings?) async throws {
-        guard let orgo else { throw OrgoSettings.Problem.keychain }
-        let restart = ownsServer
-        guard restart || value == nil else { throw Composio.Problem.existing }
-        if restart { try await stop() }
-        do { try await orgo.save(value) }
-        catch {
             if restart { try? await start() }
             throw error
         }
@@ -180,15 +164,6 @@ final class LocalServer {
         } catch {
             settingsUnavailable = true
             record("Composio settings unavailable")
-        }
-        orgoUnavailable = false
-        do {
-            if let computer = try await orgo?.load() {
-                startup.merge(computer.fields) { _, new in new }
-            }
-        } catch {
-            orgoUnavailable = true
-            record("Orgo settings unavailable")
         }
         // A fresh frame prefix goes through the same bounded, one-shot stdin
         // as the optional settings. Neither appears in argv or the environment.

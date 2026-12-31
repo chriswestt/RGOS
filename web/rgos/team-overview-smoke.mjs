@@ -126,7 +126,7 @@ try {
       })
   }
   const open = async () => {
-    await button('More actions', page).tap()
+    await button('Chat tools', page).tap()
     await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
     await expect(dialog).toContainText('Private board')
   }

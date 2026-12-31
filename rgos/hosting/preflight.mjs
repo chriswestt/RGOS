@@ -149,7 +149,7 @@ async function main() {
   requireSafe(state.isDirectory() && state.uid === process.getuid() && !(state.mode & 0o077))
   const env = readWorker(join(credentials, 'worker.env'))
   for (const name of Object.keys(process.env)) {
-    if (/^(RGOS_|ORGO_|COMPOSIO_)/.test(name)) delete process.env[name]
+    if (/^(RGOS_|COMPOSIO_)/.test(name)) delete process.env[name]
   }
   delete process.env.CREDENTIALS_DIRECTORY
   Object.assign(process.env, env, { RGOS_DATA_DIR: join(home, 'data') })
