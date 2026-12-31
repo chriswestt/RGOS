@@ -13,6 +13,7 @@ const comparison = { models, writer: 'chatgpt' }
 const fail = (code) => {
   throw Object.assign(Error('synthetic provider'), { code })
 }
+const work = (prompt) => JSON.parse(prompt.split('\nReturned work: ')[1].split('\n')[0])
 
 async function fixture(t, run) {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-comparison-recall-'))
@@ -129,75 +130,120 @@ function linked(threadId, workspace, calls) {
   }
 }
 
-for (const change of ['exclusion', 'permission']) {
-  test('a source ' + change + ' protects writer retries and later comparison reuse', async (t) => {
-    const gate = Promise.withResolvers()
-    let held = true
-    const writers = []
-    const f = await fixture(t, async (id, prompt) => {
-      if (!prompt.endsWith('Aerostat options?')) return 'Acknowledged'
-      if (!prompt.includes('Returned work: []')) {
-        writers.push(prompt)
-        return writers.length === 1 ? gate.promise : 'Merged marker5701'
-      }
-      if (id === 'chatgpt' && held) fail('quota')
-      return prompt.includes('marker5701') ? 'From earlier evidence marker5701' : 'No note'
-    })
-    let app = f.app
-    const bob = await app.action({ type: 'createBot', name: 'Bob', order: models })
-    const { threadId } = await app.action({
-      type: 'createGroup',
-      title: 'Team',
-      botIds: [f.botId, bob.botId],
-    })
-    const ada = { threadId, botId: f.botId }
-    const source = await f.send('Aerostat costs marker5701', undefined, { threadId, botId: bob.botId })
-    const restrict = (on) =>
-      app.action(
-        change === 'exclusion'
-          ? { type: 'setRecall', runId: source.runId, excluded: on }
-          : { type: 'updateBot', botId: bob.botId, name: 'Bob', order: on ? ['claude'] : models },
-      )
-    // Exercise both recent and much older context. The source is absent
-    // from the second branch's retry prompt and can survive in the first.
-    if (change === 'exclusion') await f.age(ada)
-    const initial = await f.send('Aerostat options?', comparison, ada)
-    assert.equal(initial.status, 'paused')
-    assert.match(initial.prompt, /marker5701/)
-    const resume = async () => {
-      await app.action({ type: 'resume', runId: initial.runId })
-      await flush()
-      return app.taskDetails(initial.runId).status
+test('a source exclusion protects writer retries and later comparison reuse', async (t) => {
+  const gate = Promise.withResolvers()
+  let held = true
+  const writers = []
+  const f = await fixture(t, async (id, prompt) => {
+    if (!prompt.endsWith('Aerostat options?')) return 'Acknowledged'
+    if (!prompt.includes('Returned work: []')) {
+      writers.push(prompt)
+      return writers.length === 1 ? gate.promise : 'Merged marker5701'
     }
-    held = false
-    await restrict(true)
-    app = f.open()
-    assert.equal(await resume(), 'paused')
-    assert.doesNotMatch(f.last(), /marker5701/)
-    assert.equal(writers.length, 0)
-    await restrict(false)
-    assert.equal(await resume(), 'working')
-    assert.match(writers[0], /From earlier evidence marker5701/)
-    await restrict(true)
-    gate.resolve('Withhold this result')
-    await flush()
-    assert.equal(app.taskDetails(initial.runId).status, 'paused')
-    assert.equal(
-      (await app.snapshot()).messages.some((m) => m.text === 'Withhold this result'),
-      false,
-    )
-    await restrict(false)
-    assert.equal(await resume(), 'done')
-    assert.equal(writers.length, 2)
-    const replyTo = (await app.snapshot()).messages.find((m) => m.text === 'Merged marker5701').id
-    assert.match((await f.send('Follow up', undefined, ada)).prompt, /Merged marker5701/)
-    await restrict(true)
-    assert.doesNotMatch((await f.send('Latest?', undefined, ada)).prompt, /marker5701/)
-    await assert.rejects(f.send('Quote it', comparison, { ...ada, replyTo }), /excluded|cannot access/)
-    await restrict(false)
-    assert.match((await f.send('Latest?', undefined, ada)).prompt, /Merged marker5701/)
+    if (id === 'chatgpt' && held) fail('quota')
+    return prompt.includes('marker5701') ? 'From earlier evidence marker5701' : 'No note'
   })
-}
+  let app = f.app
+  const bob = await app.action({ type: 'createBot', name: 'Bob', order: models })
+  const { threadId } = await app.action({
+    type: 'createGroup',
+    title: 'Team',
+    botIds: [f.botId, bob.botId],
+  })
+  const ada = { threadId, botId: f.botId }
+  const source = await f.send('Aerostat costs marker5701', undefined, { threadId, botId: bob.botId })
+  const restrict = (excluded) => app.action({ type: 'setRecall', runId: source.runId, excluded })
+  // Age the source so that both branches reach it through older recall. It
+  // is absent from the second branch's retry prompt and can survive in the first.
+  await f.age(ada)
+  const initial = await f.send('Aerostat options?', comparison, ada)
+  assert.equal(initial.status, 'paused')
+  assert.match(initial.prompt, /marker5701/)
+  const resume = async () => {
+    await app.action({ type: 'resume', runId: initial.runId })
+    await flush()
+    return app.taskDetails(initial.runId).status
+  }
+  held = false
+  await restrict(true)
+  app = f.open()
+  assert.equal(await resume(), 'paused')
+  assert.doesNotMatch(f.last(), /marker5701/)
+  assert.equal(writers.length, 0)
+  await restrict(false)
+  assert.equal(await resume(), 'working')
+  assert.match(writers[0], /From earlier evidence marker5701/)
+  await restrict(true)
+  gate.resolve('Withhold this result')
+  await flush()
+  assert.equal(app.taskDetails(initial.runId).status, 'paused')
+  assert.equal(
+    (await app.snapshot()).messages.some((m) => m.text === 'Withhold this result'),
+    false,
+  )
+  await restrict(false)
+  assert.equal(await resume(), 'done')
+  assert.equal(writers.length, 2)
+  const replyTo = (await app.snapshot()).messages.find((m) => m.text === 'Merged marker5701').id
+  assert.match((await f.send('Follow up', undefined, ada)).prompt, /Merged marker5701/)
+  await restrict(true)
+  assert.doesNotMatch((await f.send('Latest?', undefined, ada)).prompt, /marker5701/)
+  await assert.rejects(f.send('Quote it', comparison, { ...ada, replyTo }), /excluded|cannot access/)
+  await restrict(false)
+  assert.match((await f.send('Latest?', undefined, ada)).prompt, /Merged marker5701/)
+})
+
+test('another bot’s model change neither hides its turn from a comparison nor blocks the writer', async (t) => {
+  let held = true
+  const calls = []
+  const f = await fixture(t, async (id, prompt) => {
+    if (!/Aerostat options\?$|Quote it$/.test(prompt)) return 'Acknowledged'
+    calls.push({ id, prompt })
+    if (!prompt.includes('Returned work: []')) return 'Merged marker5701'
+    if (id === 'chatgpt' && held) fail('quota')
+    return prompt.includes('marker5701') ? 'From earlier evidence marker5701' : 'No note'
+  })
+  let app = f.app
+  const bob = await app.action({ type: 'createBot', name: 'Bob', order: models })
+  const { threadId } = await app.action({
+    type: 'createGroup',
+    title: 'Team',
+    botIds: [f.botId, bob.botId],
+  })
+  const ada = { threadId, botId: f.botId }
+  await f.send('Aerostat costs marker5701', undefined, { threadId, botId: bob.botId })
+  const initial = await f.send('Aerostat options?', comparison, ada)
+  assert.equal(initial.status, 'paused')
+  assert.deepEqual(
+    calls.map((call) => call.id),
+    ['claude', 'chatgpt'],
+  )
+  held = false
+  // Bob loses the model the paused branch runs on. Ada still has it, so her
+  // comparison reads his turn and finishes on its two chosen models.
+  await app.action({ type: 'updateBot', botId: bob.botId, name: 'Bob', order: ['claude'] })
+  app = f.open()
+  await app.action({ type: 'resume', runId: initial.runId })
+  await flush()
+  assert.equal(app.taskDetails(initial.runId).status, 'done')
+  assert.deepEqual(
+    calls.slice(2).map((call) => call.id),
+    ['chatgpt', 'chatgpt'],
+  )
+  const [retry, writer] = calls.slice(2).map((call) => call.prompt)
+  assert.match(retry, /Aerostat costs marker5701/)
+  assert.equal(work(writer).length, 2)
+  assert.ok(work(writer).every((answer) => answer.text === 'From earlier evidence marker5701'))
+  const replyTo = (await app.snapshot()).messages.find((m) => m.text === 'Merged marker5701').id
+  assert.match((await f.send('Latest?', undefined, ada)).prompt, /Merged marker5701/)
+  const quoted = await f.send('Quote it', comparison, { ...ada, replyTo })
+  assert.equal(quoted.status, 'done')
+  assert.deepEqual(
+    calls.slice(4).map((call) => call.id),
+    ['claude', 'chatgpt', 'chatgpt'],
+  )
+  assert.ok(calls.slice(4).every((call) => /replying to this message.*Merged marker5701/.test(call.prompt)))
+})
 
 for (const workspace of ['ada', 'changed']) {
   test('a resumed writer validates its receipt against workspace ' + workspace, async (t) => {

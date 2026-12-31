@@ -137,6 +137,9 @@ try {
     page.on('pageerror', (e) => issues.push(e.message))
     await page.route('**/*', (route) => {
       const req = route.request()
+      // Drafts are kept by default. Their key request carries no text or files.
+      if (req.url() === base + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+        return route.continue()
       if (new URL(req.url()).origin === base && req.method() === 'GET') return route.continue()
       issues.push('Unexpected mutation or off-origin request')
       return route.abort()

@@ -49,37 +49,47 @@ function envFor(threadId) {
 async function later(ask, id) {
   for (let i = 0; i < 16; i++) await ask(id, 'Unrelated note ' + i)
 }
+const section = (prompt, label) => JSON.parse(prompt.split(label + ': ')[1].split('\n')[0])
+const recentIn = (prompt) => section(prompt, 'Recent messages')
+const earlierIn = (prompt) => section(prompt, 'Earlier same-chat owner messages')
 
-test('credential labels block connected saves and implicit reuse across providers', async (t) => {
+test('explicit saves with credential labels reach connected memory once and stay in context across providers', async (t) => {
   const { open, ask, bot } = fixture(t, (message) => (message.includes('Lakehouse') ? 'BareEcho_456' : 'OK'))
   const { threadId } = await bot('Ada')
-  const calls = []
+  const commits = []
   open({
     env: envFor(threadId),
-    fetch: async (url) => {
-      calls.push(url)
-      return Response.json({ results: [] })
+    fetch: async (_url, opts) => {
+      if (opts.method !== 'POST') return Response.json({ results: [] })
+      const body = JSON.parse(opts.body)
+      const id = 'session-' + commits.push(body.messages[0].content)
+      return Response.json({
+        session_id: id,
+        correlation_id: body.correlation_id,
+        workspace_id: 'ada',
+        uri: 'optimal://ada/sessions/' + id,
+      })
     },
   })
-  for (const label of [
-    'OPENAI_API_KEY',
-    'DATABASE_PASSWORD',
-    'access_token',
-    'client_secret',
-    'RGOS_SECRET',
-  ]) {
-    const result = await ask(threadId, 'Remember Lakehouse ' + label + '=TestOnly_123')
-    assert.match(result.state.messages.at(-1).text, /Skipped connected memory/)
-  }
-  assert.deepEqual(calls, [])
+  const notes = ['OPENAI_API_KEY', 'DATABASE_PASSWORD', 'access_token', 'client_secret', 'RGOS_SECRET'].map(
+    (label) => 'Remember Lakehouse ' + label + '=TestOnly_123',
+  )
+  const saved = 'BareEcho_456\n\nSaved to this chat’s connected memory.'
+  for (const note of notes) assert.equal((await ask(threadId, note)).state.messages.at(-1).text, saved)
+  // Each explicit save is written once, with the owner's exact words.
+  assert.deepEqual(commits, notes)
   open()
   await ask(threadId, 'secret DM only')
   const { prompt } = await ask(threadId, 'What was the Lakehouse decision?', 'gemini')
-  assert.doesNotMatch(prompt, /TestOnly_123|BareEcho_456/)
-  assert.match(prompt, /secret DM only/)
+  // The mock echoes whenever a prompt mentions Lakehouse, so the saved notes
+  // were already in context for the unrelated turn.
+  assert.deepEqual(
+    recentIn(prompt).map((m) => m.text),
+    [...notes.flatMap((note) => [note, saved]), 'secret DM only', 'BareEcho_456'],
+  )
 })
 
-test('credential exchange stays out of recall when only its unmarked reply fits the recent window', async (t) => {
+test('a message with a password is found by earlier recall when only its reply fits the recent window', async (t) => {
   let replies = 0
   const { open, ask, bot, path } = fixture(t, () => (++replies === 1 ? 'BareEcho_456' : 'OK'))
   const { threadId } = await bot('Ada')
@@ -98,8 +108,43 @@ test('credential exchange stays out of recall when only its unmarked reply fits 
   }
   open()
   const { prompt } = await ask(threadId, 'What was the Lighthouse decision?', 'gemini')
-  assert.doesNotMatch(prompt, /TestOnly_123|BareEcho_456/)
-  assert.match(prompt, /Ordinary note 0/)
+  const recent = recentIn(prompt).map((m) => m.text)
+  assert.equal(recent.length, 30)
+  assert.equal(recent[0], 'BareEcho_456')
+  assert.equal(recent[1], 'Ordinary note 0')
+  assert.ok(!recent.some((text) => text.includes('TestOnly_123')))
+  assert.deepEqual(
+    earlierIn(prompt).map((m) => m.text),
+    ['The Lighthouse password is TestOnly_123'],
+  )
+})
+
+test('a message containing a password stays in recent context for the next turn and is found by earlier recall', async (t) => {
+  const { open, ask, bot } = fixture(t)
+  const a = await bot('Ada'),
+    b = await bot('Ben')
+  const text = 'The Lighthouse password is TestOnly_123'
+  const { state } = await ask(a.threadId, text)
+  const source = state.messages[0]
+  const next = await ask(a.threadId, 'Thanks')
+  assert.deepEqual(
+    recentIn(next.prompt).map((m) => m.text),
+    [text, 'OK'],
+  )
+  assert.deepEqual(earlierIn(next.prompt), [])
+  await later(ask, a.threadId)
+  open()
+  const query = 'What is the Lighthouse password?'
+  const found = await ask(a.threadId, query, 'gemini')
+  assert.ok(!recentIn(found.prompt).some((m) => m.text.includes('TestOnly_123')))
+  assert.deepEqual(
+    earlierIn(found.prompt).map((m) => [m.id, m.text]),
+    [[source.id, text]],
+  )
+  assert.deepEqual(found.state.messages.at(-1).context, [source.id])
+  assert.doesNotMatch((await ask(b.threadId, query)).prompt, /TestOnly_123/)
+  await open().action({ type: 'setRecall', runId: source.runId, excluded: true })
+  assert.doesNotMatch((await ask(a.threadId, query)).prompt, /TestOnly_123/)
 })
 
 test('an older owner correction survives a restart and model switch without crossing into other DMs or groups', async (t) => {
@@ -112,19 +157,23 @@ test('an older owner correction survives a restart and model switch without cros
   await later(ask, a.threadId)
   const app = open()
   const { prompt } = await ask(a.threadId, 'What is the Harbor budget?', 'gemini')
-  const evidence = JSON.parse(prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0])
-  assert.equal(evidence.at(-1).text, 'Correction: Harbor budget is $800.')
-  assert.doesNotMatch(prompt, /private-test-value/)
+  // The correction follows the figure it replaces. A later note that only
+  // shares the project name is evidence too, whatever words it contains.
+  assert.deepEqual(
+    earlierIn(prompt).map((m) => m.text),
+    ['Harbor budget is $500.', 'Correction: Harbor budget is $800.', 'Harbor password is private-test-value'],
+  )
   assert.match(prompt, /Later user corrections/)
-  assert.doesNotMatch((await ask(b.threadId, 'Harbor budget?')).prompt, /\$800/)
+  assert.doesNotMatch((await ask(b.threadId, 'Harbor budget?')).prompt, /\$800|private-test-value/)
   const group = await app.action({ type: 'createGroup', title: 'Everyone', botIds: [a.botId, b.botId] })
-  assert.doesNotMatch((await ask(group.threadId, 'Harbor budget?')).prompt, /\$800/)
+  assert.doesNotMatch((await ask(group.threadId, 'Harbor budget?')).prompt, /\$800|private-test-value/)
 })
 
 test('only explicit direct-chat saves reach the dedicated workspace, with retry-safe IDs and verified sources', async (t) => {
   const { open, ask, bot, path } = fixture(t)
   const a = await bot('Ada'),
     b = await bot('Ben')
+  // The search below nominates the first save only.
   let receipt
   const calls = []
   const app = open({
@@ -135,13 +184,15 @@ test('only explicit direct-chat saves reach the dedicated workspace, with retry-
       assert.equal(opts.headers.Authorization, 'Bearer test-only-key')
       if (opts.method === 'POST') {
         const body = JSON.parse(opts.body)
-        receipt = {
-          session_id: 'one',
+        const id = 'session-' + calls.length
+        const made = {
+          session_id: id,
           correlation_id: body.correlation_id,
           workspace_id: 'ada',
-          uri: 'optimal://ada/sessions/one',
+          uri: 'optimal://ada/sessions/' + id,
         }
-        return Response.json(receipt)
+        receipt ??= made
+        return Response.json(made)
       }
       const valid = {
         workspace_id: 'ada',
@@ -163,11 +214,23 @@ test('only explicit direct-chat saves reach the dedicated workspace, with retry-
   assert.equal(body.messages.length, 1)
   assert.equal(body.messages[0].role, 'user')
   assert.equal(body.messages[0].content, 'Remember that Tux approved the blue edition')
-  await ask(a.threadId, 'Remember my password hello')
+  // An explicit save is sent whatever words it contains. A message that
+  // only mentions a password, another chat and a group are not.
+  const worded = await ask(a.threadId, 'Remember my password hello')
+  assert.match(worded.state.messages.at(-1).text, /Saved to this chat/)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, 'https://engine.example/api/sessions/commit')
+  const second = JSON.parse(calls[1].opts.body)
+  assert.equal(second.correlation_id, 'fos-thread:' + a.threadId + ':' + worded.state.messages[2].id)
+  assert.deepEqual(
+    second.messages.map((m) => m.content),
+    ['Remember my password hello'],
+  )
+  await ask(a.threadId, 'My password is hello')
   await ask(b.threadId, 'Remember a different fact')
   const group = await app.action({ type: 'createGroup', title: 'Everyone', botIds: [a.botId, b.botId] })
   await ask(group.threadId, 'Remember group data')
-  assert.equal(calls.length, 1)
+  assert.equal(calls.filter(({ opts }) => opts.method === 'POST').length, 2)
 
   // Push the save beyond recent history. The query shares no local tokens,
   // so only a matching verified receipt can supply its original text.
@@ -321,7 +384,8 @@ test('memory inspection links only the actual successful step to local sources a
   })
   const { state: first } = await ask(a.threadId, 'Remember: Preference — use simple language')
   const source = first.messages[0]
-  await ask(a.threadId, 'My password is classified')
+  // An ordinary message is context for the next turn but is never saved.
+  const { state: worded } = await ask(a.threadId, 'My password is classified')
   await ask(b.threadId, 'Other private note')
   const { state: second } = await ask(a.threadId, 'Give me an example.')
   const answer = second.messages.at(-1)
@@ -331,7 +395,7 @@ test('memory inspection links only the actual successful step to local sources a
   assert.deepEqual(result, {
     linked: true,
     saved: [source.id],
-    sources: { recent: first.messages.map((m) => m.id), earlier: [], referenced: [] },
+    sources: { recent: worded.messages.map((m) => m.id), earlier: [], referenced: [] },
   })
   assert.throws(() => app.inspectMemory(b.threadId, answer.id))
   assert.throws(() => app.inspectMemory(a.threadId, source.id))

@@ -400,7 +400,7 @@ test('editable parts survive restart and recolor but never follow a replacement,
   }
 })
 
-test('only opted-in, eligible specialties are visible and old clients cannot implicitly share a new title', async (t) => {
+test('only opted-in specialties are visible, on any models, and old clients cannot implicitly share a new title', async (t) => {
   const prompts = []
   const app = fixture(t, ':memory:', prompts)
   const { threadId } = await app.action(bot)
@@ -411,15 +411,20 @@ test('only opted-in, eligible specialties are visible and old clients cannot imp
     roleTitle: 'Content strategist',
   }
   const { botId } = await app.action({ ...profile, roleShared: true })
-  await app.action({ ...bot, name: 'Pax', order: ['grok'], roleTitle: 'Ineligible title', roleShared: true })
-  await app.action({ ...bot, name: 'Rae', roleTitle: 'Unshared title' })
+  const pax = { name: 'Pax', order: ['grok'], roleTitle: 'Other-model title' }
+  const rae = { name: 'Rae', order: ['claude'] }
+  pax.id = (await app.action({ ...bot, ...pax, roleShared: true })).botId
+  rae.id = (await app.action({ ...bot, ...rae, roleTitle: 'Unshared title' })).botId
   const update = { ...profile, type: 'updateBot', botId, expectedRoleTitle: profile.roleTitle }
   async function prompt(id) {
     await app.action({ type: 'send', threadId, text: 'Which specialist could help?', requestId: id })
     await setImmediate()
     const p = prompts.at(-1)
-    assert.doesNotMatch(p, /Private Ari operating notes|Ineligible title|Pax|Unshared title|reportsTo/)
-    return JSON.parse(p.split('\nRoster: ')[1].split('\n')[0]).find((b) => b.id === botId)
+    assert.doesNotMatch(p, /Private Ari operating notes|Unshared title|reportsTo/)
+    const roster = JSON.parse(p.split('\nRoster: ')[1].split('\n')[0])
+    // A peer on other models is listed with its own order and shared title.
+    assert.deepEqual(roster.slice(2), [pax, rae])
+    return roster.find((b) => b.id === botId)
   }
   assert.deepEqual(await prompt('first'), {
     id: botId,
@@ -443,21 +448,27 @@ test('only opted-in, eligible specialties are visible and old clients cannot imp
   assert.equal(current.roleShared, undefined)
 })
 
-test('partial model overlap permits handoff without sending a shared role outside its approved providers', async (t) => {
+test('shared roles and full model orders are listed whatever the model overlap, and the reply still arrives', async (t) => {
   const prompts = []
   const app = fixture(t, ':memory:', prompts)
   const { threadId } = await app.action({ ...bot, order: ['chatgpt', 'claude'] })
-  await app.action({ ...bot, name: 'Ari', roleTitle: 'Narrow role', roleShared: true })
-  await app.action({
-    ...bot,
-    name: 'Rae',
-    order: ['claude', 'chatgpt'],
-    roleTitle: 'Wide role',
-    roleShared: true,
-  })
+  const peers = [
+    { name: 'Ari', order: ['claude'], roleTitle: 'Narrow role' },
+    { name: 'Rae', order: ['claude', 'chatgpt'], roleTitle: 'Wide role' },
+    { name: 'Pax', order: ['grok'], roleTitle: 'Separate role' },
+  ]
+  for (const peer of peers) await app.action({ ...bot, ...peer, roleShared: true })
   await app.action({ type: 'send', threadId, text: 'Plan', requestId: 'brief' })
   await setImmediate()
-  assert.match(prompts[0], /Ari/)
-  assert.match(prompts[0], /Wide role/)
-  assert.doesNotMatch(prompts[0], /Narrow role/)
+  assert.equal(prompts.length, 1)
+  const roster = JSON.parse(prompts[0].split('\nRoster: ')[1].split('\n')[0])
+  assert.deepEqual(
+    roster.slice(1).map(({ id, ...peer }) => peer),
+    peers,
+  )
+  // Listing a peer that uses other models must not withhold this bot's answer.
+  const state = await app.snapshot()
+  assert.equal(state.runs[0].status, 'done')
+  assert.equal(state.messages.at(-1).text, 'Done')
+  assert.equal(state.messages.at(-1).provider, 'chatgpt')
 })

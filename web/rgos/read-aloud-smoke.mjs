@@ -126,6 +126,10 @@ try {
   page.setDefaultTimeout(6500)
   page.on('pageerror', (error) => errors.push(error.message))
   await page.context().route('**/*', (route) => {
+    // Drafts are kept by default. Their key request carries no text or files.
+    const sent = route.request()
+    if (sent.url() === origin + '/api/draft-recovery' && sent.postData() === '{"action":"unlock"}')
+      return route.continue()
     if (new URL(route.request().url()).origin === origin && route.request().method() === 'GET')
       return route.continue()
     errors.push('Unexpected request')

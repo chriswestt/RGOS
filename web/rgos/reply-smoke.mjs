@@ -8,15 +8,19 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 
 const listeners = new Set()
+// The last steps make the provider fail outright or ask for a later retry.
+let outcome = 'ok'
+const prompts = []
 const runtime = createRuntime({
   path: ':memory:',
   memoryOptions: { env: {} },
   availability: async () => Object.fromEntries(PROVIDERS.map((id) => [id, { ready: true }])),
-  runWithFallback: async ([provider]) => ({
-    provider,
-    text: 'Fixture answer via ' + provider + '.',
-    attempts: [],
-  }),
+  runWithFallback: async ([provider], prompt) => {
+    prompts.push(prompt)
+    if (outcome === 'fail') throw Error('Fixture failure')
+    if (outcome === 'pause') throw Object.assign(Error(), { code: 'transient' })
+    return { provider, text: 'Fixture answer via ' + provider + '.', attempts: [] }
+  },
   onChange: () => listeners.forEach((fn) => fn()),
 })
 const server = createApp({
@@ -190,9 +194,151 @@ try {
   await expect(article).toHaveCount(6)
   await btn('Alice', page.locator('.roster')).click()
   await expect(field).toHaveValue('Private new draft')
+  // A failed request offers Send again on the failed answer and in the
+  // owner's menu. One press starts one new task for the same bot and model.
+  const again = (root) => btn('Send again', root)
+  const posts = []
+  const record = (route) => {
+    posts.push(route.request().postDataJSON())
+    return route.continue()
+  }
+  const runCount = async () => (await runtime.snapshot()).runs.length
+  const fail = async (data) => {
+    outcome = 'fail'
+    const { runId } = await runtime.action({ type: 'send', threadId: group.threadId, ...data })
+    await expect
+      .poll(async () => (await runtime.snapshot()).runs.find((run) => run.id === runId).status)
+      .toBe('error')
+    outcome = 'ok'
+  }
+  const question = '@Bob Check the launch numbers.'
+  await fail({ text: question, model: 'gemini', requestId: 'fixture-failed' })
+  await btn('Project', page.locator('.roster')).click()
+  await expect(article).toHaveCount(8)
+  await expect(article.nth(7).locator('.msg')).toHaveText(
+    'Could not finish this step. Check the provider and try again.',
+  )
+  await expect(again(article.nth(7))).toBeVisible()
+  await expect(again()).toHaveCount(1)
+  await capture('send-again')
+  await open(4)
+  await expect(menu('Copy message')).toBeVisible()
+  await expect(menu('Send again')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await open(6)
+  await expect(menu('Send again')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await field.fill('Unsent note')
+  let runs = await runCount()
+  let asked = prompts.length
+  let resume
+  const waiting = new Promise((resolve) => {
+    resume = resolve
+  })
+  await page.route('**/api/action', async (route) => {
+    await waiting
+    return record(route)
+  })
+  const first = page.waitForRequest('**/api/action')
+  await again().click()
+  await first
+  try {
+    await expect(again()).toBeDisabled()
+  } finally {
+    resume()
+  }
+  await expect(article).toHaveCount(10)
+  await expect(article.nth(8).locator('.msg')).toHaveText(question)
+  await expect(article.nth(9).locator('.msg')).toContainText('Fixture answer via gemini.')
+  await page.unroute('**/api/action')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].type, 'send')
+  assert.equal(posts[0].text, question)
+  assert.equal(posts[0].botId, bob.botId)
+  assert.equal(posts[0].model, 'gemini')
+  assert.match(posts[0].requestId, /^[0-9a-f-]{36}$/)
+  assert.equal(await runCount(), runs + 1)
+  assert.equal(prompts.length, asked + 1)
+  assert(prompts.at(-1).includes('Check the launch numbers.'))
+  await expect(field).toHaveValue('Unsent note')
+  await expect(again()).toHaveCount(1)
+  await expect(again()).toBeEnabled()
+  await expect(page.locator('.compose-error')).toHaveCount(0)
+  // Several bots are reached again through the same names, with one button.
+  await fail({ text: '@everyone Name one risk.', requestId: 'fixture-everyone' })
+  await expect(article).toHaveCount(13)
+  await expect(again()).toHaveCount(2)
+  runs = await runCount()
+  asked = prompts.length
+  await page.route('**/api/action', record)
+  await again(article.nth(12)).click()
+  await expect(article).toHaveCount(16)
+  await expect(article.nth(15).locator('.msg')).toContainText('Fixture answer via')
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].text, '@everyone Name one risk.')
+  assert(!('botId' in posts[1]) && !('model' in posts[1]) && !('replyTo' in posts[1]))
+  assert.notEqual(posts[1].requestId, posts[0].requestId)
+  assert.equal(await runCount(), runs + 1)
+  assert.equal(prompts.length, asked + 2)
+  // A reply whose source left recall is handed back, never sent without it.
+  await fail({ text: '@Bob Expand on that.', replyTo: answer.id, requestId: 'fixture-reply' })
+  await expect(article).toHaveCount(18)
+  await expect(btn('Jump to quoted message from Alice', article.nth(16))).toBeVisible()
+  await runtime.action({ type: 'setRecall', runId: original.runId, excluded: true })
+  await expect(btn('Jump to quoted message from Alice', article.nth(16))).toHaveCount(0)
+  runs = await runCount()
+  await again(article.nth(17)).click()
+  await expect(page.locator('.compose-error')).toContainText('Send or clear your current message')
+  await expect(field).toHaveValue('Unsent note')
+  await field.fill('')
+  await again(article.nth(17)).click()
+  await expect(field).toHaveValue('@Bob Expand on that.')
+  await expect(page.locator('.compose-error')).toContainText('cannot be repeated as it was')
+  assert.equal(posts.length, 2)
+  assert.equal(await runCount(), runs)
+  await field.fill('')
+  // A paused task keeps Resume and Stop only. Once stopped, the owner's menu
+  // sends it again to this chat's bot and leaves the draft here alone.
+  await btn('Alice', page.locator('.roster')).click()
+  await expect(field).toHaveValue('Private new draft')
+  const direct = (await runtime.snapshot()).threads.find(
+    (thread) => !thread.group && thread.botIds[0] === alice.botId,
+  )
+  outcome = 'pause'
+  await runtime.action({
+    type: 'send',
+    threadId: direct.id,
+    text: 'Summarize the plan.',
+    requestId: 'fixture-paused',
+  })
+  await expect(btn('Resume', article.nth(1))).toBeVisible()
+  outcome = 'ok'
+  await expect(again()).toHaveCount(0)
+  await open(0)
+  await expect(menu('Copy message')).toBeVisible()
+  await expect(menu('Send again')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await btn('Stop', article.nth(1)).click()
+  await expect(article.nth(1).locator('.msg')).toHaveText('Stopped.')
+  await expect(again(article.nth(1))).toBeVisible()
+  runs = await runCount()
+  asked = prompts.length
+  await open(0)
+  await menu('Send again').click()
+  await expect(article).toHaveCount(4)
+  await expect(article.nth(3).locator('.msg')).toContainText('Fixture answer via')
+  await page.unroute('**/api/action')
+  assert.equal(posts.length, 4)
+  assert.deepEqual([posts[2].type, posts[3].type], ['stop', 'send'])
+  assert.equal(posts[3].text, 'Summarize the plan.')
+  assert(!('botId' in posts[3]))
+  assert.equal(await runCount(), runs + 1)
+  assert.equal(prompts.length, asked + 1)
+  assert(prompts.at(-1).includes('Summarize the plan.'))
+  await expect(field).toHaveValue('Private new draft')
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: quoted replies, independent drafts, source links, model and recipient, retry without duplication, recall exclusion and removal.',
+    'PASS: quoted replies, independent drafts, source links, model and recipient, retry without duplication, recall exclusion and removal, send again after a failed or stopped task.',
   )
 } finally {
   await browser?.close()

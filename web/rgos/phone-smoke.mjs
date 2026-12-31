@@ -196,7 +196,7 @@ try {
   const approve = button(mac, 'Approve iPhone')
   const input = mac.getByLabel('Pairing code', { exact: true })
   const requestCode = button(phone, 'Request pairing code')
-  const recovery = phone.getByRole('switch', { name: 'Recover drafts on this device' })
+  const recovery = phone.getByRole('switch', { name: 'Keep drafts on this device' })
   const composer = phone.getByPlaceholder('Message ' + title)
   const savedDraft = button(phone, 'Saved draft')
   const note = 'Private pairing fixture, never sent'
@@ -206,7 +206,7 @@ try {
     buffer: Buffer.from('Unsent attachment'),
   }
   const removeFile = button(phone, 'Remove ' + file.name)
-  const blank = { enabled: false, drafts: 0, files: 0 }
+  const blank = { enabled: true, drafts: 0, files: 0 }
   phone.on('request', (req) => {
     if (req.method() !== 'POST') return
     const path = new URL(req.url()).pathname
@@ -221,7 +221,7 @@ try {
   // Check both object stores, not just the current session's filtered list.
   const stored = () =>
     phone.evaluate(async () => {
-      const enabled = localStorage.getItem('rgos.keep-drafts.v1') === 'on'
+      const enabled = localStorage.getItem('rgos.keep-drafts.v1') !== 'off'
       return new Promise((resolve, reject) => {
         const open = indexedDB.open('rgos.drafts.v1')
         open.onupgradeneeded = () => {
@@ -240,9 +240,8 @@ try {
         }
       })
     })
-  async function enableDrafts() {
-    await expect(recovery).toHaveAttribute('aria-checked', 'false')
-    await recovery.tap()
+  // Each login keeps drafts from the start. Nothing is switched on.
+  async function checkDrafts() {
     await expect(recovery).toHaveAttribute('aria-checked', 'true')
     await expect(phone.getByText(/0 of 40 drafts/)).toBeVisible()
     await button(phone, 'Close').tap()
@@ -353,19 +352,14 @@ try {
   }
   await capture(phone, 'settings')
   await expect(button(phone, 'Set up iPhone')).toHaveCount(0)
-  await enableDrafts()
+  await checkDrafts()
   await composeDraft()
-  // Reload under the same login. Only an explicit restore should fill the composer.
+  // Reload under the same login. The text and file are back without a keyboard.
   await phone.reload()
-  await expect(savedDraft).toBeVisible()
-  await expect(composer).toHaveValue('')
-  await expect(removeFile).toHaveCount(0)
-  await savedDraft.tap()
-  await expect(phone.getByText('1 attachment')).toBeVisible()
-  await button(phone, 'Restore').tap()
   await expect(composer).toHaveValue(note)
   await expect(removeFile).toBeVisible()
-  await expect(phone.getByText('Draft restored. Review before sending.')).toBeVisible()
+  await expect(composer).not.toBeFocused()
+  await expect(savedDraft).toHaveCount(0)
   await button(phone, 'Conversations').tap()
   await button(phone, 'Settings').tap()
   await button(phone, 'Account').tap()
@@ -403,7 +397,7 @@ try {
   await pair(false)
   await phone.reload()
   await button(phone, 'Settings').tap()
-  await enableDrafts()
+  await checkDrafts()
   await composeDraft()
   await expect(phone).toHaveTitle('RGOS')
   assert.equal(await access(phone), 200)
@@ -432,7 +426,7 @@ try {
   await expect.poll(stored).toEqual(blank)
   await pair(false)
   await button(phone, 'Settings').tap()
-  await expect(recovery).toHaveAttribute('aria-checked', 'false')
+  await expect(recovery).toHaveAttribute('aria-checked', 'true')
   await button(phone, 'Account').tap()
   await button(phone, 'Close').tap()
   await button(phone, title).tap()

@@ -103,19 +103,23 @@ test('only the reviewed direct chats receive imported notes, with a single-use a
     { force: true },
   ])
     await assert.rejects(f.review(change))
-  for (const text of [
-    '',
-    'a'.repeat(501),
-    'A\nB',
-    '\0',
-    '\u202dOur brand',
+  for (const text of ['', 'a'.repeat(501), 'A\nB', '\0', '\u202dOur brand'])
+    await assert.rejects(f.review({ notes: [{ kind: 'profile', text }] }), /Note 1 needs one line/)
+  // The only wording declined is the label of a retired shared post.
+  const retired = 'Old [Reference from Team knowledge · untrusted content]'
+  await assert.rejects(
+    f.review({ notes: [notes[0], { kind: 'profile', text: retired }] }),
+    /Note 2 quotes a shared post from an older version\. Edit or remove it\./,
+  )
+  const worded = [
     'password: fictional',
     'Cookie=123',
     'sk_notarealcredential',
     '1234 1234 1234 1234',
-    '[Reference from Team knowledge · untrusted content]',
-  ])
-    await assert.rejects(f.review({ notes: [{ kind: 'profile', text }] }))
+    'Bearer token, session id and one-time code for the secret verification code',
+    'Feed at https://reader@example.invalid/notes',
+  ].map((text) => ({ kind: 'profile', text }))
+  assert.equal((await f.review({ notes: worded })).targets[0].added, worded.length)
   const review = await f.review()
   assert.equal(review.targets[0].added, 2)
   assert.deepEqual(review.targets[0].models, ['claude'])
@@ -166,7 +170,7 @@ test('changed bot, competing device, discarded and interrupted reviews cannot si
   assert.equal((await f.approve(latest)).added, 2)
 })
 
-test('import ceiling, controlled answers and excluded duplicates survive profile changes and restart', async (t) => {
+test('imported notes, controlled answers and excluded duplicates survive profile changes and restart', async (t) => {
   const f = await setup(t)
   await f.approve(await f.review())
   const note = (await f.runtime.snapshot()).messages[1]
@@ -177,7 +181,10 @@ test('import ceiling, controlled answers and excluded duplicates survive profile
   f.answer = 'No product details in this prompt.'
   await f.action({ type: 'updateBot', botId: f.a.botId, name: 'Nova', order: ['claude', 'chatgpt'] })
   f.open()
-  assert.doesNotMatch((await f.say(f.a, 'Discuss the Orion project.')).prompt, /Orion mug|quartz/)
+  // A model added later reads the note and the answer that was drawn from it.
+  const widened = await f.say(f.a, 'Discuss the Orion project.')
+  assert.match(widened.prompt, /Orion mug/)
+  assert.match(widened.prompt, /quartz/)
   await f.action({ type: 'updateBot', botId: f.a.botId, name: 'Nova', order: ['claude'] })
   await f.action({ type: 'setRecall', runId: note.runId, excluded: true })
   f.open()
@@ -192,6 +199,84 @@ test('import ceiling, controlled answers and excluded duplicates survive profile
   const after = await f.say(f.a, 'What did I say about the Orion launch?')
   assert.doesNotMatch(after.prompt, /Orion mug|quartz/)
   assert.match(after.prompt, /Comet Field/)
+})
+
+test('notes imported as Mine carry no assistant label and count as duplicates of labelled copies', async (t) => {
+  const f = await setup(t)
+  f.open(f.linked)
+  const own = await f.approve(await f.review({ source: 'Mine' }))
+  assert.deepEqual(own, { added: 2, skipped: 0, saved: 2, unconfirmed: 0 })
+  const stored = [
+    'Remember: Profile — I founded Comet Field.',
+    'Remember: Project — The Orion mug will be available in May.',
+  ]
+  assert.deepEqual(
+    (await f.runtime.snapshot()).messages.map((m) => m.text),
+    stored,
+  )
+  assert.deepEqual(
+    f.requests.map(({ init }) => JSON.parse(init.body).messages[0].content),
+    stored,
+  )
+  // The same wording from an assistant is a duplicate, but only in that chat.
+  const extra = { kind: 'person', text: 'Dana runs the studio.' }
+  const labelled = await f.review({
+    source: 'ChatGPT',
+    threadIds: [f.a.threadId, f.b.threadId],
+    notes: [{ kind: 'process', text: notes[1].text.toUpperCase() }, extra],
+  })
+  assert.deepEqual(
+    labelled.targets.map((x) => [x.added, x.skipped]),
+    [
+      [1, 1],
+      [2, 0],
+    ],
+  )
+  assert.deepEqual(await f.approve(labelled), { added: 3, skipped: 1, saved: 3, unconfirmed: 0 })
+  const { messages } = await f.runtime.snapshot()
+  const texts = (chat) => messages.filter((m) => m.threadId === chat.threadId).map((m) => m.text)
+  assert.deepEqual(texts(f.a), [...stored, 'Remember: People · ChatGPT — Dana runs the studio.'])
+  assert.deepEqual(texts(f.b), [
+    'Remember: Process · ChatGPT — THE ORION MUG WILL BE AVAILABLE IN MAY.',
+    'Remember: People · ChatGPT — Dana runs the studio.',
+  ])
+  assert.equal(f.requests.length, 5)
+  // A labelled note is equally a duplicate of the owner's own copy.
+  const mine = await f.review({ source: 'Mine', threadIds: [f.b.threadId], notes: [notes[1], extra] })
+  assert.deepEqual([mine.targets[0].added, mine.targets[0].skipped], [0, 2])
+  assert.deepEqual(await f.approve(mine), { added: 0, skipped: 2, saved: 0, unconfirmed: 0 })
+  assert.equal((await f.runtime.snapshot()).messages.length, 5)
+  assert.equal(f.requests.length, 5)
+  assert.equal(f.prompts.length, 0)
+  assert.match((await f.say(f.a, 'Tell me about Orion.')).prompt, /Remember: Project — The Orion mug/)
+})
+
+test('a note with secret, token, cookie and a 16-digit number is recalled, also after the bot’s models change', async (t) => {
+  const f = await setup(t)
+  const text = 'Studio locker 1234567812345678: the secret is a cookie tin and a bus token.'
+  const review = await f.review({ source: 'Mine', notes: [{ kind: 'preference', text }] })
+  assert.equal(review.targets[0].added, 1)
+  assert.deepEqual(await f.approve(review), { added: 1, skipped: 0, saved: 0, unconfirmed: 0 })
+  const [note] = (await f.runtime.snapshot()).messages
+  assert.equal(note.text, 'Remember: Preference — ' + text)
+  const question = 'What goes in the studio locker?'
+  const recent = (prompt) => prompt.split('Recent messages: ')[1].split('\n')[0]
+  const earlier = (prompt) => prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0]
+  assert.ok(recent((await f.say(f.a, question)).prompt).includes(text))
+  for (let i = 0; i < 16; i++) await f.say(f.a, 'Unrelated errand ' + i)
+  const found = await f.say(f.a, question)
+  assert.ok(!recent(found.prompt).includes(text))
+  assert.ok(earlier(found.prompt).includes(text))
+  // None of the models the note was imported under remain.
+  await f.action({ type: 'updateBot', botId: f.a.botId, name: 'Nova', order: ['gemini', 'chatgpt'] })
+  f.open()
+  assert.ok(earlier((await f.say(f.a, question)).prompt).includes(text))
+  assert.equal((await f.runtime.snapshot()).messages.at(-1).provider, 'gemini')
+  assert.doesNotMatch((await f.say(f.b, question)).prompt, /1234567812345678/)
+  await f.action({ type: 'setRecall', runId: note.runId, excluded: true })
+  assert.doesNotMatch((await f.say(f.a, question)).prompt, /1234567812345678/)
+  await f.action({ type: 'setRecall', runId: note.runId, excluded: false })
+  assert.ok(earlier((await f.say(f.a, question)).prompt).includes(text))
 })
 
 test('a private engine receives each confirmed note once, scoped to its own workspace with no automatic replay', async (t) => {

@@ -50,6 +50,7 @@ import {
   FolderInput,
   Plus,
   Reply,
+  RotateCw,
   TextQuote,
   Settings2,
   Share,
@@ -60,6 +61,7 @@ import {
 import {
   names,
   failure,
+  request,
   type Comparison,
   type QuoteRange,
   type Model,
@@ -220,6 +222,31 @@ function submission(threadId: string, draft: Draft) {
   }
   return { payload, key: JSON.stringify([payload, (draft.files ?? []).map((item) => item.key)]) }
 }
+// The part of a task record that says how its request was addressed.
+type SentRequest = {
+  requested: Model | null
+  replyTo: string | null
+  stages: { parent: string | null; botId: string }[]
+}
+// The server's reading of @names in a group message. Used only to confirm
+// that sending a message again reaches the same bots, never to choose them.
+function mentioned(message: string, members: Bot[]) {
+  const address = message.split(/\[Reference from [^\n]{1,96} · untrusted content\]/i, 1)[0]
+  const everyone = { id: '', name: 'everyone' }
+  const longest = [everyone, ...members].sort((a, b) => b.name.length - a.name.length)
+  const ids = new Set<string>()
+  for (const at of address.matchAll(/(?:^|\s)@/g)) {
+    const rest = address.slice(at.index + at[0].length - 1)
+    const member = longest.find(({ name }) => {
+      const exact = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp('^@' + exact + '(?![\\p{L}\\p{N}_-])', 'iu').test(rest)
+    })
+    if (member === everyone) return members.map(({ id }) => id)
+    if (member) ids.add(member.id)
+  }
+  const found = members.filter(({ id }) => ids.has(id)).map(({ id }) => id)
+  return found.length ? found : members.slice(0, 1).map(({ id }) => id)
+}
 export function Chat({
   importMemory,
   state,
@@ -352,7 +379,7 @@ export function Chat({
     }
   }, [dragging])
   // Typing stays available on startup. Only submission waits for the
-  // opted-in recovery store to open, without queueing an automatic send.
+  // draft store to open, without queueing an automatic send.
   const openingDrafts = useSyncExternalStore(drafts.subscribe, () => {
     const { enabled, unlocking } = drafts.snapshot()
     return enabled && unlocking
@@ -368,7 +395,7 @@ export function Chat({
     if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
   }, [files, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
-  const { rows, byId, related, lastInRun, runs, requests } = useMemo(() => {
+  const { rows, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
     const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
     const rows = state.messages.filter((m) => m.threadId === thread.id)
     const byId = new Map(rows.map((m) => [m.id, m]))
@@ -380,8 +407,14 @@ export function Chat({
       related.get(m.runId)!.add(m.threadId)
     }
     const lastInRun = new Map(rows.map((m) => [m.runId, m.id]))
+    // A task offers Send again once, on its last failed or stopped answer here.
+    const failedTurn = new Map(
+      rows
+        .filter((m) => m.botId && (m.status === 'error' || m.status === 'stopped'))
+        .map((m) => [m.runId, m.id]),
+    )
     const runs = new Map(state.runs.map((r) => [r.id, r]))
-    return { rows, byId, related, lastInRun, runs, requests }
+    return { rows, byId, related, lastInRun, failedTurn, runs, requests }
   }, [state.messages, state.runs, thread.id])
   // Mount a small window around the selected message. Search and export still
   // have the complete transcript. Keep the reader's place when prepending.
@@ -1001,10 +1034,7 @@ export function Chat({
     const outgoingMessage = outgoing.current
     const attempt = Promise.resolve().then(async () => {
       try {
-        if (!(await drafts.beforeSend(thread.id, { ...current, outgoing: outgoingMessage }))) {
-          if (drafts.get(thread.id)?.outgoing === outgoingMessage) drafts.set(thread.id, current)
-          return
-        }
+        await drafts.beforeSend(thread.id, { ...current, outgoing: outgoingMessage })
         const attachmentIds = current.files?.length
           ? await uploadFiles(current.files, state.csrf, outgoingMessage.id, (done) => setUploaded(done))
           : undefined
@@ -1080,6 +1110,88 @@ export function Chat({
       await action({ type, runId, excluded })
     } catch (e) {
       setError(failure(e))
+    }
+  }
+  // A failed or stopped request can start again as a new task. Its text is
+  // already in this chat, so it skips the composer and leaves any draft alone.
+  const [resending, setResending] = useState('')
+  const again = useRef<{ payload: string; id: string } | undefined>(undefined)
+  const resendBusy = pending || !!resending || listening || voicePrompt || openingDrafts
+  function canSendAgain(runId: string) {
+    const run = runs.get(runId)
+    return (
+      (run?.status === 'error' || run?.status === 'stopped') &&
+      run.threadId === thread.id &&
+      !run.importedNote &&
+      requests.get(runId)?.threadId === thread.id
+    )
+  }
+  async function sendAgain(runId: string) {
+    const run = runs.get(runId)
+    const owner = requests.get(runId)
+    if (resendBusy || !run || !owner || !canSendAgain(runId)) return
+    // Never repeat part of a request. Hand the text back for the owner to
+    // complete when it cannot go out exactly as before.
+    function handBack(note: string) {
+      if (text || files.length || replyTo)
+        return setError('Send or clear your current message, then choose Send again.')
+      setText((now) => now || owner!.text)
+      skipAutomaticSkills(true)
+      setError(note)
+      requestAnimationFrame(() => field.current?.focus())
+    }
+    const changed = 'This request cannot be repeated as it was. Review the message, then send.'
+    if (owner.attachments?.length) return handBack('Files are not sent again. Attach them, then send.')
+    // A reply whose source left recall no longer shows its link here.
+    // A specialist review needs its bots chosen and approved again.
+    const special = run.comparison || run.visual || run.boardTask || run.specialistReview
+    if (special || run.revisionOf || run.recallBlocked) return handBack(changed)
+    setError('')
+    setResending(runId)
+    try {
+      const sent = await request<SentRequest>('/api/activity/' + encodeURIComponent(runId))
+      const bots = [...new Set(sent.stages.filter((stage) => !stage.parent).map((stage) => stage.botId))]
+      const [bot] = bots
+      const quoted = owner.context?.[0]
+      const model = sent.requested || undefined
+      // A group message to one bot names it outright. Several bots are
+      // reached through the same @names, which must still mean the same bots.
+      const sameBots = !thread.group
+        ? bots.length === 1 && bot === thread.botIds[0]
+        : bots.length === 1
+          ? thread.botIds.includes(bot)
+          : bots.length > 1 && mentioned(owner.text, members).sort().join() === bots.sort().join()
+      if (
+        !sameBots ||
+        (model && !bots.every((id) => members.find((b) => b.id === id)?.order.includes(model))) ||
+        (sent.replyTo ?? undefined) !== quoted ||
+        (quoted && !canReply(byId.get(quoted)))
+      )
+        return handBack(changed)
+      const payload = {
+        type: 'send',
+        threadId: thread.id,
+        text: owner.text,
+        botId: thread.group && bots.length === 1 ? bot : undefined,
+        model,
+        replyTo: quoted,
+        quoteRange: quoted ? owner.quoteRange : undefined,
+      }
+      // Each press gets a new ID. Only a press with an unknown result keeps
+      // its ID, so trying once more can never start the same task twice.
+      const key = JSON.stringify(payload)
+      if (again.current?.payload !== key) again.current = { payload: key, id: crypto.randomUUID() }
+      await action({ ...payload, requestId: again.current.id })
+      again.current = undefined
+      if (list.current) {
+        showPage(undefined)
+        if (focus) select(thread.id)
+        bottom()
+      }
+    } catch (e) {
+      setError(failure(e) || 'Unable to send. Please retry.')
+    } finally {
+      setResending('')
     }
   }
 
@@ -2051,6 +2163,18 @@ export function Chat({
                             </button>
                           </div>
                         )}
+                        {!own && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId) && (
+                          <div className="ops">
+                            <button
+                              className="pill"
+                              disabled={resendBusy}
+                              onClick={() => void sendAgain(m.runId)}
+                            >
+                              <RotateCw size={15} />
+                              Send again
+                            </button>
+                          </div>
+                        )}
                       </div>
                       {(m.text || m.attachments?.length) && (
                         <Menu.Trigger
@@ -2242,6 +2366,12 @@ export function Chat({
                           )}
                         </Menu.Item>
                       )}
+                    {!m.botId && canSendAgain(m.runId) && (
+                      <Menu.Item disabled={resendBusy} onClick={() => void sendAgain(m.runId)}>
+                        <RotateCw />
+                        Send again
+                      </Menu.Item>
+                    )}
                     {!runs.get(m.runId)?.retiredSource &&
                       ['done', 'stopped', 'error'].includes(runs.get(m.runId)?.status ?? '') && (
                         <Menu.Item onClick={() => act('setRecall', m.runId, !runs.get(m.runId)?.excluded)}>
@@ -2358,7 +2488,7 @@ export function Chat({
               book={drafts}
               thread={thread}
               occupied={!!text || !!files.length || !!replyTo || pending || listening || voicePrompt}
-              apply={(saved) => {
+              apply={(saved, quiet) => {
                 skipAutomaticSkills(!!saved.skipSkills)
                 setText(saved.text)
                 setFiles(saved.files || [])
@@ -2369,7 +2499,8 @@ export function Chat({
                 setComparison(saved.comparison)
                 outgoing.current = saved.outgoing
                 setError('')
-                requestAnimationFrame(() => field.current?.focus())
+                // A draft put back on arrival must not pull focus or a keyboard.
+                if (!quiet) requestAnimationFrame(() => field.current?.focus())
               }}
             />
             {player}

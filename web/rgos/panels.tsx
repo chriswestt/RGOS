@@ -569,8 +569,8 @@ export function BotEditor({
           })}
         </div>
         <p className="rp-note">
-          Try enabled models in order. Handoffs use only models allowed by everyone involved. A newly enabled
-          model can’t read earlier restricted exchanges.
+          Try enabled models in order. Every enabled model can read this bot’s chats. A helper bot answers
+          with its own models.
         </p>
       </fieldset>
       <SubmitButton waiting={waiting} error={error} disabled={!name.trim() || loading}>

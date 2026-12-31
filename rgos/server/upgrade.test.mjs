@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
+import { setImmediate as flush } from 'node:timers/promises'
 import { createAttachments } from './attachments.mjs'
 import { createRuntime } from './runtime.mjs'
 
@@ -123,13 +124,16 @@ test('legacy chat upgrade and offline restore preserve IDs, provider limits and 
   open(live)
   const resume = { type: 'resume', runId: 'r1' }
   await app.action(resume)
-  assert.equal((await snapshot()).runs.at(-1).status, 'paused')
-  assert.equal(calls.length, 0)
-  await edit(['chatgpt', 'claude'])
-  await app.action(resume)
-  assert.deepEqual(calls[0].order, ['claude'])
+  await flush()
+  // The interrupted request finishes on the model the bot has now, which
+  // reads the earlier exchange. The removed model is not used again.
+  assert.equal((await snapshot()).runs.at(-1).status, 'done')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].order, ['chatgpt'])
   assert.match(calls[0].prompt, /R-513/)
   assert.doesNotMatch(calls[0].prompt, /Group-only/)
+  await assert.rejects(app.action(resume), /not available/)
+  await edit(['chatgpt', 'claude'])
 
   const req = Readable.from([Buffer.from('Synthetic attachment')])
   req.headers = { 'x-rgos-name': 'proof.txt' }
@@ -139,11 +143,13 @@ test('legacy chat upgrade and offline restore preserve IDs, provider limits and 
   const fresh = { ...prior, requestId: 'new', text: 'New assignment', attachmentIds: [file.id] }
   await app.action(fresh)
   assert.deepEqual(calls[1].order, ['chatgpt', 'claude'])
-  assert.doesNotMatch(calls[1].prompt, /R-513|Synthetic attachment|proof.txt/)
+  assert.match(calls[1].prompt, /Raven code R-513/)
+  assert.doesNotMatch(calls[1].prompt, /Group-only|Synthetic attachment|proof.txt/)
   const reply = { ...prior, requestId: 'reply', text: 'Confirm the reference', replyTo: 'm5' }
   await app.action(reply)
-  assert.deepEqual(calls[2].order, ['claude'])
+  assert.deepEqual(calls[2].order, ['chatgpt', 'claude'])
   assert.match(calls[2].prompt, /Filed R-513/)
+  assert.doesNotMatch(calls[2].prompt, /Group-only/)
   await app.action({
     type: 'saveRoutine',
     threadId: 'one',
@@ -189,10 +195,9 @@ test('legacy chat upgrade and offline restore preserve IDs, provider limits and 
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
       assert.equal(db.prepare('SELECT count(*) AS n FROM jobs').get().n, 5)
       assert.equal(db.prepare('SELECT count(*) AS n FROM job_permissions').get().n, 5)
-      assert.equal(
-        db.prepare("SELECT allowed FROM job_permissions WHERE jobId='j3'").get().allowed,
-        '["claude"]',
-      )
+      const allowed = (id) => db.prepare('SELECT allowed FROM job_permissions WHERE jobId=?').get(id).allowed
+      assert.equal(allowed('j3'), '["claude"]')
+      assert.equal(allowed('j1'), '["chatgpt"]')
     } finally {
       db.close()
     }

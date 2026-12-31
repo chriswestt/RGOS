@@ -88,6 +88,11 @@ try {
         writes.push(request.postDataJSON())
         return route.continue()
       }
+      // Drafts are kept by default. Their key request carries no content.
+      if (url.origin === origin && url.pathname === '/api/draft-recovery') {
+        assert.equal(request.postData(), '{"action":"unlock"}')
+        return route.continue()
+      }
       errors.push('Unexpected request')
       return route.abort()
     })

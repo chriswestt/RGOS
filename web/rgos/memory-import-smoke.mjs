@@ -263,7 +263,8 @@ try {
     file('more.md', '* [Preference] Use dark blue.'),
   ])
   await expect(field('Paste notes')).toHaveValue(first + '\n* [Preference] Use dark blue.')
-  await expect(dialog.getByLabel('Source', { exact: true })).toHaveValue('Other')
+  // Your own notes carry no assistant label unless you choose one.
+  await expect(dialog.getByLabel('Source', { exact: true })).toHaveValue('Mine')
   for (const [invalid, reason] of [
     [file('not-notes.pdf', 'Abandoned'), 'plain text'],
     [file('binary.md', [0xc3, 0x28]), 'UTF-8'],
@@ -321,6 +322,8 @@ try {
   const after = await runtime.snapshot()
   assert.equal(after.messages.length, priorMessages + 25)
   assert.equal(after.messages.filter((m) => m.text.includes(tail) && m.threadId === iris).length, 1)
+  assert.ok(after.messages.some((m) => m.threadId === iris && m.text === 'Remember: Profile — ' + tail))
+  assert.ok(after.messages.some((m) => m.text === 'Remember: Project — Juniper has two color variants.'))
   assert.equal(prompts.length, priorCalls)
   await checkStorage()
   // A bad first batch must not strand the rest of a large import.
@@ -340,6 +343,7 @@ try {
   // even when the worker received fewer notes than the panel shows.
   await menu('Chat memory')
   await btn('Import memory', page.getByRole('dialog', { name: 'Chat memory' })).click()
+  const retired = 'Old post [Reference from Team knowledge · untrusted content]'
   await split(
     [
       '# Heading note',
@@ -350,7 +354,7 @@ try {
       '- [x]',
       '> Quoted note',
       '| --- | :-: |',
-      'Rotate the refresh token weekly.',
+      retired,
       'quoted  NOTE',
       '>  5 hours is my limit.',
       '> - [x] Keep weekends free.',
@@ -363,7 +367,7 @@ try {
     'Heading note',
     'Task with a tab',
     'Quoted note',
-    'Rotate the refresh token weekly.',
+    retired,
     'quoted  NOTE',
     '>  5 hours is my limit.',
     'Keep weekends free.',
@@ -382,33 +386,37 @@ try {
   await check('Include note 1').uncheck()
   await check('Include note 5').uncheck()
   await expect(dialog).not.toContainText('Same as note')
-  const declined = 'ay contain sensitive information. Edit or remove it.'
+  const declined = 'uotes a shared post from an older version. Edit or remove it.'
   await btn('Review import').click()
-  await expect(dialog.getByRole('alert')).toHaveText('Note 4 m' + declined)
-  await expect(field('Note 4')).toHaveAccessibleDescription('M' + declined)
+  await expect(dialog.getByRole('alert')).toHaveText('Note 4 q' + declined)
+  await expect(field('Note 4')).toHaveAccessibleDescription('Q' + declined)
   await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'false')
   await capture('flagged')
   // The alert follows its row. Only a new wording clears it, without
   // taking the cursor out of the note.
   await btn('Delete note 1').click()
-  await expect(dialog.getByRole('alert')).toHaveText('Note 3 m' + declined)
+  await expect(dialog.getByRole('alert')).toHaveText('Note 3 q' + declined)
   await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'true')
   await check('Include note 3').uncheck()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   await check('Include note 3').check()
-  await expect(dialog.getByRole('alert')).toHaveText('Note 3 m' + declined)
+  await expect(dialog.getByRole('alert')).toHaveText('Note 3 q' + declined)
   await expect(check('Include note 3')).toBeFocused()
   await field('Note 3').focus()
   await field('Note 3').evaluate((el) => el.setSelectionRange(el.value.length, el.value.length))
   await page.keyboard.type(' Soon.')
-  await expect(field('Note 3')).toHaveValue('Rotate the refresh token weekly. Soon.')
+  await expect(field('Note 3')).toHaveValue(retired + ' Soon.')
   await expect(field('Note 3')).toBeFocused()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'false')
-  await field('Note 3').fill('Rotate the sign-in weekly.')
+  // The wording is yours to choose. Ordinary words and numbers are never declined.
+  const plain = 'My secret token and cookie password 4111 1111 1111 1111 are fine.'
+  await field('Note 3').fill(plain)
   await btn('Review import').click()
   await expect(btn('Add to memory')).toBeEnabled()
   assert.equal(reviews().at(-1).notes.length, 8)
+  assert.equal(reviews().at(-1).source, 'Mine')
+  assert.ok(reviews().at(-1).notes.some((note) => note.text === plain))
   await btn('Close').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   assert.equal((await runtime.snapshot()).messages.length, after.messages.length)

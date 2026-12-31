@@ -213,9 +213,10 @@ try {
   assert.equal(calls.length, 0)
   ready = true
   await page.reload()
-  await input().setInputFiles(file)
+  // Drafts are kept by default. The question and its image are already back.
+  await expect(field).toHaveValue(initial)
+  await expect(ask).toBeVisible()
   await page.getByLabel('Image model', { exact: true }).selectOption('chatgpt')
-  await field.fill(initial)
   await ask.click()
   await expect(question).toHaveValue(initial)
   await expect(submit).toBeEnabled()

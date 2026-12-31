@@ -94,7 +94,7 @@ test('a denied review does not try other allowed providers or send its result ba
   assert.doesNotMatch(JSON.stringify(await app.snapshot()), /private denial/)
 })
 
-test('upgrade backfills old job permissions only once and keeps an interrupted request intact', async (t) => {
+test('upgrade backfills old job permissions only once and Resume then uses the bot’s current models', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-legacy-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'chat.sqlite')
@@ -111,14 +111,31 @@ test('upgrade backfills old job permissions only once and keeps an interrupted r
   fixture.exec('DROP TABLE job_permissions')
   fixture.close()
 
+  function captured() {
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      return db
+        .prepare('SELECT allowed FROM job_permissions')
+        .all()
+        .map((row) => row.allowed)
+    } finally {
+      db.close()
+    }
+  }
   const upgrade = open(t, path)
   await upgrade.action({ type: 'updateBot', botId: bot.botId, name: 'Ada', order: ['gemini', 'claude'] })
   upgrade.close()
   const next = open(t, path)
+  // The first opening recorded the list in effect then. A later opening
+  // does not replace it and sends nothing.
+  assert.deepEqual(captured(), ['["claude"]'])
+  assert.deepEqual(next.calls, [])
+  // Resume is the owner's request to continue with the bot as it is now.
   assert.equal((await next.resume(run.id)).status, 'done')
   assert.deepEqual(
     next.calls.map((call) => call.provider),
-    ['claude'],
+    ['gemini'],
   )
   assert.match(next.calls[0].prompt, /Unfinished draft/)
+  assert.deepEqual(captured(), ['["gemini","claude"]'])
 })

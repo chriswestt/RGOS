@@ -121,6 +121,9 @@ try {
   await page.context().route('**/*', async (route) => {
     const req = route.request(),
       url = new URL(req.url())
+    // Drafts are kept by default. Their key request carries no text or files.
+    if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+      return route.continue()
     if (url.origin !== origin || req.method() !== 'GET') {
       errors.push('Unexpected external or non-GET request ' + url.pathname)
       return route.abort()

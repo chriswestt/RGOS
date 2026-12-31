@@ -149,6 +149,9 @@ async function profile(mobile = false) {
   })
   await context.route('**/*', (route) => {
     const req = route.request()
+    // Drafts are kept by default. Their key request carries no text or files.
+    if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+      return route.continue()
     if (new URL(req.url()).origin !== origin || req.method() !== 'GET') {
       errors.push('Unexpected external request or write')
       return route.abort()

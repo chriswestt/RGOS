@@ -251,13 +251,33 @@ test('revocation while answering withholds the removed answer and prevents synth
   assert.equal(runs[0].comparison.final, undefined)
   assert.doesNotMatch(JSON.stringify(messages), /discard-this/)
 })
-test('a widened profile cannot expose comparison answers by quoting them to an additional model', async (t) => {
-  const app = fixture(t)
+test('every model the bot has can quote a comparison answer until the comparison is excluded', async (t) => {
+  const calls = []
+  const app = fixture(t, async (id, prompt) => {
+    calls.push({ id, prompt })
+    return work(prompt).length ? 'Summary marker7731' : 'Idea-' + id
+  })
   const a = await add(app, 'Ada', models)
-  await wait(app, await app.action(request(a)))
+  const first = await app.action(request(a))
+  await wait(app, first)
+  // The comparison itself stays on its two chosen models and its writer.
+  assert.deepEqual(
+    calls.map((c) => c.id),
+    ['chatgpt', 'claude', 'claude'],
+  )
   const replyTo = (await app.snapshot()).messages.at(-1).id
-  await assert.rejects(app.action({ ...request(a, { models }), replyTo }), /cannot access/)
+  await wait(app, await app.action({ ...request(a, { models }), replyTo }))
+  assert.deepEqual(
+    calls.slice(3).map((c) => c.id),
+    models,
+  )
+  assert.ok(calls.slice(3).every((c) => /replying to this message.*Summary marker7731/.test(c.prompt)))
   await wait(app, await app.action({ ...request(a), replyTo }))
+  assert.equal(calls.length, 10)
+  await app.action({ type: 'setRecall', runId: first.runId, excluded: true })
+  for (const comparison of [{ models }, undefined])
+    await assert.rejects(app.action({ ...request(a, comparison), replyTo }), /excluded from recall/)
+  assert.equal(calls.length, 10)
 })
 test('a linked request commits one explicit save even with four answers and a writer', async (t) => {
   const path = file(t)

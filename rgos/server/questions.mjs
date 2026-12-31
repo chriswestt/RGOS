@@ -101,14 +101,11 @@ function answerText(card, value, check) {
         'Select an option or write your own answer.',
       )
       custom = choice.custom.trim()
-      check(!credential(custom), 'Leave credentials out of your answers.')
     }
   }
   const answers = card.options.filter((_, i) => indices.has(i))
   if (custom) answers.push(custom)
-  const text = answers.join(' · ')
-  check(!credential(text), 'Leave credentials out of your answers.')
-  return text
+  return answers.join(' · ')
 }
 
 // Accept whole answers only. "How does the second one work?" or "don't use
@@ -233,7 +230,6 @@ export function createQuestions(db, check) {
         !row ||
         !allowed(row.runId) ||
         scheduled.get(p.requestId) ||
-        credential(p.text) ||
         /^\s*\/?remember\b/i.test(p.text) ||
         /\[Skill · [^\r\n]+\]/i.test(p.text) ||
         /\[Reference from [^\n]{1,96} · untrusted content\]/i.test(p.text)

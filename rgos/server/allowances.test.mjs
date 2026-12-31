@@ -325,22 +325,29 @@ test('Stop cancels a retry without opening the route for other work', async (t) 
   assert.equal(f.calls.length, 2)
 })
 
-test('Resume checks the original and current allowlists before probing a held model', async (t) => {
+test('Resume uses the bot’s current models and never probes a held model that was removed', async (t) => {
   let limited = true
   const f = fixture(t, () => (limited ? fail('quota') : 'Ready'))
   const a = await f.bot('A', ['claude'])
   const task = await f.send(a)
   const change = (order) => f.app.action({ type: 'updateBot', botId: a.botId, name: 'A', order })
   limited = false
+  // The model enabled since finishes the request. The removed one keeps its
+  // hold because nothing was sent to it.
   await change(['chatgpt'])
   await f.resume(task)
-  assert.equal(f.task(task).status, 'paused')
-  assert.deepEqual(f.calls, ['claude'])
-  assert.ok((await f.provider()).quotaHold)
-  await change(['chatgpt', 'claude'])
-  await f.resume(task)
   assert.equal(f.task(task).status, 'done')
-  assert.deepEqual(f.calls, ['claude', 'claude'])
+  assert.deepEqual(f.calls, ['claude', 'chatgpt'])
+  assert.ok((await f.provider()).quotaHold)
+  assert.equal((await f.provider('chatgpt')).quotaHold, undefined)
+  // Once the bot has the held model again, only an explicit Resume probes it.
+  await change(['claude'])
+  const later = await f.send(a)
+  assert.equal(f.task(later).status, 'paused')
+  assert.deepEqual(f.calls, ['claude', 'chatgpt'])
+  await f.resume(later)
+  assert.equal(f.task(later).status, 'done')
+  assert.deepEqual(f.calls, ['claude', 'chatgpt', 'claude'])
   assert.equal((await f.provider()).quotaHold, undefined)
 })
 

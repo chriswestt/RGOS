@@ -63,6 +63,11 @@ try {
         errors.push('External request from catalog')
         return route.abort()
       }
+      // Drafts are kept by default. Their key request carries no content.
+      if (url.pathname === '/api/draft-recovery') {
+        assert.equal(request.postData(), '{"action":"unlock"}')
+        return route.continue()
+      }
       if (request.method() === 'POST') {
         if (url.pathname !== '/api/integrations' || request.postDataJSON().action !== 'catalog') {
           errors.push('Unexpected account operation')

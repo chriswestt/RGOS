@@ -323,7 +323,6 @@ export function Questions({
           <small>
             Your answers go to {bot.name}
             {message.provider ? ' via ' + names[message.provider] : ''}. Allowed fallback models may answer.
-            Leave out passwords and private keys.
           </small>
           {items.some((item) => item.allowSkip || item.hints) && (
             <small>Choices guide the reply only. Skipped questions stay undecided.</small>

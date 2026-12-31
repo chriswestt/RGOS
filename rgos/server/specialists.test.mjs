@@ -140,7 +140,7 @@ test('lost specialist replies pause the workflow. Restart resumes unfinished wor
   assert.equal(f.calls.filter((c) => c.prompt.includes('Role of Kim')).length, 1)
   assert.equal(f.calls.filter((c) => c.prompt.includes('Role of Eli')).length, 1)
 })
-test('consent, credential and roster failures leave no group, job or provider calls', async (t) => {
+test('consent, brief and roster failures leave no group, job or provider calls', async (t) => {
   const f = await fixture(t)
   const [lead, a, b] = f.payload.members
   for (const change of [
@@ -150,14 +150,33 @@ test('consent, credential and roster failures leave no group, job or provider ca
     { members: [lead, a, a] },
     { members: [lead, { ...a, name: 'Unexpected' }] },
     { members: [lead, { ...b, order: ['grok'] }] },
-    { text: 'API key: example' },
+    { text: ' ' },
     { instructions: 'private' },
   ])
     await assert.rejects(f.send({ ...f.payload, ...change }))
+  await assert.rejects(
+    f.send({ ...f.payload, text: 'x'.repeat(4001) }),
+    /Review a brief of up to 4,000 characters and select one to four specialists\./,
+  )
   await f.send({ ...a, type: 'updateBot', botId: a.id, instructions: 'Role of Zoe', order: ['gemini'] })
   await assert.rejects(f.send({ ...f.payload, members: [lead, { ...a, order: ['gemini'] }, b] }), /common/)
   assert.equal(f.calls.length, 0)
   assert.equal((await f.snapshot()).threads.length, 3)
+})
+test('a brief that mentions credentials is reviewed by each specialist and combined once', async (t) => {
+  const f = await fixture(t)
+  const text = 'Check the API key: example rotation plan and our password policy'
+  const { runId } = await f.send({ ...f.payload, text })
+  const state = await f.finish(runId)
+  assert.equal(f.calls.length, 3)
+  assert(f.calls.every((c) => c.prompt.endsWith('Current task: ' + text)))
+  assert(f.calls.every((c) => JSON.stringify(c.order) === '["claude"]'))
+  assert.match(f.calls.at(-1).prompt, /Review from Zoe/)
+  assert.match(f.calls.at(-1).prompt, /Review from Kim/)
+  assert.equal(state.threads.filter((x) => x.group).length, 1)
+  assert.equal(state.messages.filter((m) => m.runId === runId).at(-1).text, 'Review from Eli')
+  assert.equal((await f.send({ ...f.payload, text })).type, 'duplicate')
+  assert.equal(f.calls.length, 3)
 })
 test('revoking a shared model while work runs prevents publication and synthesis', async (t) => {
   const f = await fixture(t)

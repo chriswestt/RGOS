@@ -69,6 +69,9 @@ try {
     page.on('pageerror', (e) => errors.push(e.message))
     await page.route('**/*', async (route) => {
       const req = route.request()
+      // Drafts are kept by default. Their key request carries no text or files.
+      if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+        return route.continue()
       if (new URL(req.url()).origin !== origin) {
         errors.push('Off-origin network request')
         return route.abort()

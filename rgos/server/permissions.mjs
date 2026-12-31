@@ -60,8 +60,11 @@ function retireSources(db) {
     ) INSERT OR IGNORE INTO retired_runs SELECT id FROM blocked`)
 }
 
-// Every job keeps the provider list it was given. Editing a bot can revoke
-// access immediately, but cannot authorize a new provider for old work.
+// Every job keeps the provider list it was given, so an image review or a
+// comparison stays on its approved models. Editing a bot can revoke access
+// immediately. This is one owner's installation: any model a bot may use can
+// read the chats that bot is in, so a profile edit or a mixed group never
+// hides history. Only excluded and retired exchanges stay out.
 export function createPermissions(db) {
   db.exec(`
     CREATE INDEX IF NOT EXISTS jobs_by_run ON jobs(runId);
@@ -131,19 +134,21 @@ export function createPermissions(db) {
     SELECT ?,i.runId FROM used u JOIN import_permissions i ON i.runId=u.runId
     UNION ALL SELECT ?,d.sourceId FROM used u JOIN import_dependencies d ON d.runId=u.runId`)
   const rules = db.prepare(`
-    SELECT j.id,j.parent,p.botId,p.allowed,b.models FROM jobs j
+    SELECT j.id,p.botId,p.allowed,b.models FROM jobs j
     LEFT JOIN job_permissions p ON p.jobId=j.id
     LEFT JOIN bots b ON b.id=p.botId WHERE j.runId=?
-    UNION ALL SELECT i.runId,NULL,i.botId,i.allowed,b.models FROM import_permissions i
+    UNION ALL SELECT i.runId,i.botId,i.allowed,b.models FROM import_permissions i
     JOIN bots b ON b.id=i.botId WHERE i.runId=?`)
   const excluded = db.prepare('SELECT 1 FROM recall_restricted WHERE runId=?')
+  const known = db.prepare(`SELECT 1 FROM jobs WHERE runId=?
+    UNION ALL SELECT 1 FROM import_permissions WHERE runId=? LIMIT 1`)
   const current = db.prepare('SELECT models FROM bots WHERE id=?')
 
   function forRun(runId) {
-    return rules.all(runId, runId).map(({ id, parent, botId, allowed, models }) => {
+    return rules.all(runId, runId).map(({ id, botId, allowed, models }) => {
       const ceiling = JSON.parse(allowed ?? '[]')
       const order = JSON.parse(models ?? '[]').filter((provider) => ceiling.includes(provider))
-      return { id, parent, botId, ceiling, order }
+      return { id, botId, order }
     })
   }
 
@@ -168,56 +173,34 @@ export function createPermissions(db) {
     return ids.flatMap(forRun)
   }
   function forJob(job) {
-    // Independent owner mentions are separate roots. A helper inherits every
-    // sender's limits. A reviewer also receives all its children's results.
-    const rows = forRun(job.runId)
-    const byId = new Map(rows.map((row) => [row.id, row]))
-    const own = byId.get(job.id)
-    const branch = new Set([own])
-    for (let row = own; row.parent; row = byId.get(row.parent)) branch.add(byId.get(row.parent))
-    if (job.specialists || (job.review && job.comparison)) {
-      for (const row of rows) branch.add(row)
-    } else if (job.review) {
-      for (const row of rows) {
-        for (let head = row; head.parent; head = byId.get(head.parent)) {
-          if (head.parent === job.id) {
-            branch.add(row)
-            break
-          }
-        }
-      }
-    }
+    const own = forRun(job.runId).find((row) => row.id === job.id)
     // Independent branches never consume one another's work. A writer
     // receives all finished branches and inherits all their sources.
     const inherited = job.comparison && !job.review ? [] : ancestors(job.runId)
-    const participants = [...branch, ...inherited.flatMap(forRun)]
     const blocked = !!retired.get(job.runId) || inherited.some((id) => excluded.get(id))
-    const order = blocked ? [] : own.order.filter((id) => participants.every((row) => row.order.includes(id)))
-    const incompatible = !own.ceiling.some((id) => participants.every((row) => row.ceiling.includes(id)))
-    const sources = new Set(participants.map((row) => row.botId))
+    const order = blocked ? [] : own.order
     const checked = new Map(inherited.map((id) => [id, true]))
+    // A specialist review was approved for one model list shared by all of
+    // its members. Every member must still have the answering model.
+    const members = job.specialists ? new Set(forRun(job.runId).map((row) => row.botId)) : [own.botId]
     function canRead(runId) {
-      // A group transcript can include requests, replies and summaries from
-      // multiple branches. Include a turn only if the whole fallback list
-      // may see it, even when an external index nominated the source.
+      // A turn is evidence unless the owner excluded it, it used a retired
+      // source or it quotes one that did, even when an external index
+      // nominated it. Which models other bots use does not matter.
       if (checked.has(runId)) return checked.get(runId)
       const parents = new Map([[runId, null]])
-      const bots = new Set()
       for (const [id] of parents) {
         if (checked.get(id)) continue
-        const rows = checked.has(id) || excluded.get(id) ? [] : forRun(id)
-        if (!rows.length || !rows.every((row) => order.every((model) => row.order.includes(model)))) {
+        if (checked.has(id) || excluded.get(id) || !known.get(id, id)) {
           // Cache only the denied path. Other branches may still be usable
           // on their own even though this comparison cannot be included.
           for (let denied = id; denied; denied = parents.get(denied)) checked.set(denied, false)
           return false
         }
-        for (const row of rows) bots.add(row.botId)
         for (const source of previous.all(id)) {
           if (!parents.has(source.previous)) parents.set(source.previous, id)
         }
       }
-      for (const bot of bots) sources.add(bot)
       for (const id of parents.keys()) checked.set(id, true)
       return true
     }
@@ -226,19 +209,30 @@ export function createPermissions(db) {
       return (
         order.includes(id) &&
         [...checked].every(([runId, included]) => !included || !excluded.get(runId)) &&
-        [...sources].every((botId) => JSON.parse(current.get(botId)?.models ?? '[]').includes(id))
+        [...members].every((botId) => JSON.parse(current.get(botId)?.models ?? '[]').includes(id))
       )
     }
-    return { order, canRead, permitted, incompatible, blocked }
+    return { order, canRead, permitted, blocked }
   }
 
   return {
     retired: (runId) => !!retired.get(runId),
     retiredImport: (text) => typeof text === 'string' && text.includes(imported),
     forReply(runId, order) {
-      const prior = sourceRows(runId)
-      if (excluded.get(runId) || !prior.length) return []
-      return order.filter((id) => prior.every((row) => row.order.includes(id)))
+      return excluded.get(runId) || !sourceRows(runId).length ? [] : order
+    },
+    // Resume uses the bot's models as they are now, so signing in to or
+    // enabling another model can finish a paused request, including a lead
+    // waiting for its helpers. The list approved for an image review, a
+    // comparison, a specialist review, a routine or a webhook is kept.
+    refresh(runId) {
+      db.prepare(`UPDATE job_permissions SET allowed=(SELECT models FROM bots WHERE id=job_permissions.botId)
+        WHERE jobId IN (SELECT id FROM jobs WHERE runId=?1 AND state IN ('paused','waiting'))
+          AND NOT EXISTS(SELECT 1 FROM run_images WHERE runId=?1)
+          AND NOT EXISTS(SELECT 1 FROM run_comparisons WHERE runId=?1)
+          AND NOT EXISTS(SELECT 1 FROM specialist_reviews WHERE runId=?1)
+          AND NOT EXISTS(SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId
+            WHERE r.id=?1)`).run(runId)
     },
     captureImport: (runId, botId, order) => addImport.run(runId, botId, JSON.stringify(order)),
     capture: (jobId, botId, order) => save.run(jobId, botId, JSON.stringify(order)),

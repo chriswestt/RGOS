@@ -53,6 +53,10 @@ async function setup(context) {
   context.setDefaultTimeout(6000)
   context.on('weberror', (e) => errors.push(e.error().message))
   await context.route('**/*', (route) => {
+    // Drafts are kept by default. Their key request carries no text or files.
+    const sent = route.request()
+    if (sent.url() === origin + '/api/draft-recovery' && sent.postData() === '{"action":"unlock"}')
+      return route.continue()
     if (new URL(route.request().url()).origin === origin && route.request().method() === 'GET')
       return route.continue()
     errors.push('Unexpected network access or write')

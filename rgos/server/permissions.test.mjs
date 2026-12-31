@@ -57,9 +57,9 @@ function fixture(t, respond, path = ':memory:') {
 const sets = Array.from({ length: (1 << PROVIDERS.length) - 1 }, (_, i) =>
   PROVIDERS.filter((_, bit) => (i + 1) & (1 << bit)),
 )
-const blocked = /review incomplete.*shared model permissions/i
+const blocked = /review incomplete.*unavailable bot or model/i
 
-test('all provider set pairs enforce the overlap in recipient order and protect the return review', async (t) => {
+test('a helper works with its own models for every pair of provider sets, and the lead reviews with its own', async (t) => {
   for (const origin of sets) {
     for (const target of sets) {
       const recipient = [...target].reverse()
@@ -69,17 +69,9 @@ test('all provider set pairs enforce the overlap in recipient order and protect 
       const helper = await f.bot('Helper', recipient)
       const state = await f.send(lead)
       f.app.close()
-      const overlap = recipient.filter((model) => origin.includes(model))
-      assert.deepEqual(f.calls[0].order, origin, scope)
-      if (!overlap.length) {
-        assert.equal(f.calls.length, 1, scope)
-        assert.match(state.messages.at(-1).text, blocked, scope)
-        continue
-      }
-      assert.deepEqual(f.calls[1]?.order, overlap, scope)
       assert.deepEqual(
-        f.calls[2]?.order,
-        origin.filter((model) => recipient.includes(model)),
+        f.calls.map((call) => call.order),
+        [origin, recipient, origin],
         scope,
       )
       assert.equal(state.runs[0].status, 'done', scope)
@@ -87,18 +79,23 @@ test('all provider set pairs enforce the overlap in recipient order and protect 
   }
 })
 
-test('an explicit forbidden review is flagged even when a different model would be shared', async (t) => {
-  for (const target of [['grok'], ['claude', 'grok']]) {
-    const f = fixture(t, (step) => (step === 0 ? assign(helper, 'grok') : 'Done'))
+test('a review that names a model the helper does not have is flagged', async (t) => {
+  for (const [target, model, calls] of [
+    [['grok'], 'grok', 3],
+    [['claude', 'grok'], 'grok', 3],
+    [['claude'], 'grok', 1],
+  ]) {
+    const f = fixture(t, (step) => (step === 0 ? assign(helper, model) : 'Done'))
     const lead = await f.bot('Lead', ['claude'])
     const helper = await f.bot('Helper', target)
     const state = await f.send(lead)
-    assert.equal(f.calls.length, 1)
-    assert.match(state.messages.at(-1).text, blocked)
+    assert.equal(f.calls.length, calls)
+    if (calls === 1) assert.match(state.messages.at(-1).text, blocked)
+    else assert.deepEqual(f.calls[1].attempts, ['grok'])
   }
 })
 
-test('nested handoffs inherit every ancestor restriction and preserve requested-first fallback', async (t) => {
+test('nested handoffs use each bot’s own models and preserve requested-first fallback', async (t) => {
   const f = fixture(t, (step, provider) => {
     if (step === 0) return assign(helper)
     if (step === 1) return assign(reviewer, 'chatgpt')
@@ -111,16 +108,16 @@ test('nested handoffs inherit every ancestor restriction and preserve requested-
   const state = await f.send(lead)
   assert.deepEqual(
     f.calls.map((call) => call.attempts),
-    [['claude'], ['gemini'], ['chatgpt', 'gemini'], ['gemini'], ['gemini']],
+    [['claude'], ['grok'], ['chatgpt', 'grok'], ['grok'], ['claude']],
   )
   assert.equal(state.runs[0].status, 'done')
 })
 
-test('revoking a provider during a helper attempt prevents a retry there', async (t) => {
+test('revoking a helper’s provider during its attempt prevents a retry there', async (t) => {
   const f = fixture(t, async (step, provider) => {
     if (step === 0) return assign(helper)
     if (step === 1 && provider === 'claude') {
-      await f.change(lead, 'Lead', ['claude'])
+      await f.change(helper, 'Helper', ['claude'])
       quota()
     }
     return 'Done'
@@ -135,30 +132,57 @@ test('revoking a provider during a helper attempt prevents a retry there', async
   assert.equal(state.runs[0].status, 'paused')
 })
 
-test('restart and resume enforce original permissions as well as current revocations', async (t) => {
+test('after a restart, Resume uses the models the bot has now, including one enabled later', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-permissions-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'chat.sqlite')
-  const first = fixture(t, (step) => (step === 0 ? assign(helper, 'claude') : quota()), path)
+  const respond = (_step, provider) => (provider === 'claude' ? quota() : 'Finished on ' + provider)
+  const first = fixture(t, respond, path)
   const lead = await first.bot('Lead', ['claude'])
-  const helper = await first.bot('Helper', ['claude', 'gemini'])
   const {
     runs: [run],
   } = await first.send(lead)
   assert.equal(run.status, 'paused')
   first.app.close()
 
-  const next = fixture(t, () => 'Finished', path)
-  await next.change(lead, 'Lead', ['gemini'])
+  const next = fixture(t, respond, path)
   const paused = await next.resume(run.id)
   assert.equal(paused.runs[0].status, 'paused')
-  assert.equal(next.calls.length, 0)
-  await next.change(lead, 'Lead', ['gemini', 'claude'])
+  await next.change(lead, 'Lead', ['claude', 'chatgpt'])
   const done = await next.resume(run.id)
   assert.equal(done.runs[0].status, 'done')
+  assert.match(done.messages.at(-1).text, /Finished on chatgpt/)
   assert.deepEqual(
-    next.calls.map((call) => call.order),
-    [['claude'], ['claude']],
+    next.calls.map((call) => call.attempts),
+    [['claude'], ['claude', 'chatgpt']],
+  )
+  // A removed model is not used again, even for a request that started on it.
+  await next.change(lead, 'Lead', ['gemini'])
+  await next.app.action({ type: 'send', requestId: 'later', threadId: lead.threadId, text: 'Next' })
+  await setImmediate()
+  assert.deepEqual(next.calls.at(-1).attempts, ['gemini'])
+})
+
+test('one Resume finishes a paused helper and its waiting lead on the models each bot has now', async (t) => {
+  let held = true
+  const f = fixture(t, (step, provider) => {
+    if (step === 0) return assign(helper)
+    if (held && provider === 'claude') quota()
+    return 'Finished on ' + provider
+  })
+  const lead = await f.bot('Lead', ['claude'])
+  const helper = await f.bot('Helper', ['claude'])
+  const {
+    runs: [run],
+  } = await f.send(lead)
+  assert.equal(run.status, 'paused')
+  held = false
+  await f.change(lead, 'Lead', ['gemini'])
+  const done = await f.resume(run.id)
+  assert.equal(done.runs[0].status, 'done')
+  assert.deepEqual(
+    f.calls.slice(2).map((call) => call.attempts),
+    [['claude'], ['gemini']],
   )
 })
 
@@ -174,7 +198,7 @@ test('separate owner-addressed roots in one group keep independent provider choi
   )
 })
 
-test('disjoint reviewers can work independently but their private results cannot be merged', async (t) => {
+test('reviewers with no model in common work independently and the lead merges their results', async (t) => {
   const f = fixture(t, (step, provider) =>
     step === 0
       ? JSON.stringify({
@@ -192,23 +216,29 @@ test('disjoint reviewers can work independently but their private results cannot
   const state = await f.send(lead)
   assert.deepEqual(
     f.calls.flatMap((call) => call.attempts),
-    ['claude', 'claude', 'grok'],
+    ['claude', 'claude', 'grok', 'claude'],
   )
-  assert.ok(['error', 'paused'].includes(state.runs[0].status))
+  assert.match(f.calls.at(-1).prompt, /Review by claude/)
+  assert.match(f.calls.at(-1).prompt, /Review by grok/)
+  assert.equal(state.runs[0].status, 'done')
   assert.equal(state.messages.at(-1).threadId, lead.threadId)
 })
 
-test('adding a new provider to a direct chat does not release earlier restricted messages', async (t) => {
+test('changing a bot’s models keeps its earlier chat history, and an excluded exchange stays out', async (t) => {
   const f = fixture(t, (step) => (step === 0 ? 'reply-marker' : 'Done'))
   const lead = await f.bot('Lead', ['claude'])
-  await f.send(lead, 'Aster budget owner-marker')
+  const first = await f.send(lead, 'Aster budget owner-marker')
   await f.change(lead, 'Lead', ['grok'])
   await f.send(lead, 'Aster budget?')
   assert.deepEqual(f.calls.at(-1).attempts, ['grok'])
+  assert.match(f.calls.at(-1).prompt, /owner-marker/)
+  assert.match(f.calls.at(-1).prompt, /reply-marker/)
+  await f.app.action({ type: 'setRecall', runId: first.runs[0].id, excluded: true })
+  await f.send(lead, 'Aster budget?')
   assert.doesNotMatch(f.calls.at(-1).prompt, /owner-marker|reply-marker/)
 })
 
-test('recent group history and earlier owner recall exclude another provider’s restricted work', async (t) => {
+test('group members with different models read the same group history and earlier owner recall', async (t) => {
   const f = fixture(t, (step) => {
     if (step === 0) return assign(helper, undefined, 'Check handoff-marker')
     if (step === 1) return 'result-marker'
@@ -222,14 +252,15 @@ test('recent group history and earlier owner recall exclude another provider’s
     title: 'Team',
     botIds: [lead.botId, helper.botId, third.botId],
   })
-  await f.send(group, 'Aster budget owner-marker', lead.botId)
+  const first = await f.send(group, 'Aster budget owner-marker', lead.botId)
   await f.send(group, 'Aster budget?', third.botId)
-  assert.doesNotMatch(f.calls.at(-1).prompt, /owner-marker|handoff-marker|result-marker/)
-  await f.send(group, 'Aster budget?', lead.botId)
-  assert.match(f.calls.at(-1).prompt, /handoff-marker/)
+  assert.deepEqual(f.calls.at(-1).attempts, ['grok'])
+  for (const marker of [/owner-marker/, /handoff-marker/, /result-marker/])
+    assert.match(f.calls.at(-1).prompt, marker)
   for (let i = 0; i < 16; i++) await f.send(group, 'Unrelated ' + i, lead.botId)
-  await f.send(group, 'Aster budget?', lead.botId)
+  await f.send(group, 'Aster budget?', third.botId)
   assert.match(f.calls.at(-1).prompt, /Earlier same-chat owner messages: .*owner-marker/)
+  await f.app.action({ type: 'setRecall', runId: first.runs[0].id, excluded: true })
   await f.send(group, 'Aster budget?', third.botId)
   assert.doesNotMatch(f.calls.at(-1).prompt, /owner-marker|handoff-marker|result-marker/)
 })

@@ -103,6 +103,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
       `SELECT r.id,r.threadId,r.status,r.createdAt,x.sync AS boardSync,x.started AS boardStarted,
         r.id IN (SELECT runId FROM run_images) AS visual,
         r.id IN (SELECT runId FROM import_permissions) AS importedNote,
+        r.id IN (SELECT runId FROM specialist_reviews) AS specialistReview,
         r.model AS imageProvider,e.runId IS NOT NULL AS excluded,v.previous AS revisionOf,
         r.id IN (SELECT runId FROM retired_runs) AS retired,
         r.id IN (SELECT runId FROM effective_exclusions) AS blocked
@@ -169,6 +170,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           retired,
           visual,
           importedNote,
+          specialistReview,
           imageProvider,
           ...run
         }) => ({
@@ -176,6 +178,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           ...run,
           ...(run.status === 'working' && queued.has(run.id) && !active.has(run.id) ? { queued: true } : {}),
           ...(importedNote ? { importedNote: true } : {}),
+          ...(specialistReview ? { specialistReview: true } : {}),
           ...(visual ? { visual: true, imageProvider } : {}),
           ...(plans.has(run.id) ? { comparison: plans.get(run.id) } : {}),
           ...(retired

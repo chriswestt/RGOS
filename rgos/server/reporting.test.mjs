@@ -151,8 +151,9 @@ test('concurrent clients cannot create a cycle or overwrite a newer assignment o
   )
 })
 
-test('the same prompt, allowed models and handoff limits apply with or without reporting lines', async (t) => {
-  // A reply cannot edit the chart or invoke a manager with disjoint permissions.
+test('the same prompts, models and handoff limits apply with or without reporting lines', async (t) => {
+  // A reply cannot edit the chart. A manager on other models is asked like
+  // any other bot and answers with its own model.
   const reply = JSON.stringify({
     ...line('a', 'c', 'b'),
     text: 'Checking',
@@ -165,17 +166,40 @@ test('the same prompt, allowed models and handoff limits apply with or without r
     await app.action({ type: 'send', threadId: 'one', requestId: 'same', text: 'Proofread the title.' })
     await setImmediate()
   }
-  assert.equal(control.calls.length, 1)
+  assert.deepEqual(
+    control.calls.map((call) => call.order),
+    [['claude'], ['gemini'], ['claude']],
+  )
   assert.deepEqual(linked.calls, control.calls)
-  assert.deepEqual(linked.calls[0].order, ['claude'])
-  assert.match(linked.calls[0].prompt, /Use short answers/)
-  assert.doesNotMatch(linked.calls[0].prompt, /reportsTo|Separate instructions|Bea/)
+  const [lead, helper, review] = linked.calls.map((call) => call.prompt)
+  assert.match(lead, /Use short answers/)
+  assert.ok(lead.includes('{"id":"b","name":"Bea","order":["gemini"]}'))
+  assert.match(helper, /Separate instructions/)
+  assert.ok(helper.endsWith('Current task: Check privately'))
+  assert.doesNotMatch(helper, /Use short answers|Proofread the title/)
+  assert.match(review, /Returned work: \[\{"botId":"b","text":"Checking/)
+  assert.doesNotMatch(lead + helper + review, /reportsTo/)
+  assert.doesNotMatch(lead + review, /Separate instructions/)
   const before = await linked.app.snapshot()
   assert.equal(before.bots[0].reportsTo, 'b')
-  assert.match(before.messages.at(-1).text, /shared model permissions/)
+  assert.equal(before.runs[0].status, 'done')
+  // The helper cannot ask itself and a review cannot hand off again.
+  const limit =
+    'Checking\n\nReview incomplete. Some requests named an unavailable bot or model, or passed the run limits.'
+  const texts = before.messages.map((m) => m.text)
+  assert.deepEqual(texts, ['Proofread the title.', 'Checking', '@Bea Check privately', limit, limit])
+  assert.deepEqual(
+    (await control.app.snapshot()).messages.map((m) => m.text),
+    texts,
+  )
   const original = linked.work()
-  assert.equal(original.length, 1)
-  assert.equal(original[0].allowed, '["claude"]')
+  assert.deepEqual(
+    original.map((job) => [job.botId, job.allowed]),
+    [
+      ['a', '["claude"]'],
+      ['b', '["gemini"]'],
+    ],
+  )
   await linked.app.action(line('a', 'c', 'b'))
   const after = await linked.restart().snapshot()
   assert.deepEqual(after.runs, before.runs)

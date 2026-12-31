@@ -182,7 +182,6 @@ test('only the stored question can grant multiple selections, a custom answer or
     [[1, 1], 0, 1],
     [[0, 6], 0, 1],
     [[1, custom, custom], 0, 1],
-    [[0, { custom: 'private key' }], 0, 1],
     [[{ skip: true }, 1], 0, 1],
     [{ skip: true }, 0, 1],
     [[0], { skip: true, custom: 'Yes' }, 1],
@@ -193,6 +192,12 @@ test('only the stored question can grant multiple selections, a custom answer or
     await assert.rejects(f.action({ ...answer, answers, allowSkip: true, multiSelect: true }))
   assert.equal((await f.state()).messages[1].clarification.answeredBy, null)
   assert.equal(f.prompts.length, 1)
+  // The owner's wording is never a reason to refuse a custom answer.
+  const accepted = await f.action({ ...answer, answers: [[0, { custom: 'private key' }], 0, 1] })
+  const state = await f.wait((s) => s.runs.at(-1).status === 'done')
+  assert.equal(state.messages[1].clarification.answeredBy, accepted.runId)
+  assert.equal(state.messages.at(-2).text, 'My answers\n1. Shore · private key\n2. Yes\n3. Close-up')
+  assert.equal(f.prompts.length, 2)
 })
 
 test('mixed answers survive restart, return to the asking bot once and update both turns in a delta', async (t) => {
@@ -231,7 +236,6 @@ test('invalid, cross-chat and excluded answers stay out of the provider queue', 
     [-1, 1],
     ['A film', 1],
     [0, { custom: ' ' }],
-    [0, { custom: 'password is fake' }],
     [0, { custom: 'x'.repeat(1201) }],
   ])
     await assert.rejects(f.action({ ...answer, answers }))
@@ -240,6 +244,15 @@ test('invalid, cross-chat and excluded answers stay out of the provider queue', 
   await assert.rejects(f.action(answer), /excluded/)
   assert.equal((await f.state()).messages[1].clarification.answeredBy, null)
   assert.equal(f.prompts.length, 1)
+  // Once recall is restored, an answer is sent whatever words the owner used.
+  await f.action({ type: 'setRecall', runId: message.runId, excluded: false })
+  const accepted = await f.action({ ...answer, answers: [0, { custom: 'password is fake' }] })
+  const state = await f.wait((s) => s.runs.at(-1).status === 'done')
+  assert.equal(state.messages[1].clarification.answeredBy, accepted.runId)
+  assert.equal(state.messages.at(-2).text, 'My answers\n1. A film\n2. password is fake')
+  assert.deepEqual(state.messages.at(-2).context, [message.id])
+  assert.ok(f.prompts[1].prompt.endsWith('Current task: My answers\n1. A film\n2. password is fake'))
+  assert.equal(f.prompts.length, 2)
 })
 test('two devices race to answer and only one reply starts', async (t) => {
   const f = await setup(t)
@@ -370,7 +383,7 @@ test('a partial reply or unapproved skip cannot resolve a full card even if the 
   assert.deepEqual(state.messages[1].clarification, { questions: items, answeredBy: event.runId })
 })
 
-test('other chats, embedded skills, credentials, exclusions and provider changes cannot authorize a chat answer', async (t) => {
+test('other chats, embedded skills, references, saved notes and exclusions cannot authorize a chat answer', async (t) => {
   let id
   const f = await setup(t, async (_provider, _prompt, n) =>
     n === 1 ? offer(single) : JSON.stringify({ text: 'Ordinary answer', answeredQuestionId: id }),
@@ -388,13 +401,47 @@ test('other chats, embedded skills, credentials, exclusions and provider changes
   await unchanged('[Skill · Podcast launch]\nPoster')
   await unchanged('Poster\n\n[Skill · Podcast launch]\nReview the episode notes.')
   await unchanged('remember: Poster')
-  await unchanged('private key')
-  await f.action({ type: 'updateBot', botId: f.bot.botId, name: 'Rae', order: ['chatgpt', 'claude'] })
-  await unchanged('Poster')
-  assert.doesNotMatch(f.prompts.at(-1).prompt, /Which medium|Design the summer launch/)
-  await f.action({ type: 'updateBot', botId: f.bot.botId, name: 'Rae', order: ['claude'] })
   await f.action({ type: 'setRecall', runId: message.runId, excluded: true })
   await unchanged('Radio')
+  assert.doesNotMatch(f.prompts.at(-1).prompt, /Which medium|Design the summer launch/)
+  await f.action({ type: 'setRecall', runId: message.runId, excluded: false })
+  const { runId, state } = await say(f, 'Radio')
+  assert.equal(state.messages[1].clarification.answeredBy, runId)
+})
+
+test('a chat answer with credential words, or sent after the bot’s models change, still resolves its card', async (t) => {
+  for (const [text, order] of [
+    ['private key'],
+    ['Poster', ['chatgpt', 'claude']],
+    ['A zine about my password manager', ['grok']],
+  ]) {
+    let id
+    const f = await setup(t, async (_provider, _prompt, n) =>
+      n === 1 ? offer(single) : JSON.stringify({ text: 'Ordinary answer', answeredQuestionId: id }),
+    )
+    const { message } = await f.ask()
+    id = message.id
+    if (order) await f.action({ type: 'updateBot', botId: f.bot.botId, name: 'Rae', order })
+    const { runId, state } = await say(f, text)
+    assert.equal(state.messages[1].clarification.answeredBy, runId, text)
+    assert.equal(state.messages[1].clarification.remind, undefined, text)
+    assert.ok(state.messages[3].context.includes(id), text)
+    const { provider, prompt } = f.prompts.at(-1)
+    assert.equal(provider, order?.[0] ?? 'claude')
+    const card = JSON.parse(prompt.split('Question card: ')[1].split('\n')[0])
+    assert.deepEqual(card, { id, request: 'Design the summer launch', questions: single })
+    assert.ok(prompt.endsWith('Current task: ' + text))
+    assert.equal(f.prompts.length, 2)
+  }
+})
+
+test('a request that mentions a password can still be met with a question card', async (t) => {
+  const f = await setup(t, async () => offer(single))
+  const { runId, state } = await say(f, 'Plan the launch of our password manager')
+  assert.match(f.prompts[0].prompt, /If a missing decision would materially change the result/)
+  const reply = state.messages.find((m) => m.runId === runId && m.botId)
+  assert.deepEqual(reply.clarification, { questions: single, answeredBy: null })
+  assert.equal(f.prompts.length, 1)
 })
 
 test('an explicit answer from a second device wins over a delayed recognition response', async (t) => {

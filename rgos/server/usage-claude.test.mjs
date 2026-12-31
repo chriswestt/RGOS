@@ -277,7 +277,8 @@ test('Claude aborts blocked clients and never launches with a missing, foreign o
   const controller = new AbortController()
   const pending = f.run({ ...response(), mode: 'hang' }, controller.signal)
   let pid
-  for (let i = 0; i < 150 && !pid; i++) {
+  // The whole suite runs in parallel. Allow a slow spawn on a busy machine.
+  for (let i = 0; i < 600 && !pid; i++) {
     await pause(10)
     pid = (await f.calls())[1]?.pid
   }

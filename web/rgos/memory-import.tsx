@@ -6,7 +6,16 @@ import { Panel } from './panels'
 import './memory-import.css'
 
 const endpoint = '/api/memory-import'
-const sources = ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'Other']
+// Your own notes carry no assistant label. Choose an assistant to add one.
+const sources = {
+  Mine: 'My own notes',
+  ChatGPT: 'ChatGPT',
+  Claude: 'Claude',
+  Gemini: 'Gemini',
+  Grok: 'Grok',
+  Other: 'Other',
+}
+type Source = keyof typeof sources
 const categories = {
   profile: 'Profile',
   preference: 'Preference',
@@ -119,14 +128,13 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   const [targets, choose] = useState<string[]>(() =>
     threadId && [...direct.values()].includes(threadId) ? [threadId] : [],
   )
-  const [source, select] = useState(sources[0])
+  const [source, select] = useState<Source>('Mine')
   const [copied, copyStatus] = useState<'copied' | 'manual'>()
   const [paste, write] = useState('')
   const [dragging, drag] = useState(false)
   const [queue, queueBatches] = useState<Note[][]>([])
   const [batchCount, countBatches] = useState(0)
   const picker = useRef<HTMLInputElement>(null)
-  const sourceChosen = useRef(false)
   const [notes, edit] = useState<Note[]>()
   const [review, preview] = useState<Review>()
   const [receipt, finish] = useState<Receipt>()
@@ -240,7 +248,6 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
       const combined = paste.trim() ? paste.trimEnd() + '\n' + content : content
       if (splitNotes(combined).length > 240)
         throw Error('Choose fewer files. You can review 240 notes at a time.')
-      if (!sourceChosen.current && !paste.trim()) select('Other')
       write(combined)
     } catch (e) {
       if (!controller.signal.aborted) warn(e instanceof Error ? e.message : 'Could not read these notes.')
@@ -407,7 +414,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
             </section>
             <section>
               <h3>
-                {source} · {selected.length} {selected.length === 1 ? 'note' : 'notes'}
+                {sources[source]} · {selected.length} {selected.length === 1 ? 'note' : 'notes'}
               </h3>
               <div className="mi-list">
                 {selected.map((row, index) => (
@@ -444,7 +451,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
             <section>
               <div className="mi-actions">
                 <h3>
-                  {source} · {selected.length} of {notes.length} selected
+                  {sources[source]} · {selected.length} of {notes.length} selected
                 </h3>
                 {notes.length > 1 && (
                   <button
@@ -584,20 +591,21 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
                 aria-label="Source"
                 value={source}
                 disabled={busy}
-                onChange={(e) => {
-                  sourceChosen.current = true
-                  select(e.target.value)
-                }}
+                onChange={(e) => select(e.target.value as Source)}
               >
-                {sources.map((value) => (
-                  <option key={value}>{value}</option>
+                {Object.entries(sources).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
                 ))}
               </select>
             </label>
             <div className="mi-prompt">
               <p>
-                Ask {source === 'Other' ? 'your other assistant' : source} for a short list of facts and
-                preferences.
+                {source === 'Mine'
+                  ? 'Paste your own notes below, or ask another assistant'
+                  : 'Ask ' + (source === 'Other' ? 'your other assistant' : source)}{' '}
+                for a short list of facts and preferences.
               </p>
               <button className="pill" onClick={() => void copyPrompt()}>
                 {copied === 'copied' ? (
@@ -666,8 +674,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
             {lines.length > 240 && <p role="alert">Choose up to 240 lines for this import.</p>}
             <div className="mi-help rp-detail">
               <LockKeyhole size={15} />
-              Remove passwords, account numbers, private links and unwanted instructions. Editing stays on
-              this device until review.
+              Remove anything you don’t want a bot to use. Editing stays on this device until review.
             </div>
             <div className="mi-actions">
               <button className="pill" disabled={busy} onClick={close}>

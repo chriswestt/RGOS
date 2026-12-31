@@ -509,7 +509,7 @@ test('imported app excerpts cannot address other group members', async (t) => {
   )
 })
 
-test('explicit replies are same-chat links with shared providers, idempotent send and recall revocation', async (t) => {
+test('explicit replies are same-chat links on the bot’s current models, with idempotent send and recall revocation', async (t) => {
   const calls = []
   const app = setup(t, async (order, prompt) => {
     calls.push({ order, prompt })
@@ -523,21 +523,29 @@ test('explicit replies are same-chat links with shared providers, idempotent sen
   await app.action({ ...create('Ada'), type: 'updateBot', botId, order: ['grok', 'claude'] })
   const input = { ...send(threadId, 'Revise this.', 'req-2'), replyTo: source.id }
   await assert.rejects(app.action({ ...input, threadId: other.threadId }), /this chat/)
-  await assert.rejects(app.action({ ...input, model: 'grok' }), /allowed model/)
+  await assert.rejects(app.action({ ...input, model: 'gemini' }), /Model unavailable/)
   const next = await app.action(input)
   assert.equal((await app.action(input)).type, 'duplicate')
   await assert.rejects(app.action({ ...input, replyTo: undefined }), /already used/)
   const state = await until(app, (s) => s.runs.at(-1).status === 'done')
   assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1].order, ['claude'])
+  // Grok was enabled after the source exchange and still reads the quote.
+  assert.deepEqual(calls[1].order, ['grok', 'claude'])
   assert.match(calls[1].prompt, /replying to this message.*Source response/)
   assert.deepEqual(state.messages.find((m) => m.runId === next.runId && !m.botId).context, [source.id])
+  const named = await app.action({ ...input, requestId: 'req-named', model: 'grok' })
+  const chosen = await until(app, (s) => s.runs.at(-1).status === 'done')
+  assert.equal(chosen.runs.at(-1).id, named.runId)
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[2].order, ['grok', 'claude'])
+  assert.match(calls[2].prompt, /replying to this message.*Source response/)
   await app.action({ type: 'setRecall', runId: first.runId, excluded: true })
   const change = await app.snapshot(state.cursor)
   assert.equal(change.delta, true)
   assert.equal(change.messages.find((m) => m.runId === next.runId && !m.botId).context, undefined)
-  await assert.rejects(app.action({ ...input, requestId: 'req-3' }), /excluded/)
-  assert.equal(calls.length, 2)
+  for (const model of [undefined, 'grok', 'claude'])
+    await assert.rejects(app.action({ ...input, requestId: 'req-3', model }), /excluded from recall/)
+  assert.equal(calls.length, 3)
 })
 
 test('restoring excluded reply context requires an explicit resume', async (t) => {

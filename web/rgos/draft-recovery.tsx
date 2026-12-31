@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FileClock, Check, ShieldCheck, ChevronRight, Trash2, LoaderCircle } from 'lucide-react'
 import { Panel, Switch } from './panels'
 import { failure, type Thread } from './client'
@@ -21,17 +21,16 @@ export function RecoverySettings({
   const state = useSyncExternalStore(book.subscribe, book.snapshot)
   const [confirm, ask] = useState(false)
   const live = threads.filter((t) => state.copies.some((c) => c.thread === t.id))
-  const label = 'Recover drafts on this device'
+  const label = 'Keep drafts on this device'
   return (
     <>
       <div className="rp-row">
         <span className="rp-grow">
           {label}
           <span className="rp-detail">
-            Keep encrypted copies of unsent text and attachments in this browser.
-            {remote
-              ? ' Signing out clears copies. A new login can’t unlock earlier drafts.'
-              : ' Reopen this private Mac workspace to restore a draft.'}
+            Unsent text and attachments are saved encrypted in this browser and are back in the composer
+            when you return.
+            {remote ? ' Signing out clears them. A new login can’t open earlier drafts.' : ''}
           </span>
         </span>
         <Switch
@@ -44,11 +43,12 @@ export function RecoverySettings({
           }}
         />
       </div>
-      {state.warning && <div role="alert">{state.warning}</div>}
+      {/* Only a failed erase needs attention. Unavailable storage is a quiet status below. */}
+      {state.warning && !state.enabled && <div role="alert">{state.warning}</div>}
       {confirm && state.enabled && (
         <div className="rp-row dr-confirm">
           <span className="rp-grow">
-            Turn off recovery and erase saved copies in this browser? Your open composers stay intact.
+            Stop keeping drafts and erase saved copies in this browser? Your open composers stay intact.
           </span>
           <button className="pill" onClick={() => ask(false)}>
             Cancel
@@ -69,8 +69,16 @@ export function RecoverySettings({
           <div className="rp-row">
             <ShieldCheck size={16} />
             <span className="rp-grow">
-              {state.unlocking ? 'Opening drafts…' : state.copies.length + ' of 40 drafts'}
-              <span className="rp-detail">Up to 256 MB. Recovery never sends a message.</span>
+              {state.unlocking
+                ? 'Opening drafts…'
+                : state.warning
+                  ? 'Drafts stay in this tab only'
+                  : state.copies.length + ' of 40 drafts'}
+              <span className="rp-detail">
+                {state.warning && !state.unlocking
+                  ? 'This browser can’t save them right now. Chat and sending work as usual.'
+                  : 'Up to 256 MB. A saved draft is never sent for you.'}
+              </span>
             </span>
             {state.warning && (
               <button className="pill" onClick={() => void book.enable()}>
@@ -100,7 +108,7 @@ export function DraftNotice({
   book: DraftBook
   thread: Thread
   occupied: boolean
-  apply: (draft: Draft) => void
+  apply: (draft: Draft, quiet?: boolean) => void
 }) {
   const state = useSyncExternalStore(book.subscribe, book.snapshot)
   const [show, open] = useState(false)
@@ -108,6 +116,7 @@ export function DraftNotice({
   const [question, ask] = useState('')
   const [note, report] = useState<'restored' | 'accepted'>()
   const [issue, warn] = useState('')
+  const [opening, begin] = useState(false)
   const id = thread.id
   const mounted = useRef(false)
   useLayoutEffect(() => {
@@ -124,7 +133,33 @@ export function DraftNotice({
   const active = state.active.get(id)
   const copies = state.copies.filter((s) => s.thread === id && active?.id !== s.id)
   const saving = state.saving.has(id)
-  const problem = state.problems.get(id) || state.warning
+  const problem = state.problems.get(id)
+  // Coming back to a chat puts its one saved copy in the empty composer.
+  // Typing, a conflict, a second copy or opening the list leaves the choice
+  // with the owner. It is tried once. A copy that fails to open, or that
+  // another tab is editing, stays behind the chip.
+  const settled = useRef(false)
+  const tried = useRef(false)
+  if (occupied || show) settled.current = true
+  const free = !settled.current && !tried.current && !active && !problem && !pending
+  const only = free && copies.length === 1 ? copies[0] : null
+  const reopen = useEffectEvent(async (slot: Slot) => {
+    tried.current = true
+    begin(true)
+    try {
+      const empty = () => mounted.current && !settled.current
+      const result = await book.reopen(slot, empty, (draft) => apply(draft, true))
+      if (result === 'sent') report('accepted')
+    } catch {
+      /* the chip still offers this copy */
+    } finally {
+      begin(false)
+    }
+  })
+  const revision = only?.revision
+  useEffect(() => {
+    if (only) void reopen(only)
+  }, [revision])
   if (!state.enabled) return null
   async function choose(slot: Slot, discard = false) {
     if (pending) return
@@ -148,12 +183,22 @@ export function DraftNotice({
     }
   }
   const showNote = note && occupied === (note === 'restored')
-  const status = saving ? 'Saving draft…' : active ? 'Draft saved on this device' : ''
+  const status = saving
+    ? 'Saving draft…'
+    : active
+      ? 'Draft saved on this device'
+      : opening
+        ? 'Opening draft…'
+        : state.warning && occupied
+          ? 'Draft not saved. It stays while this tab is open.'
+          : ''
+  // No chip flashes for a copy that is about to be put back.
+  const choices = opening || only ? [] : copies
   return (
     <>
-      {(copies.length > 0 || showNote || problem || status) && (
+      {(choices.length > 0 || showNote || problem || status) && (
         <div className="dr-strip">
-          {copies.length > 0 && (
+          {choices.length > 0 && (
             <button
               className="dr-open"
               onClick={() => {
@@ -176,8 +221,12 @@ export function DraftNotice({
                 : 'Already sent. Check this chat for the original message.'}
             </button>
           ) : status ? (
-            <span className="dr-saved">
-              {saving ? <LoaderCircle size={13} className="spin" /> : <Check size={14} />}
+            <span className="dr-saved" role="status">
+              {saving || opening ? (
+                <LoaderCircle size={13} className="spin" />
+              ) : (
+                active && <Check size={14} />
+              )}
               {status}
             </span>
           ) : null}

@@ -147,7 +147,10 @@ try {
       errors.push('unexpected network')
       return r.abort()
     }
-    if (req.method() === 'POST') posts.push(req.postData())
+    // Drafts are kept by default. Their key request carries no content.
+    const key = new URL(req.url()).pathname === '/api/draft-recovery'
+    if (key) assert.equal(req.postData(), '{"action":"unlock"}')
+    else if (req.method() === 'POST') posts.push(req.postData())
     return r.continue()
   })
   async function go(bot) {

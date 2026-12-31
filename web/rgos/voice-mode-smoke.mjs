@@ -157,6 +157,9 @@ try {
   await page.context().route('**/*', async (route) => {
     const req = route.request()
     const url = new URL(req.url())
+    // Drafts are kept by default. Their key request carries no text or files.
+    if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+      return route.continue()
     if (url.origin === origin) {
       if (req.method() === 'GET') return route.continue()
       if (

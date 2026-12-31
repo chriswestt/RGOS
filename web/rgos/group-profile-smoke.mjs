@@ -71,6 +71,9 @@ try {
     await page.route('**/*', (route) => {
       const request = route.request()
       const url = new URL(request.url())
+      // Drafts are kept by default. Their key request carries no text or files.
+      if (request.url() === origin + '/api/draft-recovery' && request.postData() === '{"action":"unlock"}')
+        return route.continue()
       if (url.origin === origin) {
         if (request.method() === 'GET') return route.continue()
         if (url.pathname === '/api/action' && request.postDataJSON()?.type === 'editGroup') {

@@ -162,7 +162,7 @@ export default function ChatMemory({
                 placeholder={
                   kind === 'correction'
                     ? 'Include the project and what changed.'
-                    : 'Add a detail for future work. Leave out credentials.'
+                    : 'Add a detail for future work.'
                 }
               />
             </label>

@@ -398,7 +398,7 @@ test('untrusted history, provider changes, sensitive goals and malformed outcome
   assert.deepEqual(f.calls, [])
 })
 
-test('computer review captures the task ceiling, recall lineage, provider changes and uninterrupted model access', async (t) => {
+test('computer review follows the bot’s models, recall lineage, provider changes and uninterrupted model access', async (t) => {
   const { createRuntime } = await import('./runtime.mjs')
   const app = createRuntime({
     path: ':memory:',
@@ -430,8 +430,12 @@ test('computer review captures the task ceiling, recall lineage, provider change
   const both = ['chatgpt', 'claude']
   const controller = new AbortController()
   const gate = (m) => app.computerReviewGate(botId, m.id, controller.signal)
-  await set(both)
+  // A screen is only offered to a model the bot has.
   assert.equal(gate(first)('claude'), false)
+  assert.equal(gate(first)('chatgpt'), true)
+  // A model enabled after the task was sent can review a new frame for it.
+  await set(both)
+  assert.equal(gate(first)('claude'), true)
   assert.equal(gate(first)('chatgpt'), true)
   const next = await submit()
   const initial = gate(next)

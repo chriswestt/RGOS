@@ -109,8 +109,9 @@ function excerpt(text, hits, { pattern, lookup, terms, codes }) {
   return text.slice(start, start + 800)
 }
 
-// A run can contain an unlabelled echo in a different message or chat.
-// Keep ordinary phrases such as "secret DM" available in the recent window.
+// Used by features that send text outside this chat, such as webhooks,
+// calls and computer steps. Chat history, recall and imported notes are the
+// owner's own and are never filtered by wording.
 export const credential = (s) =>
   /rgwh_[A-Za-z0-9_-]{43}/i.test(s) ||
   /(?:\b|_)(?:password|passcode|authorization|private[ _-]?key|api[ _-]?key|(?:access|refresh|auth|id)[ _-]?token|client[ _-]?secret|session[ _-]?cookie)\b/i.test(
@@ -120,7 +121,6 @@ export const credential = (s) =>
     s,
   ) ||
   /(?:\b|_)(?:sk|ghp|oe|github_pat)[-_][a-z0-9_-]{10,}/i.test(s)
-const sensitive = (s) => credential(s) || /\b(?:bearer|token|cookie|secret)\b/i.test(s)
 const explicitlySave = /^\s*\/?remember\b[,:]?\s+\S/i
 
 // The owner message is already visible while its request is paused, working
@@ -153,7 +153,7 @@ function transcriptSearch(db) {
         OR ltrim(text) LIKE 'instead%' OR ltrim(text) LIKE 'update%' THEN 'edit'
       WHEN rtrim(text) LIKE '%?' THEN 'question' ELSE 'note' END
     FROM messages`
-  const where = "threadId=? AND botId IS NULL AND text<>'' AND status='done' AND rgos_credential(text)=0"
+  const where = "threadId=? AND botId IS NULL AND text<>'' AND status='done'"
   const build = db.prepare(insert + ' WHERE ' + where)
   const append = db.prepare(insert + ' NOT INDEXED WHERE rowid>? AND ' + where)
   const find = (direction) =>
@@ -253,16 +253,7 @@ function connections(env) {
 
 export function createMemory(db, { env = process.env, fetch = globalThis.fetch } = {}) {
   const scopes = connections(env)
-  db.function('rgos_credential', { deterministic: true }, (text) => Number(credential(text)))
-  const flagged = db.prepare('SELECT 1 FROM messages WHERE runId=? AND rgos_credential(text)=1 LIMIT 1')
-  function canRecall(job) {
-    const checked = new Map()
-    return (runId) => {
-      if (!job.scope.canRead(runId)) return false
-      if (!checked.has(runId)) checked.set(runId, !flagged.get(runId))
-      return checked.get(runId)
-    }
-  }
+  const canRecall = (job) => (runId) => job.scope.canRead(runId)
   const search = transcriptSearch(db)
   const controller = new AbortController()
   db.exec(`CREATE TABLE IF NOT EXISTS oe_receipts (
@@ -329,7 +320,6 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       .get(job.runId, job.threadId)
     if (!row || row.text !== job.task) return {}
     const save = explicitlySave.test(row.text)
-    if (sensitive(row.text)) return save ? { saved: null } : {}
     if (row.destination !== scope.destination) return save ? { saved: false } : {}
     const { origin, workspace, key } = scope
     const abort = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(3000)])
@@ -465,7 +455,7 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     const frequency = new Map()
     for (const row of rows) {
       // Only the owner's statements can be promoted as evidence.
-      if (included.has(row.id) || sensitive(row.text)) continue
+      if (included.has(row.id)) continue
       // A ticket prefix or number on its own is not a match for a code.
       if (codes.size && !(row.text.toLowerCase().match(references) ?? []).some((code) => codes.has(code)))
         continue

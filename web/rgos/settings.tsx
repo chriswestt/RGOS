@@ -598,7 +598,7 @@ export default function Settings({
           }
         }
         await request('/api/logout', {}, state.csrf)
-        await drafts.disable()
+        await drafts.forget()
         location.reload()
       } else if (local) {
         setPush(await toggleLocalAlerts(push !== 'on'))

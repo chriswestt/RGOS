@@ -115,6 +115,9 @@ async function prepare(context) {
   context.on('weberror', (e) => errors.push(e.error().message))
   await context.route('**/*', (r) => {
     const req = r.request()
+    // Drafts are kept by default. Their key request carries no text or files.
+    if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
+      return r.continue()
     if (new URL(req.url()).origin === origin && req.method() === 'GET') return r.continue()
     errors.push('Unexpected network request or write')
     return r.abort()

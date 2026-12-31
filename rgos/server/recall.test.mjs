@@ -219,7 +219,8 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
   app.close()
 
   // Seed the chat in one transaction to avoid thousands of prompt builds.
-  // Model turns have distinct permissions, including a historically narrower one.
+  // One turn was captured under a narrower model list than the bot has now,
+  // and one mentions a password. Both are the owner's notes and stay readable.
   const db = new DatabaseSync(path)
   const special = new Map([
     [1, 'Kepler station freight cap ratified at the opening summit.'],
@@ -280,7 +281,8 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
     const recent = prompt.split('Recent messages: ')[1].split('\n')[0]
     assert.ok(recent.length <= 16000 && JSON.parse(recent).length <= 30)
     assert.ok(evidence.length <= 5 && evidence.every((e) => e.text.length <= 800))
-    assert.doesNotMatch(prompt, /EXCLUDED-NOTE|CLAUDE-ONLY|SENSITIVE-NOTE|BOT-ONLY/)
+    // An excluded turn and a bot's reply are never promoted as evidence.
+    assert.doesNotMatch(prompt, /EXCLUDED-NOTE|BOT-ONLY/)
     return evidence
   }
   const query = 'What is the Kepler station freight cap?'
@@ -290,9 +292,12 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
     const evidence = await ask(model, query)
     assert.deepEqual(
       evidence.filter((e) => e.text.includes('Kepler')).map((e) => e.id),
-      ['owner-1', 'owner-138', 'owner-139'],
+      ['owner-1', 'owner-138', 'owner-139', 'owner-141', 'owner-142'],
     )
-    assert.equal(evidence.find((e) => e.id === 'owner-139').text, special.get(139))
+    for (const turn of [139, 141, 142])
+      assert.equal(evidence.find((e) => e.id === 'owner-' + turn).text, special.get(turn))
+    assert.match(prompt, /CLAUDE-ONLY/)
+    assert.match(prompt, /SENSITIVE-NOTE/)
     assert.ok((await ask(model, 'Station checklist?')).some((e) => e.id === 'owner-1540'))
     assert.deepEqual(await ask(model, 'Carriage hue?'), [], 'lexical search cannot infer synonyms')
     app.close()

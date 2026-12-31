@@ -88,7 +88,8 @@ test('lookups respect reference codes, word boundaries, phrase boundaries and ot
   const { put, age, find } = fixture(t)
   const exact = put('The price for AB-410 is $80.')
   put('Correction: the price for AB-410 is $900.', 'elsewhere')
-  put('The AB-410 price is private. password: example')
+  // Wording about credentials is the owner's own and is searched like any note.
+  const worded = put('The AB-410 price is private. password: example')
   for (let n = 0; n < 40; n++) {
     put('Correction: customer AB-410' + n + ' cost is $700.')
     put('The other price for CD-410 is $440.')
@@ -98,7 +99,7 @@ test('lookups respect reference codes, word boundaries, phrase boundaries and ot
   age()
   assert.deepEqual(
     find('AB-410 cost?').map(({ id }) => id),
-    [exact],
+    [exact, worded],
   )
   assert.deepEqual(find('AB-419 cost?'), [])
   assert.deepEqual(find('Deadline?'), [])
@@ -131,7 +132,7 @@ test('exact wording and ticket matches keep their place amid more common equival
   )
 })
 
-test('alternative wording obeys exclusions and the original provider ceiling in the real chat worker', async (t) => {
+test('alternative wording obeys exclusions and survives a model change in the real chat worker', async (t) => {
   let prompt = ''
   const app = createRuntime({
     path: ':memory:',
@@ -151,12 +152,20 @@ test('alternative wording obeys exclusions and the original provider ceiling in 
   }
   await send('Our supplier is Cassiopeia.')
   await app.action({ type: 'updateBot', botId, name: 'June', order: ['claude', 'chatgpt'] })
-  const safe = await send('Our supplier is Andromeda.')
+  const later = await send('Our supplier is Andromeda.')
   for (let i = 0; i < 17; i++) await send('Processed review ' + i)
+  const earlier = () => prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0]
+  // A note from before the bot gained a model is found like a later one.
   await send('Vendor?')
-  assert.match(prompt, /Andromeda/)
-  assert.doesNotMatch(prompt, /Cassiopeia/)
-  await app.action({ type: 'setRecall', runId: safe, excluded: true })
+  assert.match(earlier(), /Cassiopeia.*Andromeda/)
+  await app.action({ type: 'updateBot', botId, name: 'June', order: ['gemini'] })
   await send('Vendor?')
-  assert.doesNotMatch(prompt, /Cassiopeia|Andromeda/)
+  assert.match(earlier(), /Cassiopeia.*Andromeda/)
+  await app.action({ type: 'setRecall', runId: later, excluded: true })
+  await send('Vendor?')
+  assert.match(earlier(), /Cassiopeia/)
+  assert.doesNotMatch(prompt, /Andromeda/)
+  await app.action({ type: 'setRecall', runId: later, excluded: false })
+  await send('Vendor?')
+  assert.match(earlier(), /Cassiopeia.*Andromeda/)
 })

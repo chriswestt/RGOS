@@ -202,19 +202,20 @@ test('edits preserve earlier context, skip subsequent turns and keep both versio
   )
   assert.deepEqual(next.taskDetails(first.id).versions, third.versions)
 })
-test('edits never redirect a request to another thread, agent, quote, model or attachment', async (t) => {
+test('edits never redirect a request to another thread, agent, quote or attachment', async (t) => {
   const app = fixture(t)
   const a = await add(app, 'Ada', ['claude']),
     b = await add(app, 'Bo')
   const group = await app.action({ type: 'createGroup', title: 'Checks', botIds: [a.botId, b.botId] })
   const first = await wait(app, await send(app, group.threadId))
+  assert.equal(first.stages[0].provider, 'claude')
   const target = { botId: a.botId, threadId: group.threadId }
   await app.action({ type: 'updateBot', botId: a.botId, name: 'Ada', order: ['chatgpt', 'claude'] })
   for (const bad of [
     { botId: b.botId },
     { threadId: a.threadId },
     { replyTo: first.owner },
-    { model: 'chatgpt' },
+    { model: 'gemini' },
     { attachmentIds: ['file'] },
     { reviseRun: 42 },
     { reviseRun: '' },
@@ -222,8 +223,12 @@ test('edits never redirect a request to another thread, agent, quote, model or a
     await assert.rejects(edit(app, target, first.id, 'Changed', bad))
   }
   assert.equal((await app.snapshot()).runs.length, 1)
+  // A model enabled after the original request can answer its edit.
+  assert.deepEqual(app.taskDetails(first.id).targets, [{ botId: a.botId, allowed: ['chatgpt', 'claude'] }])
   const next = await wait(app, await edit(app, target, first.id))
-  assert.equal(next.stages[0].provider, 'claude')
+  assert.equal(next.stages[0].provider, 'chatgpt')
+  const named = await wait(app, await edit(app, target, first.id, 'Named', { model: 'claude' }))
+  assert.equal(named.stages[0].provider, 'claude')
   await app.action({ type: 'setRecall', runId: first.id, excluded: true })
   assert.deepEqual(app.taskDetails(next.id).targets, [])
   await assert.rejects(edit(app, target, next.id), /unavailable/)

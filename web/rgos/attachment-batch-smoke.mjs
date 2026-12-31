@@ -122,19 +122,18 @@ try {
       await btn(name, page.locator('.roster')).click()
       await expect(page).toHaveURL(origin + '/n/' + id)
     }
+    // A reload brings the text and every attachment back without a prompt.
     const restore = async (n) => {
       await page.reload()
-      await expect(field).toHaveValue('')
-      await btn('Saved draft').click()
-      await expect(page.getByText(n + ' attachments', { exact: true })).toBeVisible()
-      await btn('Restore').click()
       await expect(chips).toHaveCount(n, { timeout: 15000 })
-      await btn('Draft restored. Review before sending.').click()
+      await expect(field).toHaveValue(caption)
+      await expect(btn('Saved draft')).toHaveCount(0)
+      await saved()
     }
     await page.goto(url)
     await btn('More actions').click()
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
-    await page.getByRole('switch', { name: 'Recover drafts on this device' }).click()
+    await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
     await expect(page.getByText('0 of 40 drafts')).toBeVisible()
     await page.keyboard.press('Escape')
     const caption = 'Only this caption goes to a model.'

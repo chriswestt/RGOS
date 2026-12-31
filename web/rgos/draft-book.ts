@@ -15,14 +15,27 @@ import {
 
 const preference = 'rgos.keep-drafts.v1'
 const updated = 'rgos.drafts-changed.v1'
+// Drafts are kept unless this device opted out. A missing choice means on.
 const enabled = () => {
   try {
-    return localStorage.getItem(preference) === 'on'
+    return localStorage.getItem(preference) !== 'off'
   } catch {
-    return false
+    return true
   }
 }
-const dataError = 'Draft recovery is unavailable. Keep this tab open or check your storage settings.'
+const supported = () => !!globalThis.indexedDB && !!globalThis.crypto?.subtle
+const dataError = 'Drafts can’t be saved on this device right now. They stay while this tab is open.'
+// A stuck browser store must not leave Send waiting forever.
+const patience = 10000
+class Stalled extends Error {}
+function within<T>(work: Promise<T>) {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Stalled(dataError)), patience)
+    work.then(resolve, reject).finally(() => clearTimeout(timer))
+  })
+}
+const locks = (): LockManager | undefined => globalThis.navigator?.locks
+const lockName = (id: string) => 'rgos.draft.' + id
 type View = {
   enabled: boolean
   unlocking: boolean
@@ -55,6 +68,7 @@ export class DraftBook extends Map<string, Draft> {
   private list = 0
   private epoch = 0
   private csrf = ''
+  private held = new Map<string, () => void>()
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => {
@@ -64,7 +78,40 @@ export class DraftBook extends Map<string, Draft> {
   snapshot = () => this.state
   private change(update: Partial<View>) {
     this.state = { ...this.state, ...update }
+    if (update.active) this.hold(update.active)
     for (const notify of this.listeners) notify()
+  }
+  // A copy open in this tab holds a browser lock. Another tab can then tell
+  // a copy in use from one left behind by a reload or a closed window.
+  private hold(active: Map<string, Slot>) {
+    const manager = locks()
+    if (!manager) return
+    const ids = new Set([...active.values()].map((slot) => slot.id))
+    for (const [id, release] of this.held) {
+      if (ids.has(id)) continue
+      release()
+      this.held.delete(id)
+    }
+    for (const id of ids) {
+      if (this.held.has(id)) continue
+      const stop = new AbortController()
+      let dropped = false
+      let release = () => {
+        dropped = true
+        stop.abort()
+      }
+      this.held.set(id, () => release())
+      manager
+        .request(lockName(id), { signal: stop.signal }, () => {
+          if (dropped) return
+          return new Promise<void>((free) => {
+            release = free
+          })
+        })
+        .catch(() => {
+          /* released before the browser granted it */
+        })
+    }
   }
   private sync = async () => {
     const vault = this.vault
@@ -102,34 +149,61 @@ export class DraftBook extends Map<string, Draft> {
         return
       }
       if (event.key !== preference && event.key !== null) return
-      if (enabled()) void this.enable()
-      else this.reset()
+      if (!enabled()) this.reset()
+      else if (!this.vault) {
+        this.change({ enabled: true })
+        void this.open()
+      }
+    }
+    // Storage that failed at launch is tried again when the owner returns.
+    const retry = () => {
+      const waiting = !this.vault && !this.state.unlocking && !!this.state.warning
+      if (document.visibilityState === 'visible' && waiting && enabled() && supported()) void this.open(true)
     }
     window.addEventListener('storage', change)
-    if (enabled()) void this.enable()
+    window.addEventListener('online', retry)
+    document.addEventListener('visibilitychange', retry)
+    if (enabled()) void this.open()
     return () => {
       window.removeEventListener('storage', change)
-      // A late unlock after a sign-out must never restore the preference.
+      window.removeEventListener('online', retry)
+      document.removeEventListener('visibilitychange', retry)
+      // A late unlock after a sign-out must never reopen the saved copies.
       this.load++
       this.epoch++
       this.vault = undefined
+      this.hold(new Map())
     }
   }
-  enable = async () => {
+  // Opening needs no choice from the owner. A browser that cannot store
+  // drafts keeps them in this tab and never holds up typing or sending.
+  private open = async (quiet = false) => {
     const n = ++this.load
-    this.change({ unlocking: true, warning: '' })
+    if (!supported()) {
+      this.change({ unlocking: false, warning: dataError })
+      return
+    }
+    if (!quiet) this.change({ unlocking: true, warning: '' })
     try {
-      if (!globalThis.indexedDB || !crypto?.subtle) throw Error(dataError)
-      const vault = await unlock(this.csrf)
-      const copies = await listDrafts(vault.scope)
+      const opened = await within(
+        unlock(this.csrf).then(async (vault) => ({ vault, copies: await listDrafts(vault.scope) })),
+      )
       if (n !== this.load) return
-      localStorage.setItem(preference, 'on')
-      this.vault = vault
-      this.change({ enabled: true, unlocking: false, warning: '', copies })
+      this.vault = opened.vault
+      this.change({ unlocking: false, warning: '', copies: opened.copies, active: this.state.active })
       for (const [thread, draft] of this.entries()) void this.save(thread, draft)
     } catch {
       if (n === this.load) this.change({ unlocking: false, warning: dataError })
     }
+  }
+  enable = () => {
+    try {
+      localStorage.removeItem(preference)
+    } catch {
+      /* on is the default */
+    }
+    this.change({ enabled: true })
+    return this.open()
   }
   private reset() {
     this.load++
@@ -139,16 +213,26 @@ export class DraftBook extends Map<string, Draft> {
     this.pending.clear()
     this.change({ ...blank(), enabled: false })
   }
-  disable = async () => {
+  // Sign-out erases the saved copies and keeps the owner's choice.
+  forget = async () => {
     this.reset()
+    // A browser without a draft store has nothing to erase.
+    if (!globalThis.indexedDB) return
     try {
-      localStorage.removeItem(preference)
       await eraseDrafts()
     } catch {
       this.change({
         warning: 'Could not clear stored drafts. Check browser storage before leaving this device.',
       })
     }
+  }
+  disable = async () => {
+    try {
+      localStorage.setItem(preference, 'off')
+    } catch {
+      /* still off until this window reloads */
+    }
+    await this.forget()
   }
   private async save(thread: string, draft?: Draft, required = false) {
     const vault = this.vault
@@ -171,7 +255,7 @@ export class DraftBook extends Map<string, Draft> {
     const active = () => this.vault === vault && this.epoch === epoch && enabled()
     const work = async () => {
       if (!active()) {
-        if (required) throw Error('Recovery changed. Check this draft before sending.')
+        if (required) throw Error('Draft saving changed. Check this draft before sending.')
         return
       }
       if (!required && this.latest.get(thread) !== n) return
@@ -187,7 +271,7 @@ export class DraftBook extends Map<string, Draft> {
         if (draft) slot = await storeDraft(vault, thread, draft, undefined, active)
       }
       if (!active()) {
-        if (required) throw Error('Recovery changed. Check this draft before sending.')
+        if (required) throw Error('Draft saving changed. Check this draft before sending.')
         return
       }
       const current = new Map(this.state.active)
@@ -222,17 +306,32 @@ export class DraftBook extends Map<string, Draft> {
     void this.save(thread, draft)
   }
   async beforeSend(thread: string, draft: Draft) {
-    if (!this.state.enabled) return true
-    if (!this.vault || this.state.unlocking)
-      throw Error('Draft recovery needs to reconnect. Check Settings → General.')
+    // Without a store the draft lives in this tab. Sending works as usual.
+    if (!this.vault) return true
     try {
-      await this.save(thread, draft, true)
+      await within(this.save(thread, draft, true))
       return true
     } catch (e) {
-      // The recovery strip already shows this problem. Don't duplicate the
-      // warning as a permanent send error after storage becomes available.
-      if (this.state.problems.has(thread)) return false
-      throw Error(explain(e), { cause: e })
+      // A store that stopped answering never holds a message back.
+      if (e instanceof Stalled) return true
+      // Drafts switched off or a sign-out during Send is for the owner to check.
+      if (!this.state.problems.has(thread)) throw Error(explain(e), { cause: e })
+      // Full or failing storage never holds a message back either. Drop the
+      // older copy first so a sent message cannot come back after a reload.
+      const prior = this.state.active.get(thread)
+      if (!prior) return true
+      try {
+        await within(removeDraft(prior))
+      } catch (stale) {
+        // The strip already shows this problem. Clearing after the send tries
+        // again. A copy another tab took over is no longer this tab's to drop.
+        if (!(stale instanceof ChangedDraft)) return true
+      }
+      const active = new Map(this.state.active)
+      active.delete(thread)
+      this.change({ active })
+      this.announce()
+      return true
     }
   }
   async discard(slot: Slot) {
@@ -275,14 +374,24 @@ export class DraftBook extends Map<string, Draft> {
     this.announce()
     return draft
   }
+  // The automatic path for a chat that opens with one saved copy. A copy
+  // another open tab is editing is left for the owner to choose. The text is
+  // placed in the same turn as the last check, before any new keystroke.
+  async reopen(slot: Slot, currentChat: () => boolean, place: (draft: Draft) => void) {
+    const put = async () => {
+      const draft = await this.resume(slot, currentChat)
+      if (draft) place(draft)
+      return draft ? 'placed' : 'sent'
+    }
+    const manager = locks()
+    if (!manager) return put()
+    return manager.request(lockName(slot.id), { ifAvailable: true }, (lock) => (lock ? put() : 'busy'))
+  }
 }
 
 export async function clearOnSignOut() {
   try {
-    if (enabled()) {
-      localStorage.removeItem(preference)
-      await eraseDrafts()
-    }
+    if (enabled()) await eraseDrafts()
   } catch {
     /* Sign-out still revokes the server key even if storage was blocked. */
   }

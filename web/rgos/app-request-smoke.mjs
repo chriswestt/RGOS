@@ -127,6 +127,8 @@ try {
   await expect(draft).toHaveValue('I am working on something else.')
   await expect(reply).toHaveCount(0)
   await draft.fill('')
+  // Drafts are kept by default. Let the cleared copy go before reloading.
+  await expect(page.locator('.dr-strip')).toHaveCount(0)
   await page.setViewportSize({ width: 1200, height: 810 })
   await page.reload()
   await expect(card).toBeVisible()

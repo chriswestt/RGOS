@@ -2,7 +2,7 @@
 // brief. All participants share a frozen model ceiling and get separate jobs.
 export function createSpecialists(
   db,
-  { uuid, requireInput, getThread, newThread, message, enqueue, credential },
+  { uuid, requireInput, getThread, newThread, message, enqueue },
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS specialist_reviews (
     runId TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE,
@@ -42,10 +42,9 @@ export function createSpecialists(
         p.text.trim() &&
         p.text.length <= 4000 &&
         !p.text.includes('\0') &&
-        !credential(p.text) &&
         typeof p.requestId === 'string' &&
         /^[a-zA-Z0-9_-]{1,128}$/.test(p.requestId),
-      'Review a brief of up to 4,000 characters without credentials and select one to four specialists.',
+      'Review a brief of up to 4,000 characters and select one to four specialists.',
     )
     const members = p.members.map((member) => {
       requireInput(

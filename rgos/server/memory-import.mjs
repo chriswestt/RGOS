@@ -1,7 +1,6 @@
 // Reviewed imports create ordinary owner messages. The transcript is the
 // source of truth. Only access ceilings and links are stored separately.
 import { randomUUID } from 'node:crypto'
-import { credential } from './memory.mjs'
 
 const kinds = {
   profile: 'Profile',
@@ -10,7 +9,8 @@ const kinds = {
   project: 'Project',
   process: 'Process',
 }
-const sources = ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'Other']
+// The owner's own notes carry no assistant label.
+const sources = ['Mine', 'ChatGPT', 'Claude', 'Gemini', 'Grok', 'Other']
 const normalize = (text) => text.trim().normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()
 const exact = (input, keys) =>
   input &&
@@ -53,15 +53,14 @@ function checkedNotes(data, permissions) {
     const key = normalize(text)
     check(!seen.has(key), label + ' repeats an earlier note.')
     seen.add(key)
+    // The wording is the owner's to choose. Only the label of a retired
+    // shared post is declined, because RGOS never reuses those exchanges.
     check(
-      !credential(key) &&
-        !/\b(?:bearer|token|cookie|secret|one[- ]time code|verification code|session id)\b|(?:\d[ -]?){13,}|https?:\/\/\S+@/i.test(
-          key,
-        ) &&
-        !permissions.retiredImport(text),
-      label + ' may contain sensitive information. Edit or remove it.',
+      !permissions.retiredImport(text),
+      label + ' quotes a shared post from an older version. Edit or remove it.',
     )
-    return { key, text: 'Remember: ' + kinds[item.kind] + ' · ' + data.source + ' — ' + text.trim() }
+    const from = data.source === 'Mine' ? '' : ' · ' + data.source
+    return { key, text: 'Remember: ' + kinds[item.kind] + from + ' — ' + text.trim() }
   })
 }
 

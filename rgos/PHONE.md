@@ -15,7 +15,7 @@ Set group alerts under **Group details → Members → Notifications**. Choose *
 
 Tapping a task notification in an open app switches chats without reloading the composer. When an editor is open, finish or close it to see the link to the other chat. A general **Test alert** leaves the current chat in place. To check a specific bot, choose **Check a bot alert**, select an unmuted bot and press **Send bot test**. Tap the alert to open that chat. This check targets the current device and follows its name setting. Confirm delivery on the lock screen even if the service accepted the request. If the delivery service reports an expired registration, **Task alerts** turns off. Enable it again, check name and mute preferences and send a new test. A temporary delivery error leaves the registration active.
 
-**Drafts on the phone** are optional. Enable [draft recovery](README.md#recover-a-draft) for this login in **Settings → General**. Use **Saved draft** after a reload. Sign-out clears saved copies. After stopping private access, session expiry or a worker restart, the phone cannot unlock copies from that login. Keep important work separately before disconnecting.
+**Drafts on the phone** are [kept for this login](README.md#recover-a-draft) without any setup. After a reload the text is already in the composer. Sign-out clears saved copies. After stopping private access, session expiry or a worker restart, the phone cannot unlock copies from that login. Keep important work separately before disconnecting.
 
 This mode has been tested with a local HTTPS proxy and simulated push services. A working Tailscale account, physical Safari install and locked-device delivery must be verified on the intended devices.
 

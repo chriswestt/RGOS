@@ -30,6 +30,7 @@ export type Run = {
   boardTask?: { sync: 'pending' | 'synced' | 'check'; started: boolean }
   queued?: true
   importedNote?: true
+  specialistReview?: true
   visual?: boolean
   imageProvider?: 'claude' | 'chatgpt'
   comparison?: Comparison & { answers: { id: string; model: Model }[]; final?: string }
