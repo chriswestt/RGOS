@@ -117,6 +117,61 @@ function Section({ title, children, phone }: { title: string; children: ReactNod
   )
 }
 
+// How much the bots do on their own. Older servers send no setting.
+function Autonomy({ autonomy, action }: { autonomy: NonNullable<Snapshot['autonomy']>; action: Action }) {
+  const [busy, setBusy] = useState(false)
+  const [error, report] = useState('')
+  async function change(patch: { approvals: boolean } | { paused: boolean }) {
+    setBusy(true)
+    report('')
+    try {
+      await action({ type: 'setAutonomy', ...patch })
+    } catch (e) {
+      report(failure(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <div className="rp-row">
+        <span className="rp-grow">
+          Ask me before bots post, send or delete
+          <span className="rp-detail">
+            Off: bots act on their own and tell you what they did. Spending that is not ad spend always asks
+            first.
+          </span>
+        </span>
+        <Switch
+          label="Ask me before bots post, send or delete"
+          value={autonomy.approvals}
+          disabled={busy}
+          change={() => void change({ approvals: !autonomy.approvals })}
+        />
+      </div>
+      <div className="rp-row">
+        <span className="rp-grow">
+          Pause all bots
+          <span className="rp-detail">
+            Stops scheduled routines until you switch this off. You can still chat.
+          </span>
+        </span>
+        <Switch
+          label="Pause all bots"
+          value={autonomy.paused}
+          disabled={busy}
+          change={() => void change({ paused: !autonomy.paused })}
+        />
+      </div>
+      {error && (
+        <div className="rp-row" role="alert">
+          {error}
+        </div>
+      )}
+    </>
+  )
+}
+
 function About() {
   const [copy, setCopy] = useState<'busy' | 'manual' | 'copied'>()
   const manual = useRef<HTMLInputElement>(null)
@@ -728,6 +783,7 @@ export default function Settings({
         {tab === 'Find settings' && (
           <FindSettings
             sessions={state.sessionControls === true}
+            autonomy={!!state.autonomy}
             limits={!!state.planUsage && models.some(id => state.providers[id]?.ready || state.providers[id]?.quotaHold)}
             jump={locate}
           />
@@ -852,6 +908,7 @@ export default function Settings({
           <>
             {notifications}
             <Section title="Bot access">
+              {state.autonomy && <Autonomy autonomy={state.autonomy} action={action} />}
               <button type="button" className="rp-row" onClick={() => setTab('Bots')}>
                 <span className="rp-grow">
                   Allowed models

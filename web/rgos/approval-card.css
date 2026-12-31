@@ -1,0 +1,36 @@
+.approval-card {
+  display: grid;
+  gap: 8px;
+  width: 400px;
+  max-width: 100%;
+  margin: 10px 0 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.approval-card strong,
+.approval-card p,
+.approval-card small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-card p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.approval-card small {
+  color: var(--muted);
+}
+.approval-card footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.approval-card .pill {
+  min-height: 44px;
+}

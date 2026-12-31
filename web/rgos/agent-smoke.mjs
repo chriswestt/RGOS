@@ -1,0 +1,213 @@
+// A stubbed host: what a bot did, the live tool line, a spending approval, the two
+// autonomy switches and the key setting. Nothing reaches a model or an app.
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { chromium, expect, webkit } from '@playwright/test'
+import { createApp } from '../../rgos/server/http.mjs'
+import { PROVIDERS } from '../../rgos/server/providers.mjs'
+
+const wk = process.env.RGOS_WEBKIT === '1'
+const bot = { id: crypto.randomUUID(), name: 'Alex', instructions: '', order: PROVIDERS }
+const thread = { id: crypto.randomUUID(), title: 'Alex', botIds: [bot.id], group: false, updatedAt: Date.now() }
+const data = {
+  threads: [thread],
+  bots: [bot],
+  runs: [],
+  messages: [],
+  providers: Object.fromEntries(PROVIDERS.map((id) => [id, { ready: true }])),
+  vaultEnabled: true,
+  autonomy: { approvals: false, paused: false },
+}
+function exchange(request, reply, status = 'done') {
+  const base = { threadId: thread.id, createdAt: Date.now(), runId: crypto.randomUUID(), provider: null }
+  data.runs.push({ id: base.runId, threadId: thread.id, createdAt: base.createdAt, status })
+  data.messages.push({ ...base, id: crypto.randomUUID(), botId: null, status: 'done', text: request })
+  const message = { ...base, id: crypto.randomUUID(), botId: bot.id, status, text: '', ...reply }
+  data.messages.push(message)
+  return message
+}
+const summaries = [
+  'Searched the web for “launch dates”',
+  'Read notes/plan.md',
+  'Ran a script in agents/alex',
+  'Scheduled 3 posts in Postiz',
+  'Asked Jordan to check the numbers',
+  'Read ' + 'a-very-long-file-name-without-any-break-'.repeat(3),
+]
+exchange('Do the work', {
+  text: 'Done.',
+  actions: summaries.map((summary, i) => ({
+    tool: 'tool_' + i,
+    kind: i < 2 || i === 5 ? 'read' : 'act',
+    summary,
+    ok: i !== 3,
+  })),
+})
+const asking = exchange('Renew the plan', {
+  text: 'I need your approval.',
+  approval: {
+    status: 'ready',
+    summary: 'Pay the $29 renewal',
+    details: 'One charge of $29.\nIt renews the yearly plan.',
+    keys: ['STRIPE_API_KEY'],
+  },
+})
+exchange('Find the news', { progress: { phase: 'tool', note: 'Searching the web', started: Date.now() } }, 'working')
+
+const listeners = new Set()
+const notify = () => listeners.forEach((listener) => listener())
+const posted = []
+const saved = []
+const entry = {
+  id: crypto.randomUUID(),
+  kind: 'env',
+  label: 'Ads key',
+  fields: { variable: 'ADS_API_KEY' },
+  server: '',
+  revision: 1,
+}
+let rows = [entry]
+let finish
+const server = createApp({
+  runtime: {
+    snapshot: async () => structuredClone(data),
+    async action(payload) {
+      posted.push(payload)
+      if (payload.type === 'approveRequest') {
+        asking.approval.status = 'running'
+        finish = () => {
+          asking.approval.status = 'done'
+          notify()
+        }
+        notify()
+      }
+      if (payload.type === 'setAutonomy') {
+        const { type, ...patch } = payload
+        Object.assign(data.autonomy, patch)
+        notify()
+      }
+      return {}
+    },
+  },
+  vault: {
+    async action(input) {
+      if (input.action === 'save') {
+        saved.push(input)
+        rows = [{ ...entry, fields: input.fields, revision: saved.length + 1 }]
+      }
+      return rows
+    },
+  },
+  push: { publicKey: null },
+  dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
+  subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+})
+let browser
+try {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = 'http://127.0.0.1:' + server.address().port
+  browser = await (wk ? webkit : chromium).launch({ headless: true })
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 }, serviceWorkers: 'block' })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.setDefaultTimeout(7000)
+  await page.route('**/*', (route) => {
+    if (new URL(route.request().url()).origin === origin) return route.continue()
+    errors.push('Unexpected external request')
+    return route.abort()
+  })
+  await page.goto(origin + '/n/' + thread.id)
+  const sent = (type) => posted.filter((payload) => payload.type === type)
+
+  const trail = page.getByRole('button', { name: 'Did 6 things · 1 did not work', exact: true })
+  const list = page.locator('.action-trail ol')
+  await expect(trail).toHaveAttribute('aria-expanded', 'false')
+  await expect(list).toBeHidden()
+  const bubble = page.locator('.bubble', { has: trail })
+  const before = await bubble.boundingBox()
+  await trail.click()
+  await expect(trail).toHaveAttribute('aria-expanded', 'true')
+  await expect(list.locator('li')).toHaveText(summaries)
+  await expect(list.getByRole('img', { name: 'Did not work' })).toHaveCount(1)
+  assert.equal((await bubble.boundingBox()).width, before.width)
+  await trail.click()
+  await expect(list).toBeHidden()
+  await trail.focus()
+  await page.keyboard.press('Enter')
+  await expect(list).toBeVisible()
+  await page.keyboard.press('Space')
+  await expect(list).toBeHidden()
+
+  await expect(page.locator('.live-task')).toContainText('Searching the web…')
+
+  const card = page.getByRole('region', { name: 'Approval request' })
+  await expect(card).toContainText('Pay the $29 renewal')
+  await expect(card.locator('p')).toHaveText(asking.approval.details, { useInnerText: true })
+  await expect(card).toContainText('Uses: STRIPE_API_KEY')
+  await expect(card.getByRole('button', { name: 'Not now', exact: true })).toBeVisible()
+
+  await page.setViewportSize({ width: 375, height: 720 })
+  await trail.click()
+  const fits = () =>
+    page.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('.transcript,.action-trail,.approval-card')].every(
+        (el) => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth,
+      ),
+    )
+  await expect.poll(fits).toBe(true)
+  const approve = card.getByRole('button', { name: 'Approve', exact: true })
+  assert.ok((await approve.boundingBox()).height >= 44)
+  await approve.click()
+  await expect(card).toContainText('Approved. Working on it…')
+  await expect(card.getByRole('button')).toHaveCount(0)
+  finish()
+  await expect(card.locator('footer')).toHaveText('Approved')
+  assert.deepEqual(sent('approveRequest'), [{ type: 'approveRequest', messageId: asking.id }])
+  assert.deepEqual(sent('dismissRequest'), [])
+
+  await page.setViewportSize({ width: 1100, height: 850 })
+  await page.keyboard.press('Control+,')
+  const settings = page.getByRole('dialog')
+  await settings.getByRole('button', { name: 'Permissions', exact: true }).click()
+  const ask = settings.getByRole('switch', { name: 'Ask me before bots post, send or delete', exact: true })
+  const pause = settings.getByRole('switch', { name: 'Pause all bots', exact: true })
+  await expect(ask).not.toBeChecked()
+  await expect(pause).not.toBeChecked()
+  await ask.click()
+  await expect(ask).toBeChecked()
+  await expect(pause).toBeEnabled()
+  assert.deepEqual(sent('setAutonomy'), [{ type: 'setAutonomy', approvals: true }])
+  await pause.click()
+  await expect(pause).toBeChecked()
+  assert.deepEqual(sent('setAutonomy')[1], { type: 'setAutonomy', paused: true })
+  await page.setViewportSize({ width: 375, height: 720 })
+  await expect.poll(fits).toBe(true)
+
+  // A key with no saved choice keeps none until the owner makes one.
+  await page.setViewportSize({ width: 1100, height: 850 })
+  await settings.getByRole('button', { name: 'General', exact: true }).click()
+  await settings.getByRole('button', { name: 'Vault', exact: true }).click()
+  const box = page.getByRole('checkbox', { name: 'Ask me before a bot uses this key', exact: true })
+  const save = async (change) => {
+    await page.getByRole('button', { name: /^Ads key/ }).click()
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await change()
+    await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+    await expect(page.getByText('Changes saved.')).toBeVisible()
+    return saved.at(-1).fields
+  }
+  assert.deepEqual(await save(() => expect(box).not.toBeChecked()), { variable: 'ADS_API_KEY' })
+  assert.deepEqual(await save(() => box.check()), { variable: 'ADS_API_KEY', approval: 'ask' })
+  assert.deepEqual(await save(() => box.uncheck()), { variable: 'ADS_API_KEY', approval: 'auto' })
+
+  assert.deepEqual(errors, [])
+  console.log(
+    'PASS: ' + (wk ? 'WebKit' : 'Chrome') + ' activity trail, tool line, approval, autonomy and key setting.',
+  )
+} finally {
+  await browser?.close()
+  server.closeAllConnections()
+  server.close()
+}

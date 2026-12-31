@@ -1,4 +1,6 @@
 import { PostizCard } from './postiz-card'
+import { ActionTrail } from './agent-activity'
+import { ApprovalCard } from './approval-card'
 import { memo, useEffect, useState, type MouseEvent, type RefObject } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import {
@@ -497,7 +499,9 @@ export const Turn = memo(function Turn({
               close={on.closeReactions}
             />
           )}
+          {!own && !typing && !!m.actions?.length && <ActionTrail actions={m.actions} />}
           {!own && m.postiz && <PostizCard message={m} action={on.action} />}
+          {!own && m.approval && <ApprovalCard message={m} action={on.action} />}
           {!group && !own && m.appRequest && replyable && (
             <AppRequest
               slug={m.appRequest}

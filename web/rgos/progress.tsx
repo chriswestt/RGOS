@@ -7,6 +7,10 @@ import './progress.css'
 export function progressCopy(progress: Message['progress']) {
   if (!progress) return 'Preparing the request'
   const { phase, step, total } = progress
+  if (phase === 'tool') {
+    const note = progress.note?.trim().replace(/(\.+|…)$/, '')
+    return (note || 'Working') + '…'
+  }
   if (phase === 'board') return 'Checking task ownership'
   if (phase === 'memory') return 'Checking connected memory'
   if (phase === 'review') return 'Putting the answers together'
@@ -57,6 +61,7 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
           <i />
         </span>
       )}
+      {!queued && progress?.phase === 'tool' && <span className="task-note">{label}</span>}
     </button>
   )
 }

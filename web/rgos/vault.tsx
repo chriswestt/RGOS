@@ -29,7 +29,7 @@ type Entry = {
   id: string
   kind: Kind
   label: string
-  fields: Record<string, string>
+  fields: Record<string, string> & { approval?: 'ask' | 'auto' }
   server: string
   project?: boolean
   preferred: boolean
@@ -140,6 +140,8 @@ function Editor({
 }) {
   const [variable, setVariable] = useState(item?.fields.variable ?? initial?.variable ?? '')
   const [hetzner, connect] = useState(!!item?.server)
+  // Stays unset, and unsent, until the server had a choice or the owner makes one.
+  const [approval, approve] = useState(item?.fields.approval)
   const credential = kind === 'env' || kind === 'login'
   const multiple = initial?.multiple || /[\r\n]/.test(initial?.value || '')
   return (
@@ -162,7 +164,10 @@ function Editor({
           ...(item && { id: item.id, revision: item.revision }),
           project: form.has('project'),
           server: hetzner ? read('server') : '',
-          fields: Object.fromEntries(fields[kind].map(([k]) => [k, read(k)])),
+          fields: {
+            ...Object.fromEntries(fields[kind].map(([k]) => [k, read(k)])),
+            ...(kind === 'env' && approval && { approval }),
+          },
           ...(credential && value ? { value } : {}),
         })
       }}
@@ -229,6 +234,18 @@ function Editor({
         {multiple && <p role="alert">Paste one value at a time. The original text stayed out of chat.</p>}
         {kind === 'env' && (
           <>
+            <label className="vt-check">
+              <input
+                type="checkbox"
+                checked={approval === 'ask'}
+                onChange={(e) => approve(e.target.checked ? 'ask' : 'auto')}
+                aria-describedby="vt-approval-help"
+              />{' '}
+              Ask me before a bot uses this key
+            </label>
+            <p className="vt-help" id="vt-approval-help">
+              For keys that can spend money. Ad keys can stay off.
+            </p>
             {variable === 'COMPOSIO_API_KEY' ? (
               <label className="vt-check">
                 <input type="checkbox" name="project" defaultChecked={!!item?.project} /> Connect all Composio
@@ -367,7 +384,7 @@ export function SharedVault({ csrf, initial, clearPaste, close, enabled }: Props
   }
   const payments = rows.filter((r) => r.kind === 'payment')
   const filtered = rows.filter((r) =>
-    [r.label, ...Object.values(r.fields)].some((v) =>
+    [r.label, ...Object.entries(r.fields).map(([k, v]) => (k === 'approval' ? '' : v))].some((v) =>
       v.toLowerCase().includes(query?.trim().toLowerCase() || ''),
     ),
   )
