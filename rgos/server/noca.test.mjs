@@ -13,11 +13,11 @@ import { createComputerLink } from './noca.mjs'
 import { computerRequest, operate, parsePlan } from './noca-task.mjs'
 import { createRuntime } from './runtime.mjs'
 import { validateVisionPng } from './vision.mjs'
-import { createController, plainPng } from '../noca/controller.mjs'
+import { createController, plainPng, sameScreen, shrink } from '../noca/controller.mjs'
 import { post, serve } from '../noca/helper.mjs'
 import { plist, prepare } from '../noca/install.mjs'
 
-function png(width, height, extra) {
+function png(width, height, extra, shade = 0, part = 1) {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data])
     const out = Buffer.alloc(8 + body.length)
@@ -34,7 +34,13 @@ function png(width, height, extra) {
     Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', head),
     ...(extra ? [chunk('iCCP', Buffer.from('profile'))] : []),
-    chunk('IDAT', deflateSync(Buffer.alloc((1 + width * 3) * height))),
+    chunk('IDAT', deflateSync(
+      Buffer.concat(
+        Array.from({ length: height }, (_, y) =>
+          Buffer.concat([Buffer.alloc(1), Buffer.alloc(width * 3, y < height * part ? shade : 0)]),
+        ),
+      ),
+    )),
     chunk('IEND', Buffer.alloc(0)),
   ])
 }
@@ -68,6 +74,8 @@ test('the owner can ask in their own words, and talking about it does not start 
     'What a day. Now ask Noka to play some music.',
     'Don’t worry about the time, use Noka to finish it',
     'Use Noka to stop the music',
+    'Can you just do it for me because you have access to Skydive, right?',
+    'You have Noka so just handle this for me',
   ])
     assert.equal(computerRequest(text), 'named', text)
   for (const text of [
@@ -82,6 +90,7 @@ test('the owner can ask in their own words, and talking about it does not start 
     assert.equal(computerRequest(text), 'phrase', text)
   for (const text of [
     'What is Noka?',
+    'Do you have access to Skydive?',
     'How do I use Noka?',
     'Is Skydive any good?',
     'Don’t use Noka for this',
@@ -259,7 +268,7 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
       return send({
         state: {
           header: { state_id: 'state_' + String(++state).padStart(4, '0') },
-          image: { disposition: 'inline', base64: png(200, 100, true).toString('base64') },
+          image: { disposition: 'inline', base64: png(200, 100, true, screen.shade).toString('base64') },
           geometry: { image_width_px: 200, image_height_px: 100 },
           cursor: { cursor_position_desktop_px: { ...screen.cursor } },
           display: url.searchParams.get('display_id'),
@@ -320,7 +329,7 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
       ca: readFileSync(certFile),
       resize: async (bytes) => {
         assert.equal(validateVisionPng(bytes), false)
-        return plainPng(bytes).length && png(100, 50)
+        return plainPng(bytes).length && png(100, 50, false, screen.shade)
       },
       pause: () => new Promise((resolve) => setImmediate(resolve)),
     })
@@ -463,6 +472,38 @@ test('a refused move is reported to the bot and never repeated blindly', async (
   assert.equal((await app.settled(await app.send('Use Noka'))).text, 'Could not')
   assert.equal(app.screen.actions.length, 1)
   assert.match(app.prompts[1].prompt, /failed: click was refused/)
+})
+
+test('a drifting pointer is fine, a changed screen or a moving hand is not', async (t) => {
+  assert.equal(sameScreen(png(300, 200), png(300, 200, false, 255, 0.005)), true)
+  assert.equal(sameScreen(png(300, 200), png(300, 200, false, 255, 0.05)), false)
+  assert.equal(sameScreen(png(300, 200), png(200, 300)), false)
+  if (process.platform === 'darwin')
+    assert.equal(sameScreen(await shrink(png(1600, 900, true, 90)), await shrink(png(1600, 900, true, 90))), true)
+
+  const click = '{"actions":[{"do":"click","x":1,"y":1}]}'
+  const run = async (prepare) => {
+    let app
+    app = await rig(t, {
+      reply: async (n) => {
+        if (n === 1) prepare(app.screen)
+        return n === 1 ? click : '{"done":"ok"}'
+      },
+    })
+    const id = await app.send('Use Noka')
+    return { app, id }
+  }
+  const drift = await run((screen) => (screen.cursor = { x: 90, y: 5 }))
+  assert.equal((await drift.app.settled(drift.id)).text, 'ok')
+  assert.equal(drift.app.screen.actions.length, 1)
+  const changed = await run((screen) => Object.assign(screen, { cursor: { x: 90, y: 5 }, shade: 200 }))
+  assert.equal((await changed.app.settled(changed.id)).text, 'ok')
+  assert.equal(changed.app.screen.actions.length, 0)
+  assert.match(changed.app.prompts[1].prompt, /screen changed while you were deciding/)
+  const hand = await run((screen) => (screen.wander = 60))
+  await until(async () => (await hand.app.message(hand.id)).progress?.computer?.kind === 'mouse')
+  assert.equal(hand.app.screen.actions.length, 0)
+  await hand.app.runtime.action({ type: 'stop', runId: hand.id })
 })
 
 test('web pages, wrong keys and paired phones cannot act as the computer', async (t) => {

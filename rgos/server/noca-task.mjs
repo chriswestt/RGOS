@@ -25,6 +25,12 @@ const named = [
     'i',
   ),
 ]
+const chore = '\\b(?:do|handle|finish|complete|run|take care of) (?:it|this|that|these|those|everything|the rest)\\b'
+named.push(
+  // "Can you just do it for me because you have access to Skydive?"
+  new RegExp(`${chore}.*\\b${names}\\b`, 'i'),
+  new RegExp(`\\b${names}\\b.*${chore}`, 'i'),
+)
 const phrases = [
   new RegExp(
     `\\b(?:take over|take control of|control|use|operate|drive|(?:get|go|hop|jump) on(?:to)?) (?:${machine}|my (?:mouse|keyboard))\\b`,
@@ -204,6 +210,10 @@ export async function operate({ task, bot, history, quoted, session, think, show
     }
     for (const item of plan.opened ?? []) if (opened.size < 40) opened.add(item)
     const result = await session.call({ type: 'act', actions: plan.actions })
+    if (result.changed) {
+      log.push('Not performed. The screen changed while you were deciding, so look again.')
+      continue
+    }
     if (result.moved) {
       // The owner's hand on the mouse always wins. The rest is not performed.
       log.push(

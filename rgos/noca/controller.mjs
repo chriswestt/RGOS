@@ -6,6 +6,7 @@ import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { inflateSync } from 'node:zlib'
 
 const run = promisify(execFile)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -38,6 +39,58 @@ export async function shrink(bytes, limit = 3.7 * 1024 * 1024) {
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+}
+
+// Decode the plain PNGs made above, enough to tell whether two differ.
+export function pixels(png) {
+  const width = png.readUInt32BE(16),
+    height = png.readUInt32BE(20),
+    size = png[25] === 6 ? 4 : 3,
+    stride = width * size
+  const parts = []
+  for (let at = 8; at + 12 <= png.length; at += 12 + png.readUInt32BE(at))
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT')
+      parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)))
+  const raw = inflateSync(Buffer.concat(parts))
+  const data = Buffer.alloc(stride * height)
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)],
+      from = y * (stride + 1) + 1,
+      to = y * stride
+    for (let i = 0; i < stride; i++) {
+      const left = i >= size ? data[to + i - size] : 0,
+        up = y ? data[to + i - stride] : 0,
+        corner = y && i >= size ? data[to + i - stride - size] : 0
+      let guess = 0
+      if (filter === 1) guess = left
+      else if (filter === 2) guess = up
+      else if (filter === 3) guess = (left + up) >> 1
+      else if (filter === 4) {
+        const p = left + up - corner,
+          a = Math.abs(p - left),
+          b = Math.abs(p - up),
+          c = Math.abs(p - corner)
+        guess = a <= b && a <= c ? left : b <= c ? up : corner
+      }
+      data[to + i] = raw[from + i] + guess
+    }
+  }
+  return { width, height, size, data }
+}
+// A pointer, a blinking caret or the clock is far below one percent. A new
+// window, page or menu is above it.
+export function sameScreen(first, second) {
+  const a = pixels(first),
+    b = pixels(second)
+  if (a.width !== b.width || a.height !== b.height || a.size !== b.size) return false
+  let changed = 0
+  for (let i = 0; i < a.data.length; i += a.size)
+    if (
+      Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) >
+      48
+    )
+      changed++
+  return changed / (a.width * a.height) < 0.01
 }
 
 const fault = (code, message = code) => Object.assign(Error(message), { code })
@@ -92,17 +145,20 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
   const cursor = (state) => state.cursor?.cursor_position_desktop_px
   const apart = (a, b) => !!a && !!b && Math.hypot(a.x - b.x, a.y - b.y) > 6
 
+  const picture = async (state) =>
+    resize(
+      state.image.disposition === 'inline'
+        ? Buffer.from(state.image.base64, 'base64')
+        : await send('GET', '/artifacts/' + encodeURIComponent(state.image.artifact_id)),
+    )
+
   async function capture({ display = 1 }) {
     const { displays } = await send('GET', '/screenshot/screen')
     screens = [...displays].sort((a, b) => Number(b.primary) - Number(a.primary))
     const index = Math.min(display, screens.length)
     const state = await observe(index, 'image/png')
-    const original =
-      state.image.disposition === 'inline'
-        ? Buffer.from(state.image.base64, 'base64')
-        : await send('GET', '/artifacts/' + encodeURIComponent(state.image.artifact_id))
-    const image = await resize(original)
-    shot = { index, width: image.readUInt32BE(16), height: image.readUInt32BE(20), cursor: cursor(state) }
+    const image = await picture(state)
+    shot = { image, index, width: image.readUInt32BE(16), height: image.readUInt32BE(20), cursor: cursor(state) }
     return { image: image.toString('base64'), width: shot.width, height: shot.height, displays: screens.length }
   }
 
@@ -132,8 +188,14 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
       }
       // Observations expire after 30 seconds, less than a bot may think. Take
       // a fresh one, and use it to notice whether the owner moved the mouse.
-      const state = await observe(shot.index)
-      if (first && apart(shot.cursor, cursor(state))) return { moved: true }
+      let state = await observe(shot.index)
+      if (first && apart(shot.cursor, cursor(state))) {
+        // The pointer drifted while the bot was thinking. That is fine once it
+        // rests and the screen still looks the way the bot saw it.
+        if (!(await settle({ tries: 12, still: 2 })).quiet) return { moved: true }
+        state = await observe(shot.index, 'image/png')
+        if (!sameScreen(shot.image, await picture(state))) return { changed: true }
+      }
       if (!first && apart(shot.after, cursor(state))) return { moved: true, partly: true }
       first = false
       const scale = {

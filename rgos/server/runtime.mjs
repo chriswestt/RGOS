@@ -790,7 +790,7 @@ export function createRuntime({
           const reply = await allowances.run(
             [provider],
             prompt,
-            { signal, permitted, images: [image] },
+            { signal, permitted, images: [image], quick: true },
             versions,
           )
           return reply.text

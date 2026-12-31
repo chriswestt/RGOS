@@ -49,7 +49,7 @@ async function withFrames(images, signal, send) {
 export async function runWithFallback(
   order,
   prompt,
-  { signal, run = runProvider, onStart, onAttempt, onPartial, permitted, image, images } = {},
+  { signal, run = runProvider, onStart, onAttempt, onPartial, permitted, image, images, quick } = {},
 ) {
   if (
     !Array.isArray(order) ||
@@ -71,6 +71,7 @@ export async function runWithFallback(
         onPartial,
         permitted,
         images: frames,
+        quick,
       }),
     )
   return attemptProviders(providers, prompt, { signal, run, onStart, onAttempt, onPartial, permitted, image })
@@ -79,7 +80,7 @@ export async function runWithFallback(
 async function attemptProviders(
   order,
   prompt,
-  { signal, run, onStart, onAttempt, onPartial, permitted, image, images },
+  { signal, run, onStart, onAttempt, onPartial, permitted, image, images, quick },
 ) {
   const attempts = []
   let exhausted = 'unavailable'
@@ -101,6 +102,7 @@ async function attemptProviders(
         }),
         ...(image !== undefined && { image }),
         ...(images !== undefined && { images }),
+        ...(quick && { quick }),
       })
       if (typeof text !== 'string' || !text.trim()) throw failure('failed')
     } catch (error) {
@@ -760,7 +762,7 @@ async function ask(profile, prompt, signal) {
   throw failure('failed')
 }
 
-async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial) {
+async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial, quick) {
   const profile = await configuration(id, settings)
   if (profile.reason) throw failure('unavailable')
   profile.cwd = await mkdtemp(join(tmpdir(), 'rgos-turn-'))
@@ -776,6 +778,8 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
     if ((await privateHome(id, settings.RGOS_AUTH_DIR)) !== profile.home) throw failure('unavailable')
     if (prompt === undefined) return
     profile.permitted = permitted
+    // One small move at a time needs a prompt answer more than long thought.
+    if (quick && id === 'claude') profile.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
     if (!images && onPartial) profile.onPartial = onPartial
     if (images !== undefined) {
       if (signal?.aborted) throw canceled()
@@ -794,6 +798,7 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
         profile.images = images
       } else {
         profile.imageArgs = await stageVision(profile.cwd, settings.RGOS_AUTH_DIR, images, signal, tracking)
+        if (quick) profile.imageArgs.push('-c', 'model_reasoning_effort="low"')
         profile.env.TMPDIR = profile.cwd
       }
     }
@@ -809,13 +814,13 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
 export async function runProvider(
   id,
   prompt,
-  { signal, permitted, image, images, directory, onPartial } = {},
+  { signal, permitted, image, images, directory, onPartial, quick } = {},
   settings = process.env,
 ) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw failure('failed')
   if (!validVisionRequest([id], image, images)) throw failure('failed')
   const frames = image !== undefined ? [image] : images
-  const send = (batch) => worker(id, prompt, signal, settings, permitted, batch, directory, onPartial)
+  const send = (batch) => worker(id, prompt, signal, settings, permitted, batch, directory, onPartial, quick)
   try {
     return await (frames ? withFrames(frames, signal, send) : send())
   } catch (err) {
