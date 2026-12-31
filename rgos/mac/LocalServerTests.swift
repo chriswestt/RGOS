@@ -332,12 +332,23 @@ private struct TestHost {
             throw Failure(message: "Accepted another service")
         } catch LocalServer.Problem.port {}
         let stale = LocalServer(resources: resources, home: home, settings: store, port: older)
-        for reason in ["missing", "different"] {
-            do {
-                try await stale.start()
-                throw Failure(message: "Accepted an RGOS server with a \(reason) build ID")
-            } catch LocalServer.Problem.differentBuild {}
-        }
+        do {
+            try await stale.start()
+            throw Failure(message: "Accepted an RGOS server without a build ID")
+        } catch LocalServer.Problem.differentBuild {}
+        // A newer or older server brings its own interface, so it still opens.
+        try await stale.start()
+        try check(stale.otherVersion && !stale.ownsServer, "Refused a server with another version")
+        // An update that replaced this app on disk asks for a restart instead.
+        let marker = resources.appendingPathComponent("dist/rgos-build.txt")
+        let original = try Data(contentsOf: marker)
+        try Data((String(repeating: "0", count: 64) + "\n").utf8).write(to: marker)
+        defer { try? original.write(to: marker) }
+        do {
+            try await stale.start()
+            throw Failure(message: "Missed an updated app")
+        } catch LocalServer.Problem.updated {}
+        try original.write(to: marker)
         try check(await store.reads == 0, "Consulted settings before acquiring an available port")
         let secret = try Composio(key: " synthetic-project-key ", user: " synthetic-user ")
         try check(secret.key == "synthetic-project-key" && secret.user == "synthetic-user", "Input trimming")

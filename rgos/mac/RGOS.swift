@@ -450,7 +450,7 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try await host.start()
                 busy = false
                 if host.ownsServer { runningStatus() }
-                else { status("Using existing server") }
+                else { status(host.otherVersion ? "Using a server with a different version" : "Using existing server") }
                 if let target = pendingChat {
                     pendingChat = nil
                     guard host.ownsServer else {
@@ -461,6 +461,9 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // Opening the system browser is always a separate user choice.
                     if !NSWorkspace.shared.open(host.url) { alert("Couldn’t open the default browser.") }
                 } else if !background { showChat() }
+            } catch LocalServer.Problem.updated {
+                busy = false
+                reopen()
             } catch {
                 busy = false
                 if background && pendingChat == nil {
@@ -472,6 +475,17 @@ final class RGOS: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 alert(error.localizedDescription)
             }
         }
+    }
+
+    // Hand over to the updated copy on disk. The path is an argument, never
+    // part of the script.
+    private func reopen() {
+        let next = Process()
+        next.executableURL = URL(fileURLWithPath: "/bin/sh")
+        next.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"",
+                          Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)]
+        do { try next.run() } catch { return alert(LocalServer.Problem.updated.localizedDescription) }
+        NSApp.terminate(nil)
     }
 
     private func showChat(thread: UUID? = nil, message: UUID? = nil) {

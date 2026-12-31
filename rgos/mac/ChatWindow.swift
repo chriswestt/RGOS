@@ -37,6 +37,8 @@ final class ChatWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDe
     private let report: (String) -> Void
     private let alerts: () -> Void
     private var failed = false
+    private var retries = 0
+    private var retrying: Task<Void, Never>?
     private var waiting: Task<Void, Never>?
     #if RGOS_TESTING
     var externalLink: ((URL) -> Void)?
@@ -192,11 +194,11 @@ final class ChatWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDe
         if origin.page(webView.url), downloads.allows(url) { return decisionHandler(.download) }
         guard origin.page(url), response.response.mimeType == "text/html",
               (response.response as? HTTPURLResponse)?.statusCode == 200 else {
-            failed = true
             decisionHandler(.cancel)
-            report("The local server didn’t return the RGOS app. Check the server and reopen RGOS.")
+            retry("RGOS isn’t ready yet. Choose Open RGOS to try again.")
             return
         }
+        retries = 0
         decisionHandler(.allow)
     }
 
@@ -237,10 +239,29 @@ final class ChatWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDe
         if window.isVisible { report("The window stopped responding. Choose Open RGOS to reconnect.") }
     }
 
+    // A server restarts for a few seconds during an update. Try again quietly
+    // before asking the owner to do anything, and ask only once.
+    private func retry(_ message: String) {
+        guard retrying == nil else { return }
+        guard retries < 6 else {
+            retries = 0
+            failed = true
+            return report(message)
+        }
+        retries += 1
+        retrying = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.retrying = nil
+            self.web.load(URLRequest(url: self.origin.root, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
+    }
+
     private func loadError(_ error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
-        failed = true
-        report("Couldn’t load the local app. Check the server, then choose Open RGOS to retry.")
+        // A response the window already declined is reported here as well.
+        let code = (error as NSError).code
+        if code == NSURLErrorCancelled || code == 102 { return }
+        retry("Couldn’t reach RGOS. Check your internet connection, then choose Open RGOS.")
     }
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
