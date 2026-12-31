@@ -281,7 +281,11 @@ function SearchDialog({
               ? 'Paused'
               : routine.webhook
                 ? 'Webhook · ' + routine.webhook.event
-                : (routine.date ? routine.date + ' ' : '') + routine.time + ' ' + routine.timezone),
+                : routine.cron
+                  ? 'Cron ' + routine.cron + ' ' + routine.timezone
+                  : routine.everyMinutes
+                    ? 'Every ' + routine.everyMinutes + ' minutes'
+                    : (routine.date ? routine.date + ' ' : '') + routine.time + ' ' + routine.timezone),
         icon: <CalendarClock />,
         action: () => openRoutine(routine),
       })

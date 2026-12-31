@@ -57,6 +57,7 @@ const targets = [
   ['Bots and groups', 'Bots', 'Bots'],
   ['Import memory', 'Bots', 'Memory'],
   ['Allowed models', 'Permissions', 'Bot access'],
+  ['Bot approvals and pause', 'Permissions', 'Bot access'],
   ['Subscriptions', 'Connections', 'Subscriptions'],
   ['Apps and devices', 'Connections', 'Apps and devices'],
 ]

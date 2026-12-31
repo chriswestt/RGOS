@@ -156,6 +156,8 @@ export function createVault({ directory, key, fetcher = fetch }) {
   const list = (rows) =>
     rows.map(({ id, kind, label, server, fields, revision, preferred, project }) => ({
       ...(project && { project: true }),
+      // Whether a bot must ask before using this key, with the default applied.
+      ...(kind === 'env' && isGated({ kind, fields }) && { gated: true }),
       id,
       kind,
       label,

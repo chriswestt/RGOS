@@ -30,6 +30,7 @@ type Entry = {
   kind: Kind
   label: string
   fields: Record<string, string> & { approval?: 'ask' | 'auto' }
+  gated?: boolean
   server: string
   project?: boolean
   preferred: boolean
@@ -141,7 +142,7 @@ function Editor({
   const [variable, setVariable] = useState(item?.fields.variable ?? initial?.variable ?? '')
   const [hetzner, connect] = useState(!!item?.server)
   // Stays unset, and unsent, until the server had a choice or the owner makes one.
-  const [approval, approve] = useState(item?.fields.approval)
+  const [approval, approve] = useState(item?.fields.approval ?? (item?.gated ? 'ask' : undefined))
   const credential = kind === 'env' || kind === 'login'
   const multiple = initial?.multiple || /[\r\n]/.test(initial?.value || '')
   return (
@@ -278,7 +279,7 @@ function Editor({
             : hetzner
               ? 'Use a Read token. Saving verifies the server with Hetzner. All agents can check its status.'
               : kind === 'env'
-                ? 'All agents can see the entry and variable names. Values stay encrypted and are never added to model environments.'
+                ? 'All agents can see the entry and variable names. Values stay encrypted. A bot can hand a key to a command on the team computer by name and never sees the value.'
                 : 'All agents can see the entry name. Account and contact details stay out of prompts.'}
         </p>
         <div className="vt-actions">

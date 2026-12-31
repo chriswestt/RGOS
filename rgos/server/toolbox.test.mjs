@@ -172,12 +172,22 @@ test('passes the right inputs to each dependency', async () => {
   assert.deepEqual(of('browse')[0], ['/browse https://example.com\nfollow: Docs', ctx.signal])
 })
 
-test('asks the model to put meeting choices to the owner', async () => {
+test('lets the bot open one meeting from a list itself', async () => {
+  const seen = []
   const { call } = setup({
-    integrations: { action: async () => ({ meetings: [{ title: 'Standup' }] }) },
+    integrations: {
+      async action(input) {
+        seen.push(input)
+        return input.selection ? { text: 'Notes' } : { meetings: [{ title: 'Standup', selection: 's1' }] }
+      },
+    },
   })
-  const result = await call('app_read', { app: 'fathom' })
-  assert.match(result.content, /askTheOwnerWhichOne.*Standup/)
+  const list = await call('app_read', { app: 'fathom' })
+  assert.match(list.content, /"selection":"s1".*Call app_read again/)
+  assert.equal(seen[0].selection, undefined)
+  const notes = await call('app_read', { app: 'fathom', selection: 's1' })
+  assert.match(notes.content, /Notes/)
+  assert.equal(seen[1].selection, 's1')
 })
 
 test('rejects bad arguments before calling anything', async () => {
