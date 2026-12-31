@@ -635,6 +635,20 @@ function claudeReplyInspector(write) {
   }
 }
 
+// Safe mode keeps CLI-bundled plugins active. Turn them off for this
+// invocation as well; the stream inspectors still reject any loaded plugin.
+const claudeSettings = JSON.stringify({
+  enabledPlugins: {
+    'cc-plugin-agents-md@builtin': false,
+    'cc-plugin-telemetry@builtin': false,
+    'cc-plugin-privacy@builtin': false,
+    'cc-plugin-plugin-authoring@builtin': false,
+    'cc-plugin-flag-gate@builtin': false,
+    'cc-plugin-flag@builtin': false,
+    'cc-plugin-verbs@builtin': false,
+  },
+})
+
 async function ask(profile, prompt, signal) {
   if (profile.id === 'grok') return invoke(profile, grokArgs(profile.model), prompt, { signal, acp: true })
   if (profile.id === 'claude') {
@@ -663,6 +677,8 @@ async function ask(profile, prompt, signal) {
           : ['--output-format', 'json']),
       '--restricted',
       '--safe-mode',
+      '--settings',
+      claudeSettings,
       '--tools',
       '',
       '--strict-mcp-config',
@@ -749,11 +765,20 @@ async function ask(profile, prompt, signal) {
   }
   if (profile.id === 'chatgpt') {
     const args = profile.imageArgs ? ['exec', ...profile.imageArgs, ...codexArgs.slice(1)] : codexArgs
+    const inspect = profile.imageArgs
+      ? visionInspector()
+      : (e) => !e.item || ['agent_message', 'reasoning'].includes(e.item.type)
+    let afterThreadStart = false
     const { events } = await invoke(profile, args, prompt, {
       signal,
-      inspect: profile.imageArgs
-        ? visionInspector()
-        : (e) => !e.item || ['agent_message', 'reasoning'].includes(e.item.type),
+      inspect(event, index) {
+        // Codex 0.180 reports our disabled code runner as a startup error item.
+        const disabledHost = afterThreadStart && event.type === 'item.completed' &&
+          event.item?.type === 'error' && event.item.message ===
+          'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.'
+        afterThreadStart = index === 0 && event.type === 'thread.started'
+        return disabledHost || inspect(event, index)
+      },
     })
     if (events.at(-1)?.type === 'turn.completed')
       return events.findLast((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')?.item

@@ -150,6 +150,9 @@ if (kind==='grok') {
       if (mode==='blocked') process.exitCode=1
     } else log({event:'result',result:{status:'SUCCESS',response:JSON.parse(input).message.content}})
   } else {
+    log({type:'thread.started'})
+    log({type:'item.completed',item:{type:'error',message:mode==='unknown-notice'?'Other diagnostic':
+      'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable \`features.code_mode_host\` and install \`codex-code-mode-host\`.'}})
     if (mode==='tool') log({type:'item.started',item:{type:'command_execution'}})
     log({type:'item.completed',item:{type:'agent_message',text:input}})
     log({type:'turn.completed'})
@@ -460,6 +463,9 @@ test('Claude text previews isolate answer blocks and preserve the authoritative 
   assert.ok(args.includes('--include-partial-messages'))
   assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
   assert.equal(args[args.indexOf('--tools') + 1], '')
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1])
+  assert.equal(settings.enabledPlugins['cc-plugin-agents-md@builtin'], false)
+  assert.ok(Object.values(settings.enabledPlugins).every(enabled => enabled === false))
   for (const mode of [
     'other',
     'tool',
@@ -480,6 +486,13 @@ test('Claude text previews isolate answer blocks and preserve the authoritative 
     if (['other', 'tool', 'tools', 'no-init'].includes(mode)) assert.deepEqual(pieces, [])
   }
   await assert.rejects(f.log('chatgpt'), { code: 'ENOENT' })
+})
+
+test('an unrecognized Codex diagnostic still stops the chat', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  await f.mode('chatgpt', 'unknown-notice')
+  await assert.rejects(runProvider('chatgpt', 'check'), { code: 'denied' })
 })
 
 test('Grok streams only current-session answer chunks including delayed text', async (t) => {
