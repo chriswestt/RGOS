@@ -10,6 +10,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
   db.exec('CREATE INDEX IF NOT EXISTS byContextSource ON message_context(sourceId)')
 
   function record({ type, runId }) {
+    if (type === 'botRemoved') history.length = 0
     history.push({ cursor: randomUUID(), runId, recall: type === 'recall', skill: type === 'skill' })
     if (history.length > capacity + 1) history.shift()
   }
@@ -70,7 +71,12 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     if (ids?.length === 0) return { messages: [], runs: [] }
     const params = ids ? [JSON.stringify(ids)] : []
     const messages = many(
-      `SELECT m.*,r.route,d.status AS draftState,q.items,q.answeredBy,t.remind,pc.operation,a.slug FROM messages m
+      `SELECT m.*,r.route,d.status AS draftState,q.items,q.answeredBy,t.remind,pc.operation,a.slug,
+      br.targetId AS removalId, br.name AS removalName, old.name AS formerName FROM messages m
+      JOIN threads th ON th.id=m.threadId AND th.members<>'[]'
+      LEFT JOIN bot_removals br ON br.messageId=m.id AND br.applied=0
+        AND EXISTS(SELECT 1 FROM bots b WHERE b.id=br.targetId AND b.name=br.name COLLATE BINARY)
+      LEFT JOIN bot_removals old ON old.targetId=m.botId AND old.applied=1
       LEFT JOIN computer_requests pc ON pc.messageId=m.id
       LEFT JOIN app_requests a ON a.messageId=m.id
       LEFT JOIN chat_questions q ON q.messageId=m.id
@@ -107,7 +113,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
         r.model AS imageProvider,e.runId IS NOT NULL AS excluded,v.previous AS revisionOf,
         r.id IN (SELECT runId FROM retired_runs) AS retired,
         r.id IN (SELECT runId FROM effective_exclusions) AS blocked
-      FROM runs r LEFT JOIN board_runs x ON x.runId=r.id
+      FROM runs r JOIN threads th ON th.id=r.threadId AND th.members<>'[]' LEFT JOIN board_runs x ON x.runId=r.id
       LEFT JOIN recall_exclusions e ON e.runId=r.id LEFT JOIN run_edits v ON v.runId=r.id
       ${ids ? 'WHERE r.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY r.rowid`,
       ...params,
@@ -133,7 +139,9 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     )
     return {
       messages: messages.map(
-        ({ route, draftState, items, answeredBy, remind, operation, slug, ...message }) => {
+        ({ route, draftState, items, answeredBy, remind, operation, slug, removalId, removalName, formerName, ...message }) => {
+          if (removalId) message.botRemoval = { id: removalId, name: removalName }
+          if (formerName) message.formerBotName = formerName
           if (progress.has(message.id) && progress.get(message.id))
             message.progress = progress.get(message.id)
           if (operation) message.computer = operation

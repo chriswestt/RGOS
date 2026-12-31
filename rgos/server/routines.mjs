@@ -346,7 +346,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
       .prepare(
         `SELECT r.id,r.threadId,r.title,r.prompt,r.frequency,r.time,r.weekday,r.timezone,r.paused,r.nextAt,r.revision,d.date,
        w.event,w.digest IS NOT NULL AS configured
-      FROM routines r LEFT JOIN routine_dates d ON r.id=d.routineId
+      FROM routines r JOIN threads t ON t.id=r.threadId AND t.members<>'[]' LEFT JOIN routine_dates d ON r.id=d.routineId
       LEFT JOIN webhook_rules w ON r.id=w.routineId
       WHERE r.frequency<>'webhook' OR w.removed=0 ORDER BY r.rowid`,
       )

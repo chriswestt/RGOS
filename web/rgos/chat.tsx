@@ -158,7 +158,7 @@ function download(thread: Thread, rows: Message[], bots: Bot[]) {
       (m) =>
         new Date(m.createdAt).toLocaleString() +
         ' · ' +
-        (bots.find((b) => b.id === m.botId)?.name || 'You') +
+        (bots.find((b) => b.id === m.botId)?.name || m.formerBotName || (m.botId ? 'Bot' : 'You')) +
         '\n' +
         m.text,
     )
@@ -1115,6 +1115,19 @@ export function Chat({
   // A failed or stopped request can start again as a new task. Its text is
   // already in this chat, so it skips the composer and leaves any draft alone.
   const [resending, setResending] = useState('')
+  async function confirmRemoval(message: Message) {
+    const target = message.botRemoval
+    if (!target) return
+    try {
+      setError('')
+      await action({
+        type: 'confirmBotRemoval', messageId: message.id,
+        botId: target.id, name: target.name, confirmed: true,
+      })
+    } catch (e) {
+      setError(failure(e))
+    }
+  }
   const again = useRef<{ payload: string; id: string } | undefined>(undefined)
   const resendBusy = pending || !!resending || listening || voicePrompt || openingDrafts
   function canSendAgain(runId: string) {
@@ -1919,8 +1932,13 @@ export function Chat({
                         <div className="sender">{!cont && <Avatar bot={bot} size={25} />}</div>
                       )}
                       <div className="bubble">
-                        {!!bot && !cont && thread.group && (
-                          <strong className="sender-label">{bot.name}</strong>
+                        {(bot || m.formerBotName) && !cont && thread.group && (
+                          <strong className="sender-label">{bot?.name ?? m.formerBotName}</strong>
+                        )}
+                        {m.botRemoval && (
+                          <button type="button" className="pill" onClick={() => void confirmRemoval(m)}>
+                            Delete {m.botRemoval.name}
+                          </button>
                         )}
                         {original && (
                           <button

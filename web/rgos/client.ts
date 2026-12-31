@@ -79,6 +79,8 @@ export type QuestionCard = {
   hints?: Record<number, { description?: string; recommended?: boolean; danger?: boolean }>
 }
 export type Message = {
+  botRemoval?: { id: string; name: string }
+  formerBotName?: string
   appRequest?: string
   computer?:
     | 'login'

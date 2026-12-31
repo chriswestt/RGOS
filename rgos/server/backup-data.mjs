@@ -106,8 +106,9 @@ function schema(db, expected, beforeCleanup = false) {
     // Retired cross-installation chats remain excluded using only their IDs.
     const marker = expected === chat && name === 'team_requests'
     const hook = expected === chat && Object.hasOwn(hookTables, name)
-    check(marker || hook || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : hook ? hookTables[name] : expected[name]).split(' ')
+    const removal = expected === chat && name === 'bot_removals'
+    check(marker || hook || removal || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : hook ? hookTables[name] : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))

@@ -15,6 +15,7 @@ import { createQuestions, normalizeQuestions, questionGuide } from './questions.
 import { createMemoryImport } from './memory-import.mjs'
 import { createMemory, credential } from './memory.mjs'
 import { createRoutines } from './routines.mjs'
+import { createBotRemoval } from './bot-removal.mjs'
 import { createSkills } from './skills.mjs'
 import { createPermissions } from './permissions.mjs'
 import { createAppearance } from './appearance.mjs'
@@ -212,6 +213,7 @@ export function createRuntime({
     messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     slug TEXT NOT NULL
   ) WITHOUT ROWID`)
+  const removal = createBotRemoval(db, message, requireInput)
   const transcript = createTranscript(db, attachments, comparisons, active, skills, appReaders)
   const imports = createMemoryImport(db, {
     memory,
@@ -246,14 +248,14 @@ export function createRuntime({
     )
   }
   const bots = () =>
-    many('SELECT * FROM bots ORDER BY rowid').map(({ models, ...bot }) => ({
+    many('SELECT * FROM bots WHERE name IS NOT NULL ORDER BY rowid').map(({ models, ...bot }) => ({
       ...bot,
       order: JSON.parse(models),
     }))
   function getThread(id) {
     requireInput(text(id, 64), 'Choose a conversation.')
     const row = one('SELECT * FROM threads WHERE id=?', id)
-    requireInput(row, 'Unknown conversation.')
+    requireInput(row && row.members !== '[]', 'Unknown conversation.')
     return threadInfo(row)
   }
   function threadInfo(row) {
@@ -1032,6 +1034,7 @@ export function createRuntime({
     requireInput(p.boardTask === undefined || p.type === 'send', 'Choose a task in a direct chat.')
     requireInput(p.vision === undefined || p.type === 'send', 'Review an image in a direct message.')
     if (p.type === 'saveSkill' || p.type === 'archiveSkill') return skills.apply(p)
+    if (p.type === 'confirmBotRemoval') return removal.confirm(p)
     const roster = bots()
     if (p.type === 'askSpecialists') return specialists.ask(p, roster)
     if (p.type === 'react') return reactions.react(p)
@@ -1246,6 +1249,13 @@ export function createRuntime({
           activity.sourceOf(p.reviseRun)?.root || p.reviseRun,
         )
       const messageId = message(t.id, runId, null, p.text)
+      if (
+        p.type === 'send' && !manualRoutine && !ids.length && !p.replyTo && !previous &&
+        !taskApproval && !visual && !comparison && removal.propose(p.text, t, runId, targets, roster)
+      ) {
+        write("UPDATE runs SET status='done' WHERE id=?", runId)
+        return { type: 'message', threadId: t.id, runId, status: 'done' }
+      }
       if (p.replyTo != null) write('INSERT INTO message_context VALUES(?,?)', messageId, p.replyTo)
       if (quoteRange) passages.add(messageId, quoteRange)
       if (pageEdit) passages.markEdit(runId)
@@ -1393,7 +1403,7 @@ export function createRuntime({
       return !!one('SELECT 1 FROM runs WHERE threadId=? AND requestId=?', threadId, requestId)
     },
     hasThread: (id) =>
-      typeof id === 'string' && id.length <= 64 && !!one('SELECT 1 FROM threads WHERE id=?', id),
+      typeof id === 'string' && id.length <= 64 && !!one("SELECT 1 FROM threads WHERE id=? AND members<>'[]'", id),
     taskDetails: activity.details,
     watchWriting: writing.subscribe,
     subscriptionChanged: allowances.subscriptionChanged,
@@ -1434,7 +1444,7 @@ export function createRuntime({
       return one('SELECT title FROM threads WHERE id=? AND isGroup=0', threadId)?.title?.slice(0, 100)
     },
     editorModels(botId) {
-      const row = one('SELECT models FROM bots WHERE id=?', botId)
+      const row = one('SELECT models FROM bots WHERE id=? AND name IS NOT NULL', botId)
       return row && JSON.parse(row.models)
     },
     computerTask: (botId, taskId) => !!computerSource(botId, taskId),
@@ -1462,9 +1472,9 @@ export function createRuntime({
     },
     async action(payload) {
       const event = transaction(() => apply(payload))
-      if (payload.type === 'updateBot' || (event.type === 'recall' && payload.excluded))
+      if (payload.type === 'updateBot' || event.type === 'botRemoved' || (event.type === 'recall' && payload.excluded))
         for (const narrow of computerReviews) narrow()
-      if (payload.type === 'updateBot' && !payload.order.includes('chatgpt'))
+      if (event.type === 'botRemoved' || (payload.type === 'updateBot' && !payload.order.includes('chatgpt')))
         studioRevocations.set(event.botId, Symbol())
       if (payload.type === 'resume') allowances.resume(event.runId)
       if (event.type === 'recall' && payload.excluded) drafts.revokeExcluded()
@@ -1491,7 +1501,7 @@ export function createRuntime({
         routines: routines.list(),
         ...groupAlerts.decorate(
           groupProfiles.decorate(
-            many('SELECT * FROM threads ORDER BY updatedAt DESC,rowid DESC').map(threadInfo),
+            many("SELECT * FROM threads WHERE members<>'[]' ORDER BY updatedAt DESC,rowid DESC").map(threadInfo),
           ),
           transcript.read(since),
         ),
