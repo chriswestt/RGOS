@@ -122,6 +122,7 @@ export function openStorage({ directory, statfs = statfsSync }) {
             'runRoutineNow',
             'saveWebhook',
             'askSpecialists',
+            'approveRequest',
           ].includes(payload?.type)
         )
           requireSpace()

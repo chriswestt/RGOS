@@ -12,6 +12,7 @@ import { openLibrary } from './library.mjs'
 import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
+import { createBotComputer } from './bot-computer.mjs'
 import { createAvatar } from './avatar.mjs'
 import { workspaceApps } from './composio-project.mjs'
 import { createWorkService } from './work-service.mjs'
@@ -139,6 +140,13 @@ server.listen(Number(port), '127.0.0.1', () => {
     onChange,
     attachments,
     computerLink,
+    // The bots' own computer, a separate service on this host.
+    botComputer: createBotComputer({ socketPath: process.env.RGOS_COMPUTER_SOCKET, vault }),
+    integrations,
+    vault,
+    // Bots work with tools unless this installation switches that off.
+    agentTurns: process.env.RGOS_AGENT_TURNS !== 'off',
+    agentSlots: Number(process.env.RGOS_AGENT_SLOTS) || undefined,
   })
   const protectedRuntime = storage.protect(runtime)
   const tick = () =>

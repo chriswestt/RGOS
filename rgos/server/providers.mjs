@@ -908,7 +908,8 @@ function codexAgentInspector({ web, mcp, onTool }) {
   const seen = new Set()
   return (event) => {
     const item = event.item
-    if (!item || ['agent_message', 'reasoning'].includes(item.type)) return true
+    // Its own to-do list is a note to itself, not an action.
+    if (!item || ['agent_message', 'reasoning', 'todo_list'].includes(item.type)) return true
     let name
     if (item.type === 'web_search' && web) name = 'web_search'
     else if (item.type === 'mcp_tool_call' && item.server === 'rgos' && mcp?.tools.includes(item.tool))

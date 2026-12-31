@@ -94,7 +94,9 @@ test('run passes env on top of a minimal base', async () => {
   })
   delete process.env.RGOS_TEST_LEAK
   assert.equal(reply.stdout, `value|dumb|${workspace}|${workspace}|none\n`)
-  for (const env of [{ lower: 'x' }, { A: 1 }, { A: 'x'.repeat(8193) }, [], Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`K${i}`, '']))])
+  // Vault key names may be lower case. A shell setting is never one.
+  assert.equal((await send('/run', { command: 'echo "$stripe_key"', env: { stripe_key: 'low' } })).stdout, 'low\n')
+  for (const env of [{ 'a-b': 'x' }, { '1A': 'x' }, { PATH: '/x' }, { HOME: '/x' }, { LD_PRELOAD: 'x' }, { bash_env: 'x' }, { A: 1 }, { A: 'x'.repeat(8193) }, [], Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`K${i}`, '']))])
     assert.equal((await send('/run', { command: 'true', env })).status, 400)
 })
 

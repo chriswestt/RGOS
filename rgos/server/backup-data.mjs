@@ -83,6 +83,13 @@ const hookTables = {
 }
 // Older snapshots predate custom initials and unconfirmed avatar previews.
 const avatarTables = { bot_initials: 'botId letters', avatar_reviews: 'messageId plan' }
+// Backups made before bots had tools have none of these.
+const agentTables = {
+  agent_actions: 'messageId seq tool kind summary ok',
+  agent_approvals: 'messageId summary details keys exec status',
+  agent_grants: 'requestId keys',
+  agent_settings: 'name value',
+}
 const tasks = {
   work_tasks: 'workspace id project title projectKey titleKey createdAt latest',
   work_events: 'seq workspace taskId revision ownerId owner stage agent evidence updatedAt',
@@ -111,8 +118,9 @@ function schema(db, expected, beforeCleanup = false) {
     const removal = expected === chat && name === 'bot_removals'
     const social = expected === chat && name === 'postiz_plans'
     const avatar = expected === chat && Object.hasOwn(avatarTables, name)
-    check(marker || hook || removal || social || avatar || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : expected[name]).split(' ')
+    const agent = expected === chat && Object.hasOwn(agentTables, name)
+    check(marker || hook || removal || social || avatar || agent || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : agent ? agentTables[name] : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))
@@ -292,6 +300,12 @@ function holdWork(db) {
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='postiz_plans'").get())
     db.exec(`UPDATE postiz_plans SET status='unknown' WHERE status='running';
       UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
+  // A restored copy never runs an approval a second time, and no approval
+  // given before the backup still opens a key.
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_approvals'").get())
+    db.exec(`UPDATE agent_approvals SET status='unknown' WHERE status='running';
+      UPDATE agent_approvals SET status='dismissed' WHERE status='ready';
+      DELETE FROM agent_grants`)
 }
 
 function inventory(db, board) {

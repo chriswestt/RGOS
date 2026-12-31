@@ -155,7 +155,9 @@ export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = t
     const entries = Object.entries(env)
     if (entries.length > 40) throw new Refuse('env can hold at most 40 entries.')
     for (const [name, value] of entries) {
-      if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) throw new Refuse('env names must be capital letters, digits and _.')
+      // Vault key names, never a variable the shell itself depends on.
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,95}$/.test(name) || /^(PATH|HOME|IFS|ENV|BASH_ENV|SHELLOPTS|LD_.*)$/i.test(name))
+        throw new Refuse('env names must be letters, digits and _, and not a shell setting.')
       if (typeof value !== 'string' || value.length > 8192 || value.includes('\0'))
         throw new Refuse(`The env value ${name} must be text of at most 8192 characters.`)
     }

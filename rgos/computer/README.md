@@ -11,7 +11,7 @@ bash install.sh          # shows what would change
 bash install.sh --apply  # does it
 ```
 
-It needs the RGOS Node at `/opt/rgos/node` and the `rgos-owner` group.
+It needs the RGOS Node at `/opt/rgos/node`. The app reaches the socket once its own service has `SupplementaryGroups=rgos-computer` and `RGOS_COMPUTER_SOCKET=/run/rgos-computer/exec.sock`.
 
 ## Update
 
@@ -22,9 +22,9 @@ Put the new files in this folder and run `bash install.sh --apply` again. The se
 - Commands run as the user `rgos-computer`, with no extra rights.
 - The system is read-only to them. They can write only in `/var/lib/rgos-computer` (also reachable as `/workspace`) and a private `/tmp`.
 - The app's data, settings, backups and credentials are hidden from the service.
-- They do have network access, including services on this server that listen on localhost.
+- They have internet access, but cannot reach anything that listens on this server itself, such as the RGOS app. Name lookups still work.
 - All bots share this one user. A bot can see another bot's files, and keys given to a command that is running at the same time.
-- The service's group is `rgos-owner`, so the app can reach the socket. Anything on the server that this group may read or connect to is open to commands too.
+- The service has its own group, `rgos-computer`. The app joins that group to reach the socket, and commands get no access to the app's group.
 
 ## Check it
 

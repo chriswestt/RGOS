@@ -16,7 +16,7 @@ export PATH
 
 here=$(cd -P "$(dirname "$0")" && pwd)
 account=rgos-computer
-group=rgos-owner
+group=rgos-computer
 home=/var/lib/rgos-computer
 workspace=$home/workspace
 link=/workspace
@@ -36,7 +36,6 @@ fi
 if [[ $apply == yes ]]; then
   [[ "$(uname -s)" == Linux && -d /run/systemd/system ]] || fail "Apply requires a Linux systemd host."
   [[ -x $node ]] || fail "Node is missing at $node."
-  getent group "$group" >/dev/null || fail "The $group group is missing. Install RGOS first."
 fi
 
 missing=()
@@ -70,6 +69,14 @@ if ((${#missing[@]})); then
 else
   echo "All packages are already installed."
 fi
+# Commands run in a login shell, which does not look in the RGOS Node folder.
+for tool in node npm npx; do
+  if [[ -e /usr/local/bin/$tool || -L /usr/local/bin/$tool ]]; then
+    echo "/usr/local/bin/$tool already exists. Left as it is."
+  else
+    step "Make $tool available to commands." ln -s "/opt/rgos/node/bin/$tool" "/usr/local/bin/$tool"
+  fi
+done
 step "Create the program folder." install -d -o root -g root -m 0755 "$target"
 step "Copy the service." install -o root -g root -m 0644 "$here/server.mjs" "$target/server.mjs"
 step "Install the unit." install -o root -g root -m 0644 "$here/$unit" "/etc/systemd/system/$unit"
