@@ -31,6 +31,51 @@ const messages = {
 const failure = (code) => Object.assign(new Error(messages[code]), { code })
 const canceled = () => failure('failed')
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// Control characters are refused so every value is also a safe TOML string.
+const plain = (value) => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value)
+const toolName = /^[a-z][a-z0-9_]{0,63}$/
+
+// Agent mode opt-in. Validate, then copy: the caller cannot widen the
+// allow-list after it has been checked.
+function agentTools(tools, provider) {
+  if (!isObject(tools)) throw failure('failed')
+  const { web, mcp, timeoutMs = 900000, onEvent } = tools
+  if (
+    typeof web !== 'boolean' ||
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 1000 ||
+    timeoutMs > 900000 ||
+    (onEvent !== undefined && typeof onEvent !== 'function')
+  )
+    throw failure('failed')
+  let server
+  if (mcp !== undefined) {
+    if (
+      !isObject(mcp) ||
+      !plain(mcp.command) ||
+      !isAbsolute(mcp.command) ||
+      !Array.isArray(mcp.args) ||
+      !mcp.args.every(plain) ||
+      !isObject(mcp.env) ||
+      !Object.entries(mcp.env).every(([name, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && plain(value)) ||
+      !Array.isArray(mcp.tools) ||
+      !mcp.tools.length ||
+      !mcp.tools.every((name) => typeof name === 'string' && toolName.test(name))
+    )
+      throw failure('failed')
+    server = { command: mcp.command, args: [...mcp.args], env: { ...mcp.env }, tools: [...new Set(mcp.tools)] }
+  }
+  const agent = { web, mcp: server, timeoutMs, acted: false }
+  agent.onTool = (name) => {
+    // Recorded first: a throwing listener must not make a retry look safe.
+    agent.acted = true
+    tools.onEvent?.({ type: 'tool', provider, name })
+  }
+  return agent
+}
+
 // Snapshot all approved bytes before any async work. Yield between PNGs so
 // a large upload cannot monopolize the host while we verify its raster data.
 async function withFrames(images, signal, send) {
@@ -49,7 +94,7 @@ async function withFrames(images, signal, send) {
 export async function runWithFallback(
   order,
   prompt,
-  { signal, run = runProvider, onStart, onAttempt, onPartial, permitted, image, images, quick } = {},
+  { signal, run = runProvider, onStart, onAttempt, onPartial, permitted, image, images, quick, tools } = {},
 ) {
   if (
     !Array.isArray(order) ||
@@ -72,15 +117,25 @@ export async function runWithFallback(
         permitted,
         images: frames,
         quick,
+        tools,
       }),
     )
-  return attemptProviders(providers, prompt, { signal, run, onStart, onAttempt, onPartial, permitted, image })
+  return attemptProviders(providers, prompt, {
+    signal,
+    run,
+    onStart,
+    onAttempt,
+    onPartial,
+    permitted,
+    image,
+    tools,
+  })
 }
 
 async function attemptProviders(
   order,
   prompt,
-  { signal, run, onStart, onAttempt, onPartial, permitted, image, images, quick },
+  { signal, run, onStart, onAttempt, onPartial, permitted, image, images, quick, tools },
 ) {
   const attempts = []
   let exhausted = 'unavailable'
@@ -90,7 +145,21 @@ async function attemptProviders(
     onStart?.(provider)
     let listening = true
     let text,
-      status = 'ok'
+      status = 'ok',
+      acted = false
+    // Note any tool start here, so a failed attempt that already acted is
+    // never repeated by another provider. Malformed options pass unchanged
+    // for runProvider to reject.
+    const watched =
+      isObject(tools) && (tools.onEvent === undefined || typeof tools.onEvent === 'function')
+        ? {
+            ...tools,
+            onEvent: (event) => {
+              acted = true
+              if (listening && !signal?.aborted) tools.onEvent?.(event)
+            },
+          }
+        : tools
     try {
       text = await run(provider, prompt, {
         signal,
@@ -103,18 +172,21 @@ async function attemptProviders(
         ...(image !== undefined && { image }),
         ...(images !== undefined && { images }),
         ...(quick && { quick }),
+        ...(tools !== undefined && { tools: watched }),
       })
       if (typeof text !== 'string' || !text.trim()) throw failure('failed')
     } catch (error) {
       status = Object.hasOwn(messages, error?.code) ? error.code : 'failed'
+      if (error?.acted) acted = true
     } finally {
       listening = false
     }
-    if (signal?.aborted) throw canceled()
+    if (signal?.aborted) throw Object.assign(canceled(), acted && { acted })
     const attempt = { provider, status, message: messages[status] || '' }
     attempts.push(attempt)
     await onAttempt?.({ ...attempt })
     if (status === 'ok') return { provider, text, attempts }
+    if (acted) throw Object.assign(failure(status), { attempts, acted })
     // Unknown errors, refusals and permission denials must never be routed around.
     if (status === 'denied' || status === 'failed') throw Object.assign(failure(status), { attempts })
     if (status === 'quota' || (status === 'rate' && exhausted !== 'quota') || exhausted === 'unavailable')
@@ -315,7 +387,21 @@ function classify(diagnostic) {
 
 // Pipe prompts over stdin only. A fresh, empty directory keeps the operator's
 // repository, dotfiles and terminal hooks out of every turn.
-function invoke(profile, args, input, { signal, probe = false, acp = false, inspect, partial = false } = {}) {
+function invoke(
+  profile,
+  args,
+  input,
+  {
+    signal,
+    probe = false,
+    acp = false,
+    inspect,
+    partial = false,
+    timeout = probe ? 10000 : 120000,
+    acted,
+    limit = partial ? 16_000_000 : 2_000_000,
+  } = {},
+) {
   const { bin, cwd, env } = profile
   if (signal?.aborted) throw canceled()
   if (!probe && profile.permitted && !profile.permitted(profile.id)) throw failure('unavailable')
@@ -343,9 +429,10 @@ function invoke(profile, args, input, { signal, probe = false, acp = false, insp
       else resolve(value)
     }
     const abort = () => stop(canceled())
+    // After a tool has run, a timeout is not safe to retry.
     const timer = setTimeout(
-      () => stop(failure(probe ? 'unavailable' : protocol?.completed ? 'failed' : 'transient')),
-      probe ? 10000 : 120000,
+      () => stop(failure(probe ? 'unavailable' : protocol?.completed || acted?.() ? 'failed' : 'transient')),
+      timeout,
     )
     const protocol = acp ? grokProtocol(profile, child.stdin, input, probe, stop, () => out.trim()) : null
     signal?.addEventListener('abort', abort, { once: true })
@@ -391,7 +478,7 @@ function invoke(profile, args, input, { signal, probe = false, acp = false, insp
       pipe.on('data', (chunk) => {
         if (done) return
         bytes += Buffer.byteLength(chunk)
-        if (bytes > (partial ? 16_000_000 : 2_000_000)) return stop(failure('failed'))
+        if (bytes > limit) return stop(failure('failed'))
         if (pipe === child.stderr) {
           err += chunk
           return
@@ -649,6 +736,193 @@ const claudeSettings = JSON.stringify({
   },
 })
 
+// Tool results travel on the event stream, so an agent turn is far larger
+// than a text reply.
+const agentOutputLimit = 64_000_000
+const claudeWebTools = { WebSearch: 'web_search', WebFetch: 'web_fetch' }
+const claudeMcpPrefix = 'mcp__rgos__'
+
+// Agent mode has its own inspector so the text-only one above stays strict.
+// It accepts the allow-listed calls, their results and nothing else.
+function claudeAgentInspector(write, allowed, onTool) {
+  let session,
+    ended = false
+  const blocks = new Map()
+  const calls = new Map()
+  const mcp = [...allowed].some((name) => name.startsWith(claudeMcpPrefix))
+  const permittedCall = (call) =>
+    typeof call.id === 'string' &&
+    !!call.id &&
+    allowed.has(call.name) &&
+    (!calls.has(call.id) || calls.get(call.id) === call.name)
+  // The stream block and the assistant message describe the same call.
+  const started = ({ id, name }) => {
+    if (calls.has(id)) return
+    calls.set(id, name)
+    onTool(Object.hasOwn(claudeWebTools, name) ? claudeWebTools[name] : name.slice(claudeMcpPrefix.length))
+  }
+  return (event) => {
+    if (!event || ended || event.parent_tool_use_id != null) return false
+    if (event.type === 'system' && event.subtype === 'init') {
+      const servers = event.mcp_servers ?? []
+      if (
+        session ||
+        typeof event.session_id !== 'string' ||
+        !event.session_id ||
+        !Array.isArray(event.tools) ||
+        !event.tools.every((name) => allowed.has(name)) ||
+        !Array.isArray(servers) ||
+        servers.length > (mcp ? 1 : 0) ||
+        (servers.length && servers[0]?.name !== 'rgos') ||
+        (event.plugins !== undefined && !(Array.isArray(event.plugins) && !event.plugins.length)) ||
+        (event.apiKeySource && event.apiKeySource !== 'none')
+      )
+        return false
+      session = event.session_id
+      return true
+    }
+    if (session && event.session_id !== session) return false
+    if (['system', 'rate_limit_event'].includes(event.type)) return true
+    if (!session) return false
+    if (event.type === 'result') {
+      ended = true
+      return event.stop_reason !== 'tool_use'
+    }
+    if (event.type === 'assistant') {
+      const body = event.message
+      if (!Array.isArray(body?.content) || body.stop_reason === 'refusal') return false
+      for (const part of body.content) {
+        if (part?.type === 'tool_use') {
+          if (!permittedCall(part)) return false
+          started(part)
+        } else if (!['text', 'thinking', 'redacted_thinking'].includes(part?.type)) return false
+      }
+      return true
+    }
+    if (event.type === 'user') {
+      const content = event.message?.content
+      return (
+        event.parent_tool_use_id === null &&
+        Array.isArray(content) &&
+        content.length > 0 &&
+        content.every((part) => part?.type === 'tool_result' && calls.has(part.tool_use_id))
+      )
+    }
+    if (event.type !== 'stream_event') return false
+    const e = event.event
+    if (e?.type === 'content_block_start') {
+      const block = e.content_block
+      if (!Number.isInteger(e.index)) return false
+      if (block?.type === 'tool_use') {
+        if (!permittedCall(block)) return false
+        started(block)
+      } else if (!['text', 'thinking', 'redacted_thinking'].includes(block?.type)) return false
+      blocks.set(e.index, block.type)
+      if (block.type === 'text' && typeof block.text === 'string' && block.text) write(block.text)
+    } else if (e?.type === 'content_block_delta') {
+      if (e.delta?.type === 'input_json_delta') return blocks.get(e.index) === 'tool_use'
+      if (blocks.get(e.index) === 'text' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string')
+        write(e.delta.text)
+    } else if (e?.type === 'content_block_stop') blocks.delete(e.index)
+    else if (e?.type === 'message_delta' && e.delta?.stop_reason === 'refusal') return false
+    return true
+  }
+}
+
+// Safe mode is left out here only: it also disables the RGOS MCP server.
+async function claudeAgentTurn(profile, prompt, signal) {
+  const agent = profile.tools
+  const web = agent.web ? Object.keys(claudeWebTools) : []
+  const allowed = [...web, ...(agent.mcp?.tools.map((name) => claudeMcpPrefix + name) ?? [])]
+  let config
+  if (agent.mcp) {
+    // A private file, so the bridge token never shows in the process list.
+    const { command, args, env } = agent.mcp
+    config = join(profile.cwd, 'mcp.json')
+    await writeFile(config, JSON.stringify({ mcpServers: { rgos: { command, args, env } } }), {
+      mode: 0o600,
+      flag: 'wx',
+    })
+  }
+  const args = [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--system-prompt-snapshot',
+    'off',
+    '--restricted',
+    '--settings',
+    claudeSettings,
+    '--tools',
+    web.join(','),
+    '--strict-mcp-config',
+    ...(config ? ['--mcp-config', config] : []),
+    ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+    '--no-session-persistence',
+    '--disable-slash-commands',
+    '--no-chrome',
+    '--permission-prompts',
+    'none',
+    '--prompt-suggestions',
+    'false',
+  ]
+  const { events } = await invoke(profile, args, prompt, {
+    signal,
+    inspect: claudeAgentInspector(profile.onPartial ?? (() => {}), new Set(allowed), agent.onTool),
+    partial: true,
+    timeout: agent.timeoutMs,
+    acted: () => agent.acted,
+    limit: agentOutputLimit,
+  })
+  const result = events.at(-1)
+  if (result?.type !== 'result') throw failure('failed')
+  return result
+}
+
+function codexAgentArgs({ web, mcp }) {
+  const args = codexArgs
+    .slice(0, -1)
+    .map((arg) => (web && arg === 'web_search="disabled"' ? 'web_search="live"' : arg))
+  if (mcp) {
+    // JSON strings are valid TOML basic strings once control characters are
+    // refused. The env values reach argv because --ignore-user-config leaves
+    // no config file for them. Acceptable only because they are a per-turn
+    // socket path and a per-turn random token. Never pass a lasting secret.
+    const env = Object.entries(mcp.env).map(([name, value]) => name + '=' + JSON.stringify(value))
+    for (const setting of [
+      'command=' + JSON.stringify(mcp.command),
+      'args=[' + mcp.args.map((arg) => JSON.stringify(arg)).join(',') + ']',
+      'env={' + env.join(',') + '}',
+      'default_tools_approval_mode="approve"',
+      'tool_timeout_sec=900',
+      'startup_timeout_sec=20',
+    ])
+      args.push('-c', 'mcp_servers.rgos.' + setting)
+  }
+  return [...args, '-']
+}
+
+function codexAgentInspector({ web, mcp, onTool }) {
+  const seen = new Set()
+  return (event) => {
+    const item = event.item
+    if (!item || ['agent_message', 'reasoning'].includes(item.type)) return true
+    let name
+    if (item.type === 'web_search' && web) name = 'web_search'
+    else if (item.type === 'mcp_tool_call' && item.server === 'rgos' && mcp?.tools.includes(item.tool))
+      name = item.tool
+    else return false
+    if (typeof item.id !== 'string' || !item.id) return false
+    if (['item.started', 'item.completed'].includes(event.type) && !seen.has(item.id)) {
+      seen.add(item.id)
+      onTool(name)
+    }
+    return true
+  }
+}
+
 async function ask(profile, prompt, signal) {
   if (profile.id === 'grok') return invoke(profile, grokArgs(profile.model), prompt, { signal, acp: true })
   if (profile.id === 'claude') {
@@ -691,7 +965,8 @@ async function ask(profile, prompt, signal) {
       'false',
     ]
     let result
-    if (frames) {
+    if (profile.tools) result = await claudeAgentTurn(profile, prompt, signal)
+    else if (frames) {
       const input = claudeVisionInput(frames, prompt)
       try {
         const { events } = await invoke(profile, args, input, { signal, inspect: claudeVisionInspector() })
@@ -711,7 +986,9 @@ async function ask(profile, prompt, signal) {
     } else {
       result = JSON.parse((await invoke(profile, args, prompt, { signal })).out)
     }
-    if (result.stop_reason === 'refusal' || result.permission_denials?.length) throw failure('denied')
+    // In agent mode a denied call did not run and the model was told so.
+    if (result.stop_reason === 'refusal' || (!profile.tools && result.permission_denials?.length))
+      throw failure('denied')
     if (result.is_error) throw failure(classify(result.result))
     if (['max_tokens', 'model_context_window_exceeded'].includes(result.stop_reason)) throw failure('failed')
     if (result.type === 'result' && result.subtype === 'success') return result.result
@@ -764,13 +1041,21 @@ async function ask(profile, prompt, signal) {
     throw failure(classify(diagnosticText(result?.error)))
   }
   if (profile.id === 'chatgpt') {
-    const args = profile.imageArgs ? ['exec', ...profile.imageArgs, ...codexArgs.slice(1)] : codexArgs
-    const inspect = profile.imageArgs
-      ? visionInspector()
-      : (e) => !e.item || ['agent_message', 'reasoning'].includes(e.item.type)
+    const agent = profile.tools
+    const args = agent
+      ? codexAgentArgs(agent)
+      : profile.imageArgs
+        ? ['exec', ...profile.imageArgs, ...codexArgs.slice(1)]
+        : codexArgs
+    const inspect = agent
+      ? codexAgentInspector(agent)
+      : profile.imageArgs
+        ? visionInspector()
+        : (e) => !e.item || ['agent_message', 'reasoning'].includes(e.item.type)
     let afterThreadStart = false
     const { events } = await invoke(profile, args, prompt, {
       signal,
+      ...(agent && { timeout: agent.timeoutMs, acted: () => agent.acted, limit: agentOutputLimit }),
       inspect(event, index) {
         // Codex 0.180 reports our disabled code runner as a startup error item.
         const disabledHost = afterThreadStart && event.type === 'item.completed' &&
@@ -787,7 +1072,7 @@ async function ask(profile, prompt, signal) {
   throw failure('failed')
 }
 
-async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial, quick) {
+async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial, quick, tools) {
   const profile = await configuration(id, settings)
   if (profile.reason) throw failure('unavailable')
   profile.cwd = await mkdtemp(join(tmpdir(), 'rgos-turn-'))
@@ -806,6 +1091,7 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
     // One small move at a time needs a prompt answer more than long thought.
     if (quick && id === 'claude') profile.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
     if (!images && onPartial) profile.onPartial = onPartial
+    if (tools) profile.tools = tools
     if (images !== undefined) {
       if (signal?.aborted) throw canceled()
       if (permitted && !permitted(id)) throw failure('unavailable')
@@ -839,17 +1125,25 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
 export async function runProvider(
   id,
   prompt,
-  { signal, permitted, image, images, directory, onPartial, quick } = {},
+  { signal, permitted, image, images, directory, onPartial, quick, tools } = {},
   settings = process.env,
 ) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw failure('failed')
   if (!validVisionRequest([id], image, images)) throw failure('failed')
   const frames = image !== undefined ? [image] : images
-  const send = (batch) => worker(id, prompt, signal, settings, permitted, batch, directory, onPartial, quick)
+  // Grok and Gemini have no agent mode: they never see the option.
+  let agent
+  if (tools !== undefined && (id === 'claude' || id === 'chatgpt')) {
+    if (frames) throw failure('failed')
+    agent = agentTools(tools, id)
+  }
+  const send = (batch) =>
+    worker(id, prompt, signal, settings, permitted, batch, directory, onPartial, quick, agent)
   try {
     return await (frames ? withFrames(frames, signal, send) : send())
   } catch (err) {
-    throw failure(Object.hasOwn(messages, err?.code) ? err.code : 'failed')
+    const error = failure(Object.hasOwn(messages, err?.code) ? err.code : 'failed')
+    throw Object.assign(error, agent?.acted && { acted: true })
   }
 }
 
