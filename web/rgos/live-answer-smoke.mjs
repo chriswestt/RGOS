@@ -110,9 +110,11 @@ try {
   first.send('{"text":"Meet us at the pier')
   for (const page of [desk, phone]) {
     const typing = page.locator('.live-task')
-    await expect(typing.locator('.avatar')).toBeVisible()
+    await expect(typing.locator('.avatar, small')).toHaveCount(0)
     await expect(typing.locator('.task-pulse i')).toHaveCount(3)
-    await expect(typing.locator('small')).toContainText('is thinking…')
+    await expect(typing).toHaveText('')
+    await expect(typing).not.toHaveAttribute('title', /.+/)
+    await expect(typing).toHaveAccessibleDescription(/Preparing an answer/)
     await expect(page.locator('.live-answer')).toHaveCount(0)
     await expect(page.locator('.is-typing .bubble')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   }
@@ -148,7 +150,8 @@ try {
   second.send('{"text":"A different line')
   await expect(narrow).toHaveText('A different line')
   await closeActivity(desk)
-  await expect(desk.locator('.live-task')).toContainText('Switched to Grok')
+  await expect(desk.locator('.live-task')).toHaveText('')
+  await expect(desk.locator('.live-task')).toHaveAccessibleDescription(/Switched to Grok/)
   second.resolve('{"text":"**Sail at dawn.** Join our harbor tour."}')
   await expect(desk.locator('article.theirs strong').filter({ hasText: 'Sail at dawn.' })).toBeVisible()
   await expect(narrow).toHaveCount(0)
@@ -177,7 +180,7 @@ try {
   plain.send('{"text":"first job')
   await expect(live).toHaveCount(0)
   await send(desk, 'One more')
-  await expect(desk.locator('.working').filter({ hasText: 'Queued' })).toBeVisible()
+  await expect(desk.locator('.live-task[aria-description*=Queued]')).toBeVisible()
   await type(desk, 'Cancel')
   await button(desk, 'Choose task to stop').click()
   await expect(desk.getByRole('dialog', { name: 'Current tasks' })).toBeVisible()
@@ -230,6 +233,9 @@ try {
   const room = await view(group.threadId, 375, 745)
   await send(room, 'Which account?')
   const question = await until(9)
+  await expect(room.locator('.live-task .task-pulse i')).toHaveCount(3)
+  await expect(room.locator('.live-task')).toHaveText('')
+  await expect(room.locator('.turn:has(.live-task) .message-route')).toHaveCount(0)
   question.resolve(
     JSON.stringify({
       text: 'Please choose one',

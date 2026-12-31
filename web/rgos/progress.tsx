@@ -1,8 +1,6 @@
-import { useEffect, useState } from 'react'
 import { Clock3 } from 'lucide-react'
 import { names, type Bot, type Message } from './client'
 import { useLiveAnswer } from './live-answer'
-import { Avatar } from './marks'
 import './progress.css'
 
 export function progressCopy(progress: Message['progress']) {
@@ -37,52 +35,25 @@ export function LiveDraft({ message }: { message?: Message }) {
 
 export function Working({ message, bot, inspect }: { message: Message; bot?: Bot; inspect: () => void }) {
   const { progress, queued } = message
-  const since = progress?.started ?? message.createdAt
-  const [patient, setPatient] = useState(false)
-  useEffect(() => {
-    const id = window.setTimeout(() => setPatient(true), Math.max(0, since + 8000 - Date.now()))
-    return () => window.clearTimeout(id)
-  }, [since])
-  const [seconds, tick] = useState(0)
-  useEffect(() => {
-    const count = () => tick(Math.max(0, Math.floor((Date.now() - message.createdAt) / 1000)))
-    count()
-    const id = window.setInterval(count, 1000)
-    return () => window.clearInterval(id)
-  }, [message.createdAt])
-  const label = queued ? 'Queued for ' + (bot?.name ?? 'reply') : progressCopy(progress)
+  const label = queued ? 'Queued' : progressCopy(progress)
   const provider = progress?.provider ? names[progress.provider] : ''
-  const update = queued
-    ? label
-    : progress?.fallback && provider
-      ? 'Switched to ' + provider
-      : patient && progress && progress.phase !== 'answer'
-        ? label
-        : (bot?.name ?? 'Your bot') + (progress ? ' is thinking…' : ' got your message…')
+  const model = progress?.fallback && provider ? 'Switched to ' + provider : provider
   return (
     <button
       type="button"
       className="working live-task"
       onClick={inspect}
-      title={[bot?.name, label, provider, 'Task activity'].filter(Boolean).join(' · ')}
       aria-label="View task activity"
-      aria-description={[bot?.name, label, provider].filter(Boolean).join(' · ')}
+      aria-description={[bot?.name, label, model].filter(Boolean).join(' · ')}
     >
-      {bot && <Avatar bot={bot} size={26} />}
       {queued ? (
-        <Clock3 size={14} />
+        <Clock3 size={14} aria-hidden="true" />
       ) : (
         <span className="task-pulse" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-      )}
-      {update && (
-        <small>
-          {update}
-          {!queued && seconds >= 5 && <span aria-hidden="true"> {seconds}s</span>}
-        </small>
       )}
     </button>
   )
