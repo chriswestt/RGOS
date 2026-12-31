@@ -49,6 +49,8 @@ export function createAgents({
   attachments,
   // True for text that carries a key or a setting the Vault would save.
   secretLike = () => false,
+  // Ends a teammate's unfinished turn when the bot that asked is gone.
+  cancel,
   enabled = false,
   maxJobs = 10,
   slots,
@@ -65,7 +67,17 @@ export function createAgents({
     CREATE TABLE IF NOT EXISTS agent_grants (
       requestId TEXT PRIMARY KEY, botId TEXT NOT NULL, keys TEXT NOT NULL, summary TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-    UPDATE agent_approvals SET status='unknown' WHERE status='running'`)
+    UPDATE agent_approvals SET status='unknown' WHERE status='running';
+    -- After a restart, a turn that had begun to change something is not offered for Resume.
+    -- The owner sees what it did and decides whether to send it again.
+    UPDATE messages SET status='error', text='I was interrupted partway. What I did is listed below. Send it again to carry on.'
+      WHERE status='paused' AND id IN (SELECT messageId FROM jobs WHERE state='paused')
+      AND id IN (SELECT messageId FROM agent_actions WHERE kind='act');
+    UPDATE jobs SET state='error' WHERE state='paused'
+      AND messageId IN (SELECT messageId FROM agent_actions WHERE kind='act');
+    UPDATE runs SET status='error' WHERE status='paused'
+      AND EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='error')
+      AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='paused')`)
   const one = (sql, ...args) => db.prepare(sql).get(...args)
   const many = (sql, ...args) => db.prepare(sql).all(...args)
   const write = (sql, ...args) => db.prepare(sql).run(...args)
@@ -108,6 +120,10 @@ export function createAgents({
       throw expose('Only the bot the owner is talking to can ask for approval. Report back what needs approving and why.')
     if (secretLike(summary + '\n' + details))
       throw expose('Never put a key or password in an approval request. Name the Vault key instead.')
+    const saved_keys = vault?.names?.().map((entry) => entry.variable) ?? []
+    const unknown = names(keys).filter((key) => !saved_keys.includes(key))
+    if (!Array.isArray(keys) || unknown.length || names(keys).length !== keys.length)
+      throw expose('Name only keys that are saved in the Vault. Check secrets_list.')
     const saved = write(
       "INSERT OR IGNORE INTO agent_approvals VALUES (?,?,?,?,?,'ready',NULL)",
       ctx.job.messageId,
@@ -248,8 +264,15 @@ export function createAgents({
     if (setting('approvals') && held(name, args ?? {})) return hold(ctx, name, args ?? {})
     // The receipt is saved before the step starts, so a crash in the middle
     // still shows that it began.
-    ctx.acted()
     const seq = record(ctx.job, { tool: name, kind: 'act', summary: 'Started ' + name + ', not confirmed', ok: -1 })
+    if (!seq)
+      return {
+        ok: false,
+        content: 'This turn has taken too many steps to keep track of. Finish now and tell the owner what is left.',
+        summary: 'Stopped: too many steps',
+        kind: 'read',
+      }
+    ctx.acted()
     let result
     try {
       result = await toolbox.call(ctx, name, args)
@@ -261,7 +284,8 @@ export function createAgents({
     return result
   }
   async function hold(ctx, name, args) {
-    const note = (summary, ok) => record(ctx.job, { tool: name, kind: 'act', summary, ok })
+    // Asking changes nothing outside, so it is not a step that blocks a retry.
+    const note = (summary, ok) => record(ctx.job, { tool: name, kind: 'read', summary, ok })
     const refuse = (content) => {
       note('Could not ask for approval', false)
       return { ok: false, content, summary: 'Could not ask for approval', kind: 'act' }
@@ -340,10 +364,16 @@ export function createAgents({
   }
 
   // Two bots whose names give the same folder name each keep their own.
+  // A bot keeps the folder it was first given, whatever is renamed or added later.
   function folder(bot) {
-    const name = (entry) => computer?.slug(entry.name) ?? entry.id
-    const base = name(bot)
-    return roster().some((other) => other.id !== bot.id && name(other) === base) ? base + '-' + bot.id.slice(0, 8) : base
+    const key = 'folder:' + bot.id
+    const kept = one('SELECT value FROM agent_settings WHERE name=?', key)?.value
+    if (kept) return kept
+    const base = computer?.slug(bot.name) ?? bot.id
+    const taken = one("SELECT 1 FROM agent_settings WHERE name LIKE 'folder:%' AND value=?", base)
+    const value = taken ? base + '-' + bot.id.slice(0, 8) : base
+    write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', key, value)
+    return value
   }
 
   return {
@@ -394,11 +424,14 @@ export function createAgents({
         ended = true
         open.delete(end)
         controller.signal.removeEventListener('abort', end)
+        // Noted before the tools are stopped, which clears the waits.
+        const helpers = [...waiting].filter(([, entry]) => entry.parent === job.id).map(([helper]) => helper)
+        for (const helper of helpers) waiting.delete(helper)
         if (!signal.aborted) stop.abort(Error('The turn ended'))
         if (held) release()
         held = false
-        // A teammate that never reports back must not count this bot as waiting.
-        for (const [helper, entry] of waiting) if (entry.parent === job.id) waiting.delete(helper)
+        // A teammate still working for this bot stops with it.
+        if (!isClosed()) for (const helper of helpers) cancel?.(helper)
         await bridge?.close()
       }
       open.add(end)
@@ -414,7 +447,8 @@ export function createAgents({
             job.runId,
           )
         if (grant) write('DELETE FROM agent_grants WHERE requestId=?', grant.requestId)
-        const approved = grant && grant.botId === job.botId ? names(parsed(grant.keys, [])) : []
+        const mine = !!grant && grant.botId === job.botId
+        const approved = mine ? names(parsed(grant.keys, [])) : []
         // A card left by an earlier try of this reply no longer matches it.
         write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", job.messageId)
         const slug = folder(bot)
@@ -479,14 +513,15 @@ export function createAgents({
         const approvals = setting('approvals')
         // A turn that broke off may already have changed something outside.
         const steps = (messageId) =>
-          many("SELECT summary,ok FROM agent_actions WHERE messageId=? AND kind='act' AND ok<>0 ORDER BY seq", messageId).map(
+          many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' ORDER BY seq", messageId).map(
             (row) => row.summary,
           )
         const again = steps(job.messageId)
         const last =
           !job.parent &&
           one(
-            `SELECT a.id,r.id AS runId,r.status FROM runs r JOIN messages a ON a.runId=r.id AND a.botId=? AND a.threadId=r.threadId
+            `SELECT a.id,r.id AS runId,r.status FROM runs r JOIN jobs j ON j.runId=r.id AND j.parent IS NULL
+            JOIN messages a ON a.id=j.messageId AND a.botId=? AND a.threadId=r.threadId
             WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?) ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
             job.botId,
             job.threadId,
@@ -522,12 +557,12 @@ export function createAgents({
               ? 'Your standing notes from MEMORY.md, kept by you and the team from what the owner said before. Follow them unless they conflict with your pinned role, the rules of this turn or the owner’s newer words:\n' +
                 memoryRules
               : '',
-            approved.length
-              ? 'The owner approved your request ' +
+            mine
+              ? 'The owner approved this request of yours: ' +
                 JSON.stringify(grant.summary) +
-                '. In this turn you may use these keys: ' +
-                approved.join(', ') +
-                '. Do what was approved, once, and report the result. Anything beyond it needs a new request.'
+                '.' +
+                (approved.length ? ' In this turn you may use these keys: ' + JSON.stringify(approved) + '.' : '') +
+                ' Do what was approved, once, and report the result. Anything beyond it needs a new request.'
               : '',
             again.length
               ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +
@@ -539,9 +574,11 @@ export function createAgents({
                 JSON.stringify(before.slice(-40)) +
                 '. If the owner wants it finished, check what is already in place first and never repeat a step that changed something.'
               : '',
+            'Before any purchase, subscription, payout or refund that is not ad spend, call request_approval and stop.' +
+              (approvals ? '' : ' Everything else you may do now.'),
             approvals
               ? 'The owner has switched on approval for outside actions. Posts, new routines and commands that use a key wait for their tap, so prepare them fully and say so.'
-              : 'Before any purchase, subscription, payout or refund that is not ad spend, call request_approval and stop. Everything else you may do now.',
+              : '',
             'When you finish, reply with exactly one JSON object and nothing else. Its "text" leads with the answer or result, then says what you did in a few short lines, then anything you need from the owner.',
           ].filter(Boolean),
           close: end,
@@ -553,6 +590,10 @@ export function createAgents({
     },
     close() {
       for (const end of [...open]) void end()
+    },
+    // A card belongs to one try at a reply. Any new try starts without it.
+    reset(messageId) {
+      write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", messageId)
     },
     // Called after any job ends, so a waiting bot hears from its teammate.
     settled(jobId) {
@@ -666,7 +707,13 @@ export function createAgents({
         // The bot gets one new turn in which the approved keys may be used.
         // The owner's line is fixed wording: the bot's summary is data for the bot only.
         const requestId = randomUUID()
-        write('INSERT INTO agent_grants VALUES (?,?,?,?)', requestId, row.botId, row.keys, row.summary)
+        write(
+          'INSERT INTO agent_grants VALUES (?,?,?,?)',
+          requestId,
+          row.botId,
+          row.keys,
+          clip(row.summary + (row.details ? '\n' + row.details : ''), 4400),
+        )
         return act({ type: 'send', threadId: row.threadId, text: 'Approved.', requestId, botId: row.botId }).then(
           () => {
             mark('done')
@@ -698,10 +745,16 @@ export function createAgents({
           web: false,
           allowed: () => true,
         }
+        // Looked at again now: a post that was edited since, or a channel that
+        // changed, is not what the owner agreed to.
+        const now = await toolbox.review(ctx, exec.tool, exec.args)
+        if (now.problem || now.details !== row.details)
+          return mark('failed', 'This changed after you saw it, so nothing ran. Ask for a fresh version.')
         const seq = record(job, { tool: exec.tool, kind: 'act', summary: 'Started ' + exec.tool + ', not confirmed', ok: -1 })
         const result = await toolbox.call(ctx, exec.tool, exec.args)
         confirm(job, seq, result)
-        mark(result.ok ? 'done' : 'failed', result.ok ? undefined : clip(String(result.content), 600))
+        const outcome = result.outcome ?? (result.ok ? 'done' : 'failed')
+        mark(outcome, outcome === 'done' ? undefined : clip(result.summary + '\n' + String(result.content), 600))
       }
       void finish().catch(() => mark('unknown'))
       return changed

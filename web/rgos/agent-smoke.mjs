@@ -208,7 +208,7 @@ try {
   await page.keyboard.press('Control+,')
   const settings = page.getByRole('dialog')
   await settings.getByRole('button', { name: 'Permissions', exact: true }).click()
-  const ask = settings.getByRole('switch', { name: 'Ask me before bots post, send or delete', exact: true })
+  const ask = settings.getByRole('switch', { name: 'Ask me before bots post, schedule or use a key', exact: true })
   const pause = settings.getByRole('switch', { name: 'Pause all bots', exact: true })
   await expect(ask).not.toBeChecked()
   await expect(pause).not.toBeChecked()

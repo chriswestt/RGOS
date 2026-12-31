@@ -1,0 +1,112 @@
+# Bots with tools
+
+A bot turn can now use tools. The bot looks things up, does the work and then answers. This page is the reference. The short version is in the [handoff](../RGOS-HANDOFF.md#bots-with-tools).
+
+The setting is on by default. Set `RGOS_AGENT_TURNS=off` and restart to switch it all off.
+
+## Which turns get tools
+
+Only Claude and ChatGPT (the Codex CLI) can call tools. The first model in the turn's list must be one of them. Fallback then stays between those two. A turn that starts on Grok or Gemini answers with text as before.
+
+Ordinary direct, group, teammate and timed routine turns qualify. These stay text turns:
+
+- webhook runs, manual routine runs, `/brief` and `/browse` turns
+- image turns, page edits, team task runs, specialist teams, comparisons and dependent steps
+- a review that combines returned work
+- a turn that uses the owner's Mac (Noka)
+- a turn that only answers: an imported excerpt, a bot with an isolated library, or an open question card
+
+## The tools
+
+"Act" steps change something or may do so. "Read" steps look. A helper is a teammate who was asked during another bot's turn. A tool is listed only when its piece is installed and connected.
+
+| Tool | Kind | Available |
+| --- | --- | --- |
+| `computer_run` | act | Bot computer connected |
+| `file_read`, `file_list`, `file_search` | read | Bot computer connected |
+| `file_write` | act | Bot computer connected |
+| `knowledge_search` | read | A reference library is set up. Direct chats only, not helpers. The library's own reader and model rules still apply |
+| `chat_search` | read | Not helpers |
+| `team_list` | read | Always |
+| `ask_teammate` | act | Not helpers |
+| `tasks_list` | read | Team task board |
+| `task_create`, `task_update` | act | Team task board |
+| `apps_list`, `app_read` | read | Connected apps configured |
+| `gmail_draft` | act | Connected apps configured. Saves an unsent draft. It never sends |
+| `postiz_overview` | read | Postiz connected |
+| `postiz_post` | act | Postiz connected. Draft, schedule, post now or delete, up to 20 items |
+| `secrets_list` | read | Vault on. Names and approval flags, never values |
+| `routines_list` | read | Direct chats only, not helpers |
+| `routine_create`, `routine_pause` | act | Direct chats only, not helpers |
+| `request_approval` | act | Not helpers |
+
+Web search comes from the client itself. Claude has web search and web fetch. Codex has web search. The toolbox also defines `web_read`, but a tool turn does not list it.
+
+Only Claude and ChatGPT turns see these. Their client also gets nothing outside this list: see [tool turns](PROVIDERS.md#tool-turns).
+
+## Approvals
+
+By default bots act at once and report. Two things wait for a tap.
+
+### Spending and gated keys
+
+1. The briefing tells the bot to call `request_approval` before any purchase, subscription, payout or refund that is not ad spend. This rests on the model following it.
+2. A command that names a [gated key](VAULT.md#keys-in-bot-commands) does not run. The bot is told to call `request_approval` with the key names.
+3. The call saves a card on the reply: a one-line summary, details and key names. One card per reply. Text that looks like a key or password is refused.
+4. The bot ends its turn. **Approve** and **Dismiss** work once the reply has finished.
+5. **Approve** posts the fixed line "Approved." in the chat and starts one new turn for the bot that asked. That turn may use the named keys. The bot's own wording is never posted as yours.
+6. The grant is used up when that turn starts, even if the turn then fails. Ask again for another try.
+
+### The approvals switch
+
+**Settings → Ask me before bots post, schedule or use a key** is off by default. When on, three steps become cards instead of running:
+
+- `postiz_post`
+- `routine_create`
+- `computer_run` with any key
+
+The card shows the exact step. **Approve** runs that call as saved, with no new model turn. The card then shows done, failed or could not confirm. A helper cannot raise a card, so its held step is refused and reported back.
+
+Other act steps still run at once with the switch on, including commands without keys, file writes, Gmail drafts, task changes and pausing a routine. While the switch is on, the briefing drops the spending line. Gated keys still need a tap.
+
+### Pause all bots
+
+**Settings → Pause all bots** stops scheduled routines until you switch it off. Chat still answers, and bots still have their tools there. Press **Stop** to end a turn that is running.
+
+## Action trail and receipts
+
+Each step is saved in `agent_actions` and shown under the reply as "Did N things". A step is done, failed or unconfirmed.
+
+An act step writes its receipt before it starts: "Started …, not confirmed". The receipt is updated when the step returns. A crash in between leaves the unconfirmed line, shown as not having worked. A read is recorded after it returns. Web searches and fetches are recorded when they start.
+
+A turn records at most 500 steps. Steps beyond that still run but are not recorded. The chat shows the last 80 and the totals.
+
+## Teammates and slots
+
+`ask_teammate` posts "@Name request" in the chat and runs the teammate's turn while the asker waits. The answer comes back as the tool result. The teammate does not see the asker's conversation. It cannot ask anyone else or raise a card. One request has at most 10 jobs, the first turn included. If a teammate fails, the asker hears why and carries on.
+
+Only a few tool turns run at once: `RGOS_AGENT_SLOTS`, 1 to 8, default 2. Others wait for a place. A bot waiting on a teammate lends its place and takes one back afterwards.
+
+## Stop, failure and restart
+
+**Stop** closes the turn's bridge and aborts the tool in progress. Anything already sent stays sent. Postiz items not yet sent are marked not sent.
+
+If a model fails after any tool started, RGOS does not hand the request to another provider.
+
+- A turn that began an act step is not retried or paused for **Resume**. It ends with a note, and the trail shows what it did. Send the request again to carry on.
+- A turn that only looked things up can pause and resume as before.
+- The next turn in the chat is told what a failed or stopped turn had already done, so it checks first.
+
+After a worker restart, unfinished turns are paused with **Resume**, including turns that had acted. Helpers end with their asker and only the asker restarts. A resumed turn is told what it had already started and not to repeat it. That is an instruction to the model, so check the trail before resuming. A held step that was running during the restart shows "could not confirm" and is not run again.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| One turn, waiting on teammates included | 15 minutes |
+| Recorded steps per reply | 500 |
+| Steps shown per reply | 80 |
+| Jobs per request | 10 |
+| One command | 900 seconds at most, 120 by default |
+
+If the owner takes a model away from a bot while it works, its tools refuse to run further.

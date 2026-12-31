@@ -1,3 +1,19 @@
+# Computers
+
+Bots can have two different computers. Do not mix them up.
+
+| | Bot computer | Your own Mac |
+| --- | --- | --- |
+| Where | The server, as a separate service and user | The Mac you connect |
+| Used for | Shell commands and files in `/workspace` | Screen, mouse and keyboard |
+| Who starts it | Any bot, during a [tool turn](AGENTS-MODE.md) | Only your own message ("Use Noka to…") |
+
+# Bot computer
+
+The bots' own computer is the `rgos-computer` service on the server. Bots use it freely: they run commands, keep shared knowledge and skills and write their own notes. It has its own Unix user, cannot read the app's data and cannot reach the app. It can use the internet. Vault keys reach a command [by name](VAULT.md#keys-in-bot-commands).
+
+[Install, update and isolation](computer/README.md). Then set `RGOS_COMPUTER_SOCKET` for the worker. Without it, bots have no command or file tools.
+
 # Shared computer
 
 Each installation uses the server that runs its RGOS worker. Every bot uses that server automatically. Open **Computer** in the sidebar or **Bot computer** in a direct chat. Both views refresh every 15 seconds while visible. Use **Refresh computer** for a fresh reading.

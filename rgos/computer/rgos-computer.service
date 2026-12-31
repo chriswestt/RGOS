@@ -11,6 +11,8 @@ ExecStart=/opt/rgos/node/bin/node /opt/rgos/computer/server.mjs
 UMask=0027
 Restart=on-failure
 RestartSec=2
+# 78: commands could reach services on this server. Stay down until that is fixed.
+RestartPreventExitStatus=78
 MemoryMax=60%
 TasksMax=512
 CPUWeight=50

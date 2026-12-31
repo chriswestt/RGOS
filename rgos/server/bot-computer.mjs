@@ -90,6 +90,14 @@ export function createBotComputer({ socketPath, vault, request }) {
   if (!socketPath) return
   const send = request ?? post(socketPath)
 
+  // Every saved value of eight characters or more, in each spelling. Web addresses are settings, not secrets.
+  function everything() {
+    const env = {}
+    for (const { variable, value } of vault?.values?.() ?? [])
+      if (typeof value === 'string' && value.length >= 8 && !/^https:\/\//i.test(value)) env[variable] = value
+    return spellings(env)
+  }
+
   function secrets(keys, approved) {
     if (!Array.isArray(keys) || keys.length > 20 || !keys.every((k) => typeof k === 'string' && keyName.test(k)))
       throw Error('Keys must be a list of at most 20 Vault key names.')
@@ -126,18 +134,34 @@ export function createBotComputer({ socketPath, vault, request }) {
       throw Error(scrub(String(error?.message), hidden))
     }
     const { env: _, ...result } = reply
+    // The keys this command was given, then every other saved value.
+    const others = everything()
     for (const stream of ['stdout', 'stderr'])
-      result[stream] = scrub(result[stream], hidden, result.truncated)
+      result[stream] = scrub(scrub(result[stream], hidden, result.truncated), others, result.truncated)
     return result
   }
 
+  // A value that an earlier command left in a file must not come back
+  // through a later read, search or command either.
+  const clean = async (reply) => {
+    const hidden = everything()
+    const walk = (value) =>
+      typeof value === 'string'
+        ? scrub(value, hidden)
+        : Array.isArray(value)
+          ? value.map(walk)
+          : value && typeof value === 'object'
+            ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, walk(inner)]))
+            : value
+    return hidden.length ? walk(await reply) : reply
+  }
   return {
     health: (signal) => send('/health', {}, signal),
     run,
-    read: (input, signal) => send('/read', input, signal),
+    read: (input, signal) => clean(send('/read', input, signal)),
     write: (input, signal) => send('/write', input, signal),
-    list: (input, signal) => send('/list', input, signal),
-    search: (input, signal) => send('/search', input, signal),
+    list: (input, signal) => clean(send('/list', input, signal)),
+    search: (input, signal) => clean(send('/search', input, signal)),
     slug,
   }
 }

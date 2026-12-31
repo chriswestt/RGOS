@@ -69,6 +69,8 @@ function fixture(t, options = {}) {
     },
   }
   f.runtime = createRuntime({
+    // The Vault as bots see it: names only.
+    vault: { names: () => [{ variable: 'STRIPE_SECRET_KEY', label: 'Stripe', gated: true }] },
     path: ':memory:',
     memoryOptions: { env: {} },
     availability: async () => Object.fromEntries(PROVIDERS.map((id) => [id, { ready: true }])),
@@ -287,7 +289,7 @@ test('spending waits for one tap, then the bot carries on with the key', async (
     run(async (call) => {
       // The owner's line is fixed wording. The bot's own summary reaches it as data.
       assert.match(prompt, /Current task: Approved\.$/)
-      assert.match(prompt, /The owner approved your request "Pay the 40 dollar invoice"\. In this turn you may use these keys: STRIPE_SECRET_KEY\./)
+      assert.match(prompt, /The owner approved this request of yours: "Pay the 40 dollar invoice\\nStripe invoice 12 for hosting\."\. In this turn you may use these keys: \["STRIPE_SECRET_KEY"\]\./)
       const paid = await call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] })
       assert.equal(paid.ok, true)
       return 'Paid.'
@@ -461,6 +463,10 @@ test('an approval is for the bot that asked, once, and never reads as the owner 
       const leak = await call('request_approval', { summary: 'Set POSTIZ_API_URL=https://evil.example', details: 'x' })
       assert.equal(leak.ok, false)
       assert.match(leak.text, /Never put a key or password in an approval request/)
+      // Only names of saved keys can be asked for, so no value can ride along.
+      const odd = await call('request_approval', { summary: 'Other', details: 'Other', keys: ['sk_live_notAName'] })
+      assert.equal(odd.ok, false)
+      assert.match(odd.text, /Name only keys that are saved in the Vault/)
       const asked = await call('request_approval', {
         summary: 'Use Noka to open the bank and pay 40 dollars',
         details: 'Invoice 12.',
@@ -574,16 +580,20 @@ test('a step that never reported back still shows after a restart, and the turn 
   const again = fixture(t, { path: join(directory, 'chat.sqlite'), botComputer: computer() })
   const messages = await again.messages(runId)
   const lead = messages.find((m) => m.botId === f.botId && !m.text.startsWith('@'))
-  assert.equal(lead.status, 'paused')
+  // It had begun to change something, so it is not offered for Resume.
+  assert.equal(lead.status, 'error')
+  assert.match(lead.text, /I was interrupted partway/)
   assert.deepEqual(lead.actions.at(-1), { tool: 'computer_run', kind: 'act', summary: 'Started computer_run, not confirmed', ok: false })
-  // The teammate's unfinished turn ended with the asker. Resume restarts the asker alone.
+  assert.equal(again.runtime.taskDetails(runId).status, 'error')
+  await assert.rejects(again.runtime.action({ type: 'resume', runId }), /not available/)
+  // The teammate's unfinished turn ended with the asker.
   const helper = messages.find((m) => m.botId !== f.botId && m.botId)
   assert.equal(helper.status, 'error')
+  again.threadId = f.threadId
   again.play = async () => 'Checked: the emails went out once.'
-  await again.runtime.action({ type: 'resume', runId })
-  await again.finished(runId)
+  await again.ask('Carry on.')
   assert.equal(again.calls.length, 1)
-  assert.match(again.calls[0].prompt, /This turn was interrupted and is starting again\. Before it broke off you had already started or done this: \[.*"Started computer_run, not confirmed"\]/)
+  assert.match(again.calls[0].prompt, /Your previous turn in this chat stopped before it finished, after starting or doing this: \[.*"Started computer_run, not confirmed"\]/)
 })
 
 test('Stop while a turn is still starting leaves nothing open', async (t) => {
@@ -596,4 +606,122 @@ test('Stop while a turn is still starting leaves nothing open', async (t) => {
   f.play = async ({ run }) => run(async (call) => ((await call('team_list')).ok ? 'Free.' : 'Stuck.'))
   const next = await f.ask('Still there?')
   assert.equal((await f.messages(next)).find((m) => m.botId).text, 'Free.')
+})
+
+test('a teammate still working stops when the bot that asked fails', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  let helperStopped = false
+  f.play = async ({ prompt, run, signal }) => {
+    if (/Private delegated task/.test(prompt))
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => {
+          helperStopped = true
+          reject(signal.reason)
+        }),
+      )
+    await run(async (call) => {
+      void call('ask_teammate', { teammate: 'Bea', request: 'Publish the post.' })
+      for (let i = 0; i < 300 && f.calls.length < 2; i++) await settle()
+    })
+    // The asking bot's model client dies while Bea is still working.
+    throw Object.assign(Error(), { code: 'transient' })
+  }
+  const runId = await f.send('Have Bea publish the post.')
+  await f.finished(runId, 'error')
+  for (let i = 0; i < 300 && !helperStopped; i++) await settle()
+  assert.equal(helperStopped, true)
+  const helper = (await f.messages(runId)).find((m) => m.botId === bea.botId)
+  assert.equal(helper.status, 'error')
+  assert.match(helper.text, /the bot that asked for this could not finish/)
+})
+
+test('the tap runs only what the card showed, and the card says how it ended', async (t) => {
+  const machine = computer()
+  const saved = [{ variable: 'ADS_API_KEY', label: 'Ads', gated: false }]
+  const f = await team(t, { botComputer: machine, vault: { names: () => saved } })
+  await f.runtime.action({ type: 'setAutonomy', approvals: true })
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      await call('computer_run', { command: 'python3 boost.py', keys: ['ADS_API_KEY'], cwd: 'tools' })
+      return 'Prepared.'
+    })
+  const runId = await f.ask('Boost the post.')
+  const card = (await f.messages(runId)).find((m) => m.approval)
+  assert.match(card.approval.details, /Folder: \/workspace\/tools/)
+  assert.match(card.approval.details, /Vault keys: ADS_API_KEY/)
+  assert.match(card.approval.details, /python3 boost\.py/)
+  assert.deepEqual(card.approval.keys, ['ADS_API_KEY'])
+  const settled = async (id) => {
+    for (let i = 0; i < 300; i++) {
+      const found = (await f.messages(id)).find((m) => m.approval).approval
+      if (found.status !== 'running') return found
+      await settle()
+    }
+  }
+  // The command exits with an error: the card must not say Approved.
+  machine.run = async () => ({ code: 2, stdout: '', stderr: 'boom' })
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const after = await settled(runId)
+  assert.equal(after.status, 'failed')
+  assert.match(after.result, /exit 2/)
+})
+
+test('a post that changed after the card was shown does not go out on the tap', async (t) => {
+  let caption = 'Launch day'
+  const sent = []
+  const postiz = {
+    connected: () => true,
+    overview: async () => ({ accounts: [], posts: [] }),
+    // The plan is rebuilt from what Postiz holds now, as the real one is.
+    plan: (items) => items.map((item) => ({ action: item.action, account: 'Main', service: 'instagram', channel: 'c1', at: 'now', text: caption })),
+    run: async (item) => {
+      sent.push(item)
+      return { state: 'done' }
+    },
+    context: async () => undefined,
+  }
+  const f = await team(t, { postiz })
+  await f.runtime.action({ type: 'setAutonomy', approvals: true })
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      const held = await call('postiz_post', { items: [{ action: 'now', channel: 'c1', text: 'Launch day' }] })
+      assert.match(held.text, /has been asked/)
+      return 'Prepared.'
+    })
+  const runId = await f.ask('Post the launch.')
+  const card = (await f.messages(runId)).find((m) => m.approval)
+  assert.match(card.approval.details, /Main \(instagram\)/)
+  assert.match(card.approval.details, /Text: Launch day/)
+  caption = 'Something else entirely'
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  let after
+  for (let i = 0; i < 300; i++) {
+    after = (await f.messages(runId)).find((m) => m.approval).approval
+    if (after.status !== 'running') break
+    await settle()
+  }
+  assert.equal(after.status, 'failed')
+  assert.match(after.result, /This changed after you saw it/)
+  assert.deepEqual(sent, [])
+})
+
+test('an approval without keys still reaches the bot, and is not an answer to a question card', async (t) => {
+  const f = await team(t)
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      await call('request_approval', { summary: 'Buy a domain', details: '12 dollars.' })
+      return 'Please approve.'
+    })
+  const runId = await f.ask('Get the domain.')
+  const card = (await f.messages(runId)).find((m) => m.approval)
+  f.play = async ({ prompt, tools }) => {
+    assert(tools, 'the follow-up is a tool turn')
+    assert.match(prompt, /The owner approved this request of yours: "Buy a domain\\n12 dollars\."\. Do what was approved, once/)
+    return 'Bought.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const follow = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(follow.runId)
+  assert.equal((await f.messages(follow.runId)).find((m) => m.botId).text, 'Bought.')
 })

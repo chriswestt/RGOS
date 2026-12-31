@@ -136,14 +136,14 @@ function Autonomy({ autonomy, action }: { autonomy: NonNullable<Snapshot['autono
     <>
       <div className="rp-row">
         <span className="rp-grow">
-          Ask me before bots post, send or delete
+          Ask me before bots post, schedule or use a key
           <span className="rp-detail">
-            Off: bots act on their own and tell you what they did. Spending that is not ad spend always asks
-            first.
+            On: posts, new routines and commands that use a saved key wait for your tap. Off: bots act on
+            their own and tell you what they did. Spending that is not ad spend always asks first.
           </span>
         </span>
         <Switch
-          label="Ask me before bots post, send or delete"
+          label="Ask me before bots post, schedule or use a key"
           value={autonomy.approvals}
           disabled={busy}
           change={() => void change({ approvals: !autonomy.approvals })}

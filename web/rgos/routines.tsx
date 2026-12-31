@@ -187,9 +187,9 @@ function messageTargets(state: Snapshot, thread: Thread) {
     if (!target) continue
     if (!row.botId) target.request ??= row.id
     else if (row.botId === botIds[0]) {
-      // A teammate's assignment can appear after the bot's own reply.
-      const text = row.text.trim()
-      if (!text || /^@\S+\s/.test(text)) continue
+      // A teammate's assignment can appear after the bot's own reply. The
+      // server marks it, so a real answer that opens with a mention still counts.
+      if (!row.text.trim() || row.handoffTo) continue
       if (!target.answer || row.status === 'done') target.answer = row.id
     }
   }

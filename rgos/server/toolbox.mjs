@@ -166,7 +166,11 @@ async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 120, key
   const room = contentLimit - 1000 - Math.min(stderr.length, 15000)
   const body = ['stdout:', clip(stdout, room), ...(stderr ? ['stderr:', stderr] : [])]
   const ending = timedOut ? ' (timed out)' : code ? ` (exit ${code})` : ''
-  return done([...head, ...body].join('\n'), `Ran a script in ${folder}${ending}`)
+  return {
+    ...done([...head, ...body].join('\n'), `Ran a script in ${folder}${ending}`),
+    // The call worked. Whether the command did is a separate fact.
+    ...((timedOut || code) && { outcome: 'failed' }),
+  }
 }
 
 async function teamList(deps) {
@@ -329,7 +333,7 @@ async function postizPost(deps, ctx, args) {
       note: 'Do not send an item with state unknown again. Check postiz_overview or tell the owner.',
     }),
   }
-  return { ok: !failed, content, summary }
+  return { ok: !failed, content, summary, ...((failed || unknown) && { outcome: failed ? 'failed' : 'unknown' }) }
 }
 
 // The same plain message gmail-drafts.mjs builds. Its builder is not exported.
@@ -842,8 +846,9 @@ export function createToolbox(deps) {
   async function call(ctx, name, args) {
     const entry = table.get(name)
     const kind = entry?.kind ?? 'read'
-    const shape = ({ ok, content, summary }) => ({
+    const shape = ({ ok, content, summary, outcome }) => ({
       ok,
+      ...(outcome && { outcome }),
       content: clip(typeof content === 'string' ? content : (JSON.stringify(content) ?? ''), contentLimit),
       summary: summary.length > summaryLimit ? summary.slice(0, summaryLimit - 1) + '…' : summary,
       kind,

@@ -388,6 +388,21 @@ export function createRuntime({
     browse,
     attachments,
     secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
+    // A teammate asked in the middle of a turn stops when that turn is gone.
+    cancel(jobId) {
+      const item = active.get(jobId)
+      if (item) {
+        active.delete(jobId)
+        item.controller.abort()
+      }
+      const row = one("SELECT messageId FROM jobs WHERE id=? AND state IN ('queued','active')", jobId)
+      if (!row) return
+      write("UPDATE jobs SET state='done' WHERE id=?", jobId)
+      write(
+        "UPDATE messages SET status='error', text='Stopped, because the bot that asked for this could not finish.' WHERE id=? AND status='working'",
+        row.messageId,
+      )
+    },
     enabled: agentTurns,
     maxJobs: MAX_JOBS,
     slots: agentSlots,
@@ -957,6 +972,8 @@ export function createRuntime({
     job.specialists = specialists.has(job.runId)
     job.pageEdit = passages.isEdit(job.runId)
     job.manualRoutine = routines.isManual(job.runId) === true
+    // An approval card belongs to one try at a reply. This is a new try.
+    agents.reset(job.messageId)
     let result, failure, skipped, preview, source, session
     const tracking = activity.track(job)
     function progress(phase, provider, computer, note) {
@@ -1106,7 +1123,8 @@ export function createRuntime({
       const allowedSource =
         job.comparison && job.review
           ? (id) => job.scope.permitted(id) && job.comparison.models.every(job.scope.permitted)
-          : job.scope.permitted
+          : // Looked up each time: the scope is refreshed while the turn runs.
+            (id) => job.scope.permitted(id)
       const permitted = (id) => {
         if (!allowedSource(id) || (job.specialists && !specialists.valid(job.runId))) return false
         if (!job.sharedTitles) return true
@@ -1135,7 +1153,7 @@ export function createRuntime({
           asked: asked?.id,
           progress: (label) => progress('tool', source, undefined, label),
           // The owner can take a model away from a bot while it works.
-          allowed: () => !source || permitted(source),
+          allowed: () => !source || (permitted(source) && allowances.sameAccount(source, versions)),
         })
         if (closed || controller.signal.aborted) return
         // Only the clients that can call tools take this turn.
@@ -1616,6 +1634,8 @@ export function createRuntime({
       }
       if (
         !manualRoutine &&
+        // An approval follow-up is not the owner answering a question card.
+        !agents.internal(p.requestId) &&
         !t.group &&
         !previous &&
         !ids.length &&
@@ -1891,7 +1911,7 @@ export function createRuntime({
         }
       }
       // Typing “stop” must stop the mouse now, not wait in line behind it.
-      const holding = payload?.type === 'send' && computerLink?.holding()
+      const holding = payload?.type === 'send' && !generated && computerLink?.holding()
       if (
         holding &&
         /^(?:please )?(?:stop|cancel|abort|halt|wait|pause)(?: (?:it|now|that|please|noka|noca|skydive))*[.! ]*$/i.test(

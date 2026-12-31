@@ -1,8 +1,9 @@
 // The bots' computer: shell commands and workspace files, served on a unix socket by its own unix user.
 // Node built-ins only. The app passes just the keys requested for one command.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { connect, createServer as createNetServer } from 'node:net'
 import { createServer } from 'node:http'
 import { userInfo } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -121,6 +122,25 @@ export function linuxProcesses() {
   return rows
 }
 
+// True when this process can connect to a listener on 127.0.0.1, which the unit forbids.
+export async function loopbackReachable(timeoutMs = 1500) {
+  const probe = createNetServer((socket) => socket.destroy())
+  await new Promise((done, fail) => probe.once('error', fail).listen(0, '127.0.0.1', done))
+  try {
+    return await new Promise((done) => {
+      const socket = connect({ host: '127.0.0.1', port: probe.address().port })
+      const finish = (reached) => {
+        socket.destroy()
+        done(reached)
+      }
+      socket.setTimeout(timeoutMs, () => finish(false))
+      socket.once('connect', () => finish(true)).once('error', () => finish(false))
+    })
+  } finally {
+    probe.close()
+  }
+}
+
 // Never sweep an interactive user's processes in tests or manual runs.
 const dedicated = process.platform === 'linux' && process.getuid() !== 0 && userInfo().username === 'rgos-computer'
 
@@ -143,7 +163,9 @@ export function createComputer({
   const baseEnv = (home = workspace) => ({ PATH, HOME: home, LANG: 'C.UTF-8', TERM: 'dumb', WORKSPACE: workspace })
 
   async function clearLeftovers() {
-    if (!processes) return
+    // Only when nothing else runs: a command still working may rely on a
+    // background helper whose parent has already exited.
+    if (!processes || running.size) return
     // Take the snapshot and send the signals before another command can start.
     for (let pass = 0; pass < 20; pass++) {
       const live = Array.from(running, (child) => child.pid)
@@ -307,11 +329,18 @@ export function createComputer({
     const offset = integer(body.offset, 1, 1, Number.MAX_SAFE_INTEGER, 'offset')
     const limit = integer(body.limit, 400, 1, 2000, 'limit')
     const { root, path } = await confine(workspace, body.path)
-    const info = await stat(path)
-    // Pipes and devices would block or never end.
-    if (!info.isFile()) throw new Refuse('That is not a file.')
-    if (info.size > 5 * MB) throw new Refuse('That file is over 5 MB. Use a command to read part of it.')
-    const data = await readFile(path)
+    // Opened without waiting and checked on the open file itself, so a path
+    // swapped for a pipe in between can neither hang this nor be read.
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    let data
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) throw new Refuse('That is not a file.')
+      if (info.size > 5 * MB) throw new Refuse('That file is over 5 MB. Use a command to read part of it.')
+      data = await file.readFile()
+    } finally {
+      await file.close()
+    }
     if (data.includes(0)) throw new Refuse('That is a binary file, not text.')
     const all = data.toString('utf8').split('\n')
     if (all.at(-1) === '') all.pop()
@@ -334,7 +363,19 @@ export function createComputer({
     })
     if (info && !info.isFile()) throw new Refuse('That path is not a file.')
     await mkdir(dirname(path), { recursive: true })
-    await (append ? appendFile : writeFile)(path, content)
+    // Without waiting, for the same reason as reading. A pipe with no reader fails here.
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NONBLOCK | (append ? constants.O_APPEND : 0)
+    const file = await open(path, flags, 0o666).catch((error) => {
+      if (error.code === 'ENXIO') throw new Refuse('That path is not a file.')
+      throw error
+    })
+    try {
+      if (!(await file.stat()).isFile()) throw new Refuse('That path is not a file.')
+      if (!append) await file.truncate(0)
+      await file.writeFile(content)
+    } finally {
+      await file.close()
+    }
     return { path: relative(root, path), bytes }
   }
 
@@ -523,6 +564,12 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const socket = process.env.RGOS_COMPUTER_SOCKET_PATH || '/run/rgos-computer/exec.sock'
   const workspace = resolve(process.env.RGOS_WORKSPACE || '/var/lib/rgos-computer/workspace')
   mkdirSync(workspace, { recursive: true })
+  // Checked on every start, not only at installation: without this block a
+  // command could talk to the RGOS app, which trusts callers on this server.
+  if (dedicated && (await loopbackReachable())) {
+    console.error('Commands could reach services on this server. The bot computer will not start.')
+    process.exit(78)
+  }
   const server = createComputer({ workspace })
   if (process.env.LISTEN_FDS === '1' && process.env.LISTEN_PID === String(process.pid)) {
     server.listen({ fd: 3 })

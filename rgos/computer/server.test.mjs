@@ -257,7 +257,8 @@ test('an exclusive command waits its turn, runs alone and leaves no home behind'
     await assert.rejects(stat(home), { code: 'ENOENT' })
     assert.equal((await search).matches[0].text, 'done')
     assert.equal((await third).stdout, workspace + '\n')
-    assert.equal(scans, 4)
+    // The last sweep is skipped when the search is still running beside it.
+    assert.ok(scans === 3 || scans === 4, String(scans))
     assert.equal(await readOrder(), 'first\nend\nalone\ndone\nthird\n')
   } finally {
     server.killAll()

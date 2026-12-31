@@ -391,6 +391,11 @@ export function createVault({ directory, key, fetcher = fetch }) {
     load()
       .filter((r) => r.kind === 'env' && r.fields.variable)
       .map((r) => ({ variable: r.fields.variable, label: r.label, gated: isGated(r) }))
+  // For scrubbing inside this worker only. Never returned by the owner API or context().
+  const values = () =>
+    load()
+      .filter((r) => r.kind === 'env' && r.fields.variable && r.value)
+      .map((r) => ({ variable: r.fields.variable, value: r.value }))
   const containsSecret = (text) =>
     typeof text === 'string' &&
     load().some((row) => row.value?.length >= 8 && !isAddress(row.value) && text.includes(row.value))
@@ -401,6 +406,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
     secret,
     gated,
     names,
+    values,
     containsSecret,
     absorb: (text) => absorb(text, () => true),
   }

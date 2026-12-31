@@ -24,6 +24,8 @@ const categories = {
   env: { title: 'Env secrets', single: 'Env secret', icon: Terminal },
 }
 type Kind = keyof typeof categories
+// The names the server treats as able to move money, so a new key shows its real default.
+const spendingName = /^(?:STRIPE|COINBASE|PAYPAL|LINK|WISE|MERCURY|BREX|RAMP)_|^WHOP_(?!ADS)/i
 const kinds = Object.keys(categories) as Kind[]
 type Entry = {
   id: string
@@ -238,7 +240,7 @@ function Editor({
             <label className="vt-check">
               <input
                 type="checkbox"
-                checked={approval === 'ask'}
+                checked={approval ? approval === 'ask' : (item?.gated ?? spendingName.test(variable))}
                 onChange={(e) => approve(e.target.checked ? 'ask' : 'auto')}
                 aria-describedby="vt-approval-help"
               />{' '}
