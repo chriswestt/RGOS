@@ -125,7 +125,9 @@ export function sameScreen(first, second) {
 
 const fault = (code, message = code) => Object.assign(Error(message), { code })
 
-export function createController({ port, token, ca, resize = shrink, pause = sleep }) {
+const openItem = ({ app, url }) => run('/usr/bin/open', app ? ['-a', app] : [url], { timeout: 15000 })
+
+export function createController({ port, token, ca, resize = shrink, pause = sleep, open = openItem }) {
   function send(method, path, body, timeout = 35000) {
     return new Promise((resolve, reject) => {
       const payload = body && JSON.stringify(body)
@@ -231,6 +233,16 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
           state = await observe(shot.index, 'image/png')
           if (!sameScreen(shot.image, await picture(state))) return { changed: true }
         }
+      }
+      if (action.do === 'open') {
+        try {
+          await open(action)
+        } catch {
+          return { error: 'macOS could not open ' + (action.app ?? action.url) }
+        }
+        await pause(1200)
+        state = undefined
+        continue
       }
       const scale = {
         x: state.geometry.image_width_px / shot.width,

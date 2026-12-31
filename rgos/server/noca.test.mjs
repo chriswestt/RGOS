@@ -128,6 +128,12 @@ test('only known moves inside the screenshot are accepted, and secrets are never
     { do: 'hotkey', keys: ['command'] },
     { do: 'wait', seconds: 900 },
     { do: 'shell', command: 'ls' },
+    { do: 'open', app: '/bin/sh' },
+    { do: 'open', app: '-n' },
+    { do: 'open', app: 'Notes', url: 'https://example.com' },
+    { do: 'open', url: 'file:///etc/hosts' },
+    { do: 'open', url: 'x-apple.systempreferences:' },
+    { do: 'open', url: 'https://user:pass@example.com' },
     { do: 'type', text: '' },
     { do: 'type', text: 'password: hunter2-very-long' },
     null,
@@ -252,7 +258,7 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
     { stdio: 'ignore' },
   )
   // The published API returns the screen after each move with its own state.
-  const screen = { looks: 0, cursor: { x: 5, y: 5 }, actions: [], ready: true, status: 'dispatched', wander: 0 }
+  const screen = { looks: 0, opened: [], cursor: { x: 5, y: 5 }, actions: [], ready: true, status: 'dispatched', wander: 0 }
   let state = 0
   const mac = secureServer({ key: readFileSync(keyFile), cert: readFileSync(certFile) }, async (req, res) => {
     const send = (data, code = 200) => {
@@ -343,6 +349,7 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
         return plainPng(bytes).length && png(100, 50, false, screen.shade)
       },
       pause: () => new Promise((resolve) => setImmediate(resolve)),
+      open: async ({ app, url }) => screen.opened.push(app ?? url),
     })
     helper = serve({
       url, key, controller, signal: stop.signal, pause: () => new Promise((r) => setTimeout(r, 5)),
@@ -531,6 +538,10 @@ test('screenshots stay small and valid, and a group of moves needs one extra loo
   const light = lighten(wide)
   assert.equal(validateVisionPng(light), true)
   assert.equal(pixels(light).data[0], 136)
+  const opened = [`{"actions":[{"do":"open","app":"Calculator"},{"do":"open","url":"https://example.com"}]}`, '{"done":"ok"}']
+  const direct = await rig(t, { reply: async () => opened.shift() })
+  await direct.settled(await direct.send('Use Noka'))
+  assert.deepEqual(direct.screen.opened, ['Calculator', 'https://example.com/'])
   const moves = Array(4).fill('{"do":"key","key":"tab"}').join(',')
   const replies = [`{"actions":[${moves}]}`, '{"done":"ok"}']
   const app = await rig(t, { reply: async () => replies.shift() })
