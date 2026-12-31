@@ -1023,14 +1023,6 @@ export function Chat({
     quickStop(currentTasks.working[0], thread.id)
       ? currentTasks.working[0]
       : undefined
-  const inlineTask =
-    !jump &&
-    currentTasks?.working.length === 1 &&
-    !currentTasks.paused.length &&
-    !currentTasks.working[0].run.queued &&
-    visibleRows.at(-1)?.status === 'working'
-      ? visibleRows.at(-1)
-      : undefined
   // Treat an unqualified Stop as a local command only while work is running
   // here. Never redirect a reply, attachment, choice, targeted send or retry.
   const stopCommand =
@@ -1349,7 +1341,6 @@ export function Chat({
     reviewMail,
     connect,
     sendAgain: (id) => void sendAgain(id),
-    showTasks: () => showTasks(true),
     reply: (id) => changeReply(id),
   })
 
@@ -1973,6 +1964,12 @@ export function Chat({
                 <Link2 />
                 Copy private link
               </Menu.Item>
+              {!!currentTasks?.working.length && (
+                <Menu.Item onClick={() => showTasks(true)}>
+                  <ListChecks />
+                  Current tasks
+                </Menu.Item>
+              )}
               <Menu.Item onClick={find}>
                 <Search />
                 Find in chat
@@ -2221,7 +2218,6 @@ export function Chat({
                     expanded={inlinePages.has(m.id)}
                     reacting={reactionId === m.id}
                     copied={copyId === m.id}
-                    tools={inlineTask?.id === m.id ? (singleTask?.run.id ?? '') : undefined}
                     pending={pending}
                     quiet={!listening && !voicePrompt}
                     appsBusy={!!m.appRequest && appsBusy}
@@ -2563,14 +2559,11 @@ export function Chat({
             <CurrentTasks
               open={tasksOpen}
               show={showTasks}
-              single={singleTask}
-              inline={!!inlineTask}
               group={currentTasks}
               state={state}
               thread={thread}
               inspect={(id) => inspect({ id })}
               jump={(id) => select(thread.id, { id, fromPanel: true })}
-              stop={(id) => act('stop', id)}
             />
             {error && (
               <p className="compose-error" role="alert">

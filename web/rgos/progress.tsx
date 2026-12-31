@@ -1,5 +1,5 @@
 import { Clock3 } from 'lucide-react'
-import { names, type Bot, type Message } from './client'
+import type { Bot, Message } from './client'
 import { useLiveAnswer } from './live-answer'
 import { Avatar } from './marks'
 import './progress.css'
@@ -38,18 +38,12 @@ export function LiveDraft({ message }: { message?: Message }) {
   ) : null
 }
 
-export function Working({ message, bot, inspect }: { message: Message; bot?: Bot; inspect: () => void }) {
-  const { progress, queued } = message
-  const label = queued ? 'Queued' : progressCopy(progress)
-  const provider = progress?.provider ? names[progress.provider] : ''
-  const model = progress?.fallback && provider ? 'Switched to ' + provider : provider
+export function Working({ queued, bot }: { queued?: boolean; bot?: Bot }) {
   return (
-    <button
-      type="button"
+    <div
       className="working live-task"
-      onClick={inspect}
-      aria-label="View task activity"
-      aria-description={[bot?.name, label, model].filter(Boolean).join(' · ')}
+      role="status"
+      aria-label={queued ? 'Queued' : (bot?.name ?? 'Bot') + ' is typing'}
     >
       {!queued && bot && <Avatar bot={bot} size={26} />}
       {queued ? (
@@ -61,7 +55,6 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
           <i />
         </span>
       )}
-      {!queued && progress?.phase === 'tool' && <span className="task-note">{label}</span>}
-    </button>
+    </div>
   )
 }

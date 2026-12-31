@@ -1,4 +1,4 @@
-// A stubbed host: what a bot did, the live tool line, a spending approval, the two
+// A stubbed host: what a bot did, the quiet typing indicator, a spending approval, the two
 // autonomy switches and the key setting. Nothing reaches a model or an app.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -53,7 +53,7 @@ const asking = exchange('Renew the plan', {
     keys: ['STRIPE_API_KEY'],
   },
 })
-exchange('Find the news', { progress: { phase: 'tool', note: 'Searching the web', started: Date.now() } }, 'working')
+exchange('Find the news', { progress: { phase: 'tool', note: 'Running a command', started: Date.now() } }, 'working')
 
 const listeners = new Set()
 const notify = () => listeners.forEach((listener) => listener())
@@ -140,7 +140,12 @@ try {
   await page.keyboard.press('Space')
   await expect(list).toBeHidden()
 
-  await expect(page.locator('.live-task')).toContainText('Searching the web…')
+  const typing = page.locator('.live-task')
+  await expect(typing.locator('.avatar + .task-pulse i')).toHaveCount(3)
+  await expect(typing.locator(':scope > *')).toHaveCount(2)
+  await expect(typing).toHaveAccessibleName(/is typing$/)
+  await expect(page.getByRole('log')).not.toContainText('Running a command')
+  await expect(page.locator('.is-typing button, .ct-controls')).toHaveCount(0)
 
   const card = page.getByRole('region', { name: 'Approval request' })
   await expect(card).toContainText('Pay the $29 renewal')
@@ -241,7 +246,7 @@ try {
 
   assert.deepEqual(errors, [])
   console.log(
-    'PASS: ' + (wk ? 'WebKit' : 'Chrome') + ' activity trail, tool line, approval, autonomy and key setting.',
+    'PASS: ' + (wk ? 'WebKit' : 'Chrome') + ' activity trail, quiet tool progress, approval, autonomy and key setting.',
   )
 } finally {
   await browser?.close()

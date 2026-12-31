@@ -50,11 +50,3 @@
     min-height: 44px;
   }
 }
-
-/* What a tool is doing right now, in words beside the dots. */
-.live-task .task-note {
-  min-width: 0;
-  font-size: 13px;
-  text-align: start;
-  overflow-wrap: anywhere;
-}

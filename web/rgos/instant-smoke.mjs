@@ -193,12 +193,16 @@ try {
   void next((route) =>
     refusal.promise.then(() => route.fulfill({ status: 400, json: { error: 'Run is not available.' } })),
   )
-  await button('Stop task').first().click()
+  await expect(button('Stop task')).toHaveCount(0)
+  await field.fill('stop')
+  await field.press('Enter')
   await expect(working).toHaveCount(0, { timeout: 500 })
   refusal.resolve()
   await expect(page.locator('.compose-error')).toContainText('Run is not available.')
   await expect(working).toHaveCount(1)
-  await button('Stop task').first().click()
+  await expect(button('Stop task')).toHaveCount(0)
+  await field.fill('stop')
+  await field.press('Enter')
   await expect(working).toHaveCount(0)
   await expect
     .poll(async () => (await runtime.snapshot()).runs.at(-1).status)

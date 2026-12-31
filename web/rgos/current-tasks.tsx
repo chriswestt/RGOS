@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Activity, ArrowUpRight, ChevronRight, Clock3, ListChecks, Pause, Square } from 'lucide-react'
+import { Activity, ArrowUpRight, ChevronRight, Clock3, ListChecks, Pause } from 'lucide-react'
 import type { Snapshot, Thread } from './client'
 import { Avatar } from './marks'
 import { progressCopy } from './progress'
@@ -8,16 +8,13 @@ import { taskLabels, type CurrentTask, type Group } from './task-index'
 import './current-tasks.css'
 
 type Props = {
-  inline: boolean
   group?: Group
   open: boolean
   show: (open: boolean) => void
-  single?: CurrentTask
   state: Snapshot
   thread: Thread
   inspect: (id: string) => void
   jump: (id: string) => void
-  stop: (id: string) => void
 }
 
 const clock = new Intl.DateTimeFormat(undefined, {
@@ -28,16 +25,13 @@ const clock = new Intl.DateTimeFormat(undefined, {
 })
 
 export function CurrentTasks({
-  inline,
   group,
   open,
   show,
-  single,
   state,
   thread,
   inspect,
   jump,
-  stop,
 }: Props) {
   const launcher = useRef<HTMLButtonElement>(null)
   const paused = group?.paused ?? []
@@ -149,7 +143,7 @@ export function CurrentTasks({
 
   return (
     <>
-      {!!total && !inline && (
+      {!!paused.length && !pending.length && (
         <div className="ct-controls">
           <button
             type="button"
@@ -167,17 +161,6 @@ export function CurrentTasks({
             {!!paused.length && <span>{paused.length} paused</span>}
             <ChevronRight size={14} />
           </button>
-          {single && (
-            <button
-              type="button"
-              className="pill stop-task"
-              key={single.run.id}
-              onClick={() => stop(single.run.id)}
-            >
-              <Square size={10} />
-              Stop task
-            </button>
-          )}
         </div>
       )}
       {open && (

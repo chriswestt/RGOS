@@ -1454,11 +1454,8 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
 .compose-error {
   color: var(--danger);
 }
-.jump,
-.stop-task {
-  margin: 0 auto 7px;
-}
 .jump {
+  margin: 0 auto 7px;
   position: absolute;
   bottom: calc(100% + 9px);
   left: 50%;
@@ -1660,18 +1657,15 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
   }
 }
 
-button.receipt,
-button.working {
+button.receipt {
   text-align: left;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-button.receipt:hover,
-button.working:hover {
+button.receipt:hover {
   color: var(--text);
 }
-button.receipt svg,
-button.working svg {
+button.receipt svg {
   flex: none;
 }
 button.original-request {
