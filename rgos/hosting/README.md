@@ -118,7 +118,7 @@ Build a separate, private full-text index from reviewed documents. Run `node hos
 
 Set `RGOS_LIBRARY_FILE` to the absolute path on the worker and restart it. Check the source count in Bot settings. Use a directory readable only by the worker and administrator. The index and original inputs are sensitive plaintext. Exclude credentials and keep all personal files outside Git. Back these files up separately.
 
-Only direct requests with a permitted model list can retrieve matching text. Up to four excerpts can go to the answering provider. The optional isolated setting disables incoming and outgoing handoffs and restricts the bot to its direct chat. Use distinct scopes for confidential material. Treat answers and their downstream copies as sensitive even after replacing or removing the index. Rebuild after changing permissions or deleting a bot.
+Only direct requests with a permitted model list can retrieve matching text. Up to six excerpts can go to the answering provider. The optional isolated setting disables incoming and outgoing handoffs and restricts the bot to its direct chat. Use distinct scopes for confidential material. Treat answers and their downstream copies as sensitive even after replacing or removing the index. Rebuild after changing permissions or deleting a bot.
 
 ### Public pages on a dedicated Linux host
 
