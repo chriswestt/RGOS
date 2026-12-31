@@ -43,6 +43,13 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
     const id = window.setTimeout(() => setPatient(true), Math.max(0, since + 8000 - Date.now()))
     return () => window.clearTimeout(id)
   }, [since])
+  const [seconds, tick] = useState(0)
+  useEffect(() => {
+    const count = () => tick(Math.max(0, Math.floor((Date.now() - message.createdAt) / 1000)))
+    count()
+    const id = window.setInterval(count, 1000)
+    return () => window.clearInterval(id)
+  }, [message.createdAt])
   const label = queued ? 'Queued for ' + (bot?.name ?? 'reply') : progressCopy(progress)
   const provider = progress?.provider ? names[progress.provider] : ''
   const update = queued
@@ -51,7 +58,7 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
       ? 'Switched to ' + provider
       : patient && progress && progress.phase !== 'answer'
         ? label
-        : ''
+        : (bot?.name ?? 'Your bot') + (progress ? ' is thinking…' : ' got your message…')
   return (
     <button
       type="button"
@@ -71,7 +78,12 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
           <i />
         </span>
       )}
-      {update && <small>{update}</small>}
+      {update && (
+        <small>
+          {update}
+          {!queued && seconds >= 5 && <span aria-hidden="true"> {seconds}s</span>}
+        </small>
+      )}
     </button>
   )
 }

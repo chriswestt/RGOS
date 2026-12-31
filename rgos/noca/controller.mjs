@@ -6,12 +6,12 @@ import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { inflateSync } from 'node:zlib'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 const run = promisify(execFile)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// Bots receive a plain 8-bit PNG up to 1440 pixels wide. Drop color profiles,
+// Bots receive a plain 8-bit PNG up to 1280 pixels wide. Drop color profiles,
 // timestamps and any other metadata chunks the screenshot tools add.
 export function plainPng(bytes) {
   const parts = [bytes.subarray(0, 8)]
@@ -29,10 +29,10 @@ export async function shrink(bytes, limit = 3.7 * 1024 * 1024) {
     const source = join(directory, 'in.png')
     const target = join(directory, 'out.png')
     await writeFile(source, bytes, { mode: 0o600 })
-    for (const edge of [1440, 1200, 960]) {
+    for (const edge of [1280, 1120, 960]) {
       const longest = Math.max(bytes.readUInt32BE(16), bytes.readUInt32BE(20))
       await run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', String(Math.min(edge, longest)), source, '--out', target])
-      const image = plainPng(await readFile(target))
+      const image = lighten(plainPng(await readFile(target)))
       if (image.length <= limit) return image
     }
     throw Error('The screenshot is too large.')
@@ -76,6 +76,36 @@ export function pixels(png) {
     }
   }
   return { width, height, size, data }
+}
+// Each move uploads one picture, so keep it small. Fewer shades compress far
+// better, and text and buttons stay just as readable.
+export function lighten(png) {
+  const { width, height, size, data } = pixels(png)
+  const stride = width * 3
+  const raw = Buffer.alloc((stride + 1) * height)
+  for (let y = 0, from = 0; y < height; y++) {
+    let to = y * (stride + 1) + 1
+    for (let x = 0; x < width; x++, from += size)
+      for (let c = 0; c < 3; c++) raw[to++] = Math.round(data[from + c] / 17) * 17
+  }
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(12 + body.length)
+    out.writeUInt32BE(body.length)
+    out.write(type, 4, 'latin1')
+    body.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)), 8 + body.length)
+    return out
+  }
+  const head = Buffer.alloc(13)
+  head.writeUInt32BE(width)
+  head.writeUInt32BE(height, 4)
+  head.set([8, 2], 8)
+  return Buffer.concat([
+    png.subarray(0, 8),
+    chunk('IHDR', head),
+    chunk('IDAT', deflateSync(raw, { level: 7 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
 }
 // A pointer, a blinking caret or the clock is far below one percent. A new
 // window, page or menu is above it.
@@ -163,7 +193,7 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
   }
 
   // Wait for a still pointer, so a bot never fights the owner for the mouse.
-  async function settle({ tries = 20, still = 4 } = {}) {
+  async function settle({ tries = 12, still = 2 } = {}) {
     screens ??= (await send('GET', '/screenshot/screen')).displays
     let before,
       calm = 0
@@ -172,7 +202,7 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
       calm = before && !apart(before, now) ? calm + 1 : 0
       if (calm >= still) return { quiet: true }
       before = now
-      await pause(400)
+      await pause(150)
     }
     return { quiet: false }
   }
@@ -180,24 +210,28 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
   async function act({ actions }) {
     if (!shot) throw fault('refused', 'Take a screenshot first.')
     const focused = { focused: true }
-    let first = true
+    // Every move returns the screen right after it. Build the next move on that
+    // state, so only the first one needs an extra look.
+    let state
     for (const action of actions) {
       if (action.do === 'wait') {
         await pause(action.seconds * 1000)
+        state = undefined
         continue
       }
       // Observations expire after 30 seconds, less than a bot may think. Take
       // a fresh one, and use it to notice whether the owner moved the mouse.
-      let state = await observe(shot.index)
-      if (first && apart(shot.cursor, cursor(state))) {
-        // The pointer drifted while the bot was thinking. That is fine once it
-        // rests and the screen still looks the way the bot saw it.
-        if (!(await settle({ tries: 12, still: 2 })).quiet) return { moved: true }
-        state = await observe(shot.index, 'image/png')
-        if (!sameScreen(shot.image, await picture(state))) return { changed: true }
+      if (!state) {
+        state = await observe(shot.index)
+        if (shot.after ? apart(shot.after, cursor(state)) : apart(shot.cursor, cursor(state))) {
+          if (shot.after) return { moved: true, partly: true }
+          // The pointer drifted while the bot was thinking. That is fine once
+          // it rests and the screen still looks the way the bot saw it.
+          if (!(await settle({ tries: 8 })).quiet) return { moved: true }
+          state = await observe(shot.index, 'image/png')
+          if (!sameScreen(shot.image, await picture(state))) return { changed: true }
+        }
       }
-      if (!first && apart(shot.after, cursor(state))) return { moved: true, partly: true }
-      first = false
       const scale = {
         x: state.geometry.image_width_px / shot.width,
         y: state.geometry.image_height_px / shot.height,
@@ -224,9 +258,15 @@ export function createController({ port, token, ca, resize = shrink, pause = sle
       // Never repeat an uncertain move. The bot looks at the screen instead.
       if (outcome.execution.status !== 'dispatched')
         return { error: kind + ' was ' + outcome.execution.status + '. ' + (outcome.error?.message ?? '') }
-      shot.after = cursor(await observe(shot.index))
+      const next = report.final_successor
+      state = next?.visual && {
+        header: { state_id: next.state_id },
+        geometry: next.visual.geometry,
+        cursor: next.visual.cursor,
+      }
+      shot.after = cursor(state ?? (await observe(shot.index)))
     }
-    await pause(700)
+    await pause(400)
     return {}
   }
 

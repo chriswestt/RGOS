@@ -283,6 +283,8 @@ export function claudeVisionInspector() {
     }
     if (event.session_id !== session) return false
     if (event.type === 'rate_limit_event') return true
+    // A bare count of thinking tokens, sent whenever Claude reasons first.
+    if (event.type === 'system' && event.subtype === 'thinking_tokens') return true
     if (event.type === 'assistant') {
       const content = event.message?.content
       return (

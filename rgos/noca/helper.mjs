@@ -69,7 +69,7 @@ export async function serve({ url, key, controller, notice, restart, signal, pau
       let reply
       try {
         const work = {
-          begin: async () => (notice?.start(command.name), controller.reset(), controller.settle()),
+          begin: async () => (notice?.start(command.name), controller.reset(), {}),
           end: async () => (notice?.stop(), {}),
           capture: () => controller.capture(command),
           settle: () => controller.settle(),

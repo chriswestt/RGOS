@@ -392,6 +392,14 @@ try {
   })
   await expect(field).toHaveValue('')
   await expect(btn('Stop dictation')).toBeVisible()
+  // The owner can see that RGOS hears them before the words are final.
+  const hearing = page.locator('.listening-now')
+  await expect(hearing).toContainText('Listening… speak now')
+  await page.evaluate(() =>
+    window.voice.onresult({ results: [Object.assign([{ transcript: 'book the' }], { isFinal: false })] }),
+  )
+  await expect(hearing).toContainText('“book the”')
+  await expect(field).toHaveValue('')
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
   await expect(btn('Dictate message')).toBeVisible()
   await btn('Dictate message').click()

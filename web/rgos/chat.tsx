@@ -181,9 +181,10 @@ type Dictation = {
   abort: () => void
   stop: () => void
   lang: string
+  interimResults: boolean
   onend: () => void
   onerror: () => void
-  onresult: (e: { results: { 0: { 0: { transcript: string } } } }) => void
+  onresult: (e: { results: { 0: { 0: { transcript: string }; isFinal?: boolean } } }) => void
 }
 const speech = window as unknown as {
   SpeechRecognition?: new () => Dictation
@@ -566,6 +567,8 @@ export function Chat({
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
   const [listening, listen] = useState(false)
   const [voicePrompt, askVoice] = useState(false)
+  // Words the browser is still working out. They join the draft once settled.
+  const [heard, hear] = useState('')
   const unconfirmedSend =
     draft?.outgoing?.payload ===
     submission(thread.id, { text, files, replyTo, quoteRange, target, model, comparison }).key
@@ -937,9 +940,11 @@ export function Chat({
     if (!speech) return setError(failure)
     recognizer.current = speech
     speech.lang = navigator.language
+    speech.interimResults = true
     speech.onend = () => {
       if (recognizer.current !== speech) return
       listen(false)
+      hear('')
       recognizer.current = null
     }
     speech.onerror = () => {
@@ -955,11 +960,15 @@ export function Chat({
     speech.onresult = (e) => {
       if (recognizer.current !== speech || document.hidden) return
       const words = e.results[0]?.[0]?.transcript
-      if (typeof words === 'string' && words.trim())
+      if (typeof words !== 'string') return
+      if (e.results[0].isFinal === false) return hear(words)
+      hear('')
+      if (words.trim())
         setText((current) => (current + (current ? ' ' : '') + words).slice(0, 16000))
     }
     try {
       setError('')
+      hear('')
       listen(true)
       speech.start()
     } catch {
@@ -2992,6 +3001,15 @@ export function Chat({
               }}
             />
             {player}
+            {listening && (
+              <div className="voice-notice listening-now" role="status">
+                <Mic size={17} />
+                <span>{heard ? '“' + heard + '”' : 'Listening… speak now'}</span>
+                <button type="button" className="pill" onClick={dictate}>
+                  Done
+                </button>
+              </div>
+            )}
             {voicePrompt && (
               <div className="voice-notice">
                 <Mic size={17} />

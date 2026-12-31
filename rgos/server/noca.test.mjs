@@ -12,8 +12,8 @@ import { createApp } from './http.mjs'
 import { createComputerLink } from './noca.mjs'
 import { computerRequest, operate, parsePlan } from './noca-task.mjs'
 import { createRuntime } from './runtime.mjs'
-import { validateVisionPng } from './vision.mjs'
-import { createController, plainPng, sameScreen, shrink } from '../noca/controller.mjs'
+import { claudeVisionInspector, validateVisionPng } from './vision.mjs'
+import { createController, lighten, pixels, plainPng, sameScreen, shrink } from '../noca/controller.mjs'
 import { post, serve } from '../noca/helper.mjs'
 import { plist, prepare } from '../noca/install.mjs'
 
@@ -251,7 +251,8 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
       '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', keyFile, '-out', certFile],
     { stdio: 'ignore' },
   )
-  const screen = { cursor: { x: 5, y: 5 }, actions: [], ready: true, status: 'dispatched', wander: 0 }
+  // The published API returns the screen after each move with its own state.
+  const screen = { looks: 0, cursor: { x: 5, y: 5 }, actions: [], ready: true, status: 'dispatched', wander: 0 }
   let state = 0
   const mac = secureServer({ key: readFileSync(keyFile), cert: readFileSync(certFile) }, async (req, res) => {
     const send = (data, code = 200) => {
@@ -264,6 +265,7 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
     if (url.pathname === '/screenshot/screen')
       return send({ displays: [{ display_id: 'side', primary: false }, { display_id: 'main', primary: true }] })
     if (url.pathname === '/screenshot/') {
+      screen.looks++
       if (screen.wander-- > 0) screen.cursor = { x: screen.cursor.x + 40, y: 5 }
       return send({
         state: {
@@ -281,7 +283,16 @@ async function rig(t, { reply, order = ['claude'], link: connect = true } = {}) 
     assert.equal(state_id, 'state_' + String(state).padStart(4, '0'), 'acts on a fresh observation')
     screen.actions.push(...actions)
     if (actions[0].target?.point) screen.cursor = { x: actions[0].target.point.x, y: actions[0].target.point.y }
-    send({ results: [{ execution: { status: screen.status } }] })
+    send({
+      results: [{ execution: { status: screen.status } }],
+      final_successor: {
+        state_id: 'state_' + String(++state).padStart(4, '0'),
+        visual: {
+          geometry: { image_width_px: 200, image_height_px: 100 },
+          cursor: { cursor_position_desktop_px: { ...screen.cursor } },
+        },
+      },
+    })
   })
   mac.listen(0, '127.0.0.1')
   await once(mac, 'listening')
@@ -472,6 +483,58 @@ test('a refused move is reported to the bot and never repeated blindly', async (
   assert.equal((await app.settled(await app.send('Use Noka'))).text, 'Could not')
   assert.equal(app.screen.actions.length, 1)
   assert.match(app.prompts[1].prompt, /failed: click was refused/)
+})
+
+test('a thinking count is not a refusal, and tools still are', () => {
+  const start = () => {
+    const see = claudeVisionInspector()
+    const init = { type: 'system', subtype: 'init', session_id: 's', apiKeySource: 'none', tools: [], mcp_servers: [] }
+    assert.equal(see(init, 0), true)
+    return see
+  }
+  assert.equal(start()({ type: 'system', subtype: 'thinking_tokens', session_id: 's' }, 1), true)
+  assert.equal(start()({ type: 'system', subtype: 'thinking_tokens', session_id: 'other' }, 1), false)
+  assert.equal(start()({ type: 'system', subtype: 'hook_started', session_id: 's' }, 1), false)
+  assert.equal(
+    start()({ type: 'assistant', session_id: 's', message: { content: [{ type: 'tool_use' }] } }, 1),
+    false,
+  )
+})
+
+test('one lost answer is retried, a refusal is not, and the bot remembers what went wrong', async (t) => {
+  let codes = ['failed']
+  const app = await rig(t, {
+    reply: async (n, hooks) => {
+      if (!hooks.images) return 'I was opening the form when it stopped.'
+      const code = codes.shift()
+      if (code) throw Object.assign(Error(), { code })
+      return codes.length ? '{"note":"Opening the form","actions":[{"do":"key","key":"tab"}]}' : '{"done":"Finished"}'
+    },
+  })
+  assert.equal((await app.settled(await app.send('Use Noka'))).text, 'Finished')
+  codes = ['', 'denied', 'denied']
+  const before = app.prompts.length
+  const failed = await app.settled(await app.send('Use Noka to fill in the form'))
+  assert.equal(failed.status, 'error')
+  assert.match(failed.text, /partway through using your computer \(last step: Opening the form\)/)
+  assert.equal(app.prompts.length - before, 2)
+  await app.settled(await app.send('What just happened?'))
+  assert.match(app.prompts.at(-1).prompt, /did not finish.*fill in the form.*Opening the form/)
+  await app.settled(await app.send('Thanks'))
+  assert.doesNotMatch(app.prompts.at(-1).prompt, /did not finish/)
+})
+
+test('screenshots stay small and valid, and a group of moves needs one extra look', async (t) => {
+  const wide = png(320, 200, false, 137)
+  const light = lighten(wide)
+  assert.equal(validateVisionPng(light), true)
+  assert.equal(pixels(light).data[0], 136)
+  const moves = Array(4).fill('{"do":"key","key":"tab"}').join(',')
+  const replies = [`{"actions":[${moves}]}`, '{"done":"ok"}']
+  const app = await rig(t, { reply: async () => replies.shift() })
+  await app.settled(await app.send('Use Noka'))
+  assert.equal(app.screen.actions.length, 4)
+  assert.equal(app.screen.looks, 3, 'two screenshots and one check before the first move')
 })
 
 test('a drifting pointer is fine, a changed screen or a moving hand is not', async (t) => {

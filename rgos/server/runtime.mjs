@@ -459,6 +459,24 @@ export function createRuntime({
     if (pending) job.evidence.push(pending.id)
     if (job.comparison)
       job.sourceIds = [...history.map((m) => m.id), ...job.evidence, quoted?.id].filter(Boolean)
+    // Unfinished requests are not evidence, so recall leaves them out. Without
+    // this, “what just happened?” right after one makes no sense to the bot.
+    const stumble =
+      !job.parent && !job.review && !job.sequence && !job.reference &&
+      one(
+        `SELECT r.id,r.status,o.text AS request,a.text AS outcome FROM runs r
+        JOIN messages o ON o.runId=r.id AND o.botId IS NULL
+        JOIN messages a ON a.runId=r.id AND a.botId IS NOT NULL AND a.threadId=r.threadId
+        WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?)
+        ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
+        job.threadId,
+        job.runId,
+      )
+    const unfinished =
+      stumble && ['error', 'stopped', 'paused'].includes(stumble.status) && allowed(stumble.id) &&
+      !reference.test(stumble.request)
+        ? stumble
+        : undefined
     const reviews = job.comparison
       ? comparisons.reviews(job)
       : (job.sequence?.results ??
@@ -560,6 +578,10 @@ export function createRuntime({
         : '',
       'Earlier same-chat owner messages: ' + JSON.stringify(evidence),
       'Recent messages: ' + JSON.stringify(history),
+      unfinished
+        ? 'The owner’s previous request in this chat did not finish. If they ask what happened, explain this plainly: ' +
+          JSON.stringify({ request: unfinished.request.slice(0, 2000), status: unfinished.status, shown: unfinished.outcome.slice(0, 1000) })
+        : '',
       'Returned work: ' +
         JSON.stringify(
           reviews.map((r) => ({ ...r, text: r.text.slice(0, Math.floor(32000 / reviews.length)) })),
@@ -785,15 +807,21 @@ export function createRuntime({
         session,
         signal,
         secret: containsSecret,
-        show: (computer) => progress('computer', provider, computer),
+        show(computer) {
+          if (computer.note) job.lastMove = computer.note
+          progress('computer', provider, computer)
+        },
         async think(prompt, image) {
-          const reply = await allowances.run(
-            [provider],
-            prompt,
-            { signal, permitted, images: [image], quick: true },
-            versions,
-          )
-          return reply.text
+          const ask = () =>
+            allowances.run([provider], prompt, { signal, permitted, images: [image], quick: true }, versions)
+          try {
+            return (await ask()).text
+          } catch (error) {
+            // One dropped answer should not end a task halfway. A refusal,
+            // a limit or Stop is final. Nothing has been clicked for this step.
+            if (signal.aborted || !['failed', 'transient'].includes(error?.code)) throw error
+            return (await ask()).text
+          }
         },
       })
       return { provider, text: JSON.stringify({ text }) }
@@ -1024,6 +1052,10 @@ export function createRuntime({
         ].includes(failure) || (Object.hasOwn(computerNotes, failure) && !computerEnds.includes(failure))
         const note = Object.hasOwn(computerNotes, failure)
           ? computerNotes[failure]
+          : job.computer && ['failed', 'denied', 'transient'].includes(failure)
+            ? `I had to stop partway through using your computer${job.lastMove ? ' (last step: ' + job.lastMove + ')' : ''}. ` +
+              (failure === 'denied' ? 'The AI declined that step.' : 'The AI didn’t answer.') +
+              (pause ? ' Choose Resume to carry on.' : ' Send it again to retry.')
           : failure === 'profile_changed'
             ? 'A specialist’s profile changed. Review the new team and send a fresh brief.'
             : failure === 'board_changed'
