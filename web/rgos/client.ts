@@ -27,6 +27,7 @@ export type Thread = {
 type State = 'working' | 'paused' | 'error' | 'done' | 'stopped'
 export type Comparison = { models: Model[]; writer?: Model }
 export type Run = {
+  routineId?: string
   alertTargets?: { botId?: string; messageId?: string }[]
   boardTask?: { sync: 'pending' | 'synced' | 'check'; started: boolean }
   queued?: true

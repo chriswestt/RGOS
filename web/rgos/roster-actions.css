@@ -33,12 +33,12 @@
   right: -1px;
 }
 .expanded .rs-hidden .chat-link {
-  padding-right: 74px;
+  padding-right: 44px;
 }
 .rs-hidden .rs-unhide {
   position: absolute;
   top: 14px;
-  right: 38px;
+  right: 4px;
   width: 34px;
   height: 34px;
   color: var(--muted);

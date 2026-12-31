@@ -476,18 +476,6 @@ svg.lucide {
   background: var(--surface);
   pointer-events: none;
 }
-.expanded .roster-more {
-  top: 14px;
-  right: 2px;
-  width: 34px;
-  height: 34px;
-  pointer-events: auto;
-}
-.expanded .roster-more:is(:hover, :focus-visible, [data-popup-open]) {
-  opacity: 1;
-  color: var(--text);
-  background: var(--hover);
-}
 .show-hidden {
   display: flex;
   align-items: center;

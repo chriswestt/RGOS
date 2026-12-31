@@ -2176,8 +2176,9 @@ export function Chat({
                   <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
                     {separate && (
                       <div className="day">
-                        {labelDate(m.createdAt)}
-                        <span>{clock(m.createdAt)}</span>
+                        <time title={labelDate(m.createdAt)} dateTime={new Date(m.createdAt).toISOString()}>
+                          {clock(m.createdAt)}
+                        </time>
                       </div>
                     )}
                     {showRoute && (
@@ -3502,13 +3503,11 @@ export function Chat({
             close={() => changeDetails(false)}
             edit={edit}
             select={select}
-            activity={(id) => inspect({ id })}
             routines={routines}
             files={listening || voicePrompt ? undefined : openFiles}
             canvas={pending || listening || voicePrompt ? undefined : editAnswer}
             canvases={canvases}
             botComputer={thread.group ? undefined : () => openComputer()}
-            computer={() => connect('computer')}
           />
         </Suspense>
       )}

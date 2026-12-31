@@ -371,7 +371,7 @@ try {
   await chat(returning, c).click()
   await chat(returning, a).click()
   await expectDots(returning, [])
-  await button(returning, 'Chat actions for ' + b.title).click()
+  await chat(returning, b).click({button:'right'})
   await returning.getByRole('menuitem', { name: 'Hide from sidebar' }).click()
   task(b, 'done')
   await tick(returning)

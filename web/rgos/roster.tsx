@@ -165,7 +165,10 @@ export function RosterList({
   const [copyFallback, setCopyFallback] = useState('')
   const [copied, confirmCopy] = useState(0)
   const returnTo = useRef('')
-  const press = useChatPress((button) => {
+  const chatMenu = useRef<HTMLDivElement>(null)
+  const keyboardMenu = useRef(false)
+  const press = useChatPress((button, keyboard = false) => {
+    keyboardMenu.current = keyboard
     peek.close()
     returnTo.current = button.id
     menu.open(button.dataset.trigger!)
@@ -280,24 +283,15 @@ export function RosterList({
               <Eye size={16} />
             </button>
           )}
+          {/* Invisible positioning anchor for right-click, long-press and Shift+F10. */}
           <Menu.Trigger
-            className="icon roster-more"
-            tabIndex={expanded ? 0 : -1}
-            aria-hidden={!expanded || undefined}
+            className="roster-more"
+            tabIndex={-1}
+            aria-hidden="true"
             id={trigger}
             handle={menu}
             payload={t}
-            onPointerDownCapture={() => {
-              returnTo.current = ''
-            }}
-            onKeyDownCapture={() => {
-              returnTo.current = ''
-            }}
-            aria-label={'Chat actions for ' + t.title}
-            title="Chat actions"
-          >
-            {expanded && <MoreHorizontal size={16} />}
-          </Menu.Trigger>
+          />
         </div>
       </div>
     )
@@ -495,6 +489,10 @@ export function RosterList({
       <Menu.Root
         handle={menu}
         modal={false}
+        onOpenChangeComplete={(open) => {
+          if (open && keyboardMenu.current)
+            chatMenu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+        }}
         onOpenChange={(open) => {
           if (open) peek.close()
         }}
@@ -504,6 +502,7 @@ export function RosterList({
             <Menu.Portal>
               <Menu.Positioner side="bottom" sideOffset={5} collisionPadding={10} className="menu-pos">
                 <Menu.Popup
+                  ref={chatMenu}
                   className="menu rs-chat-menu"
                   finalFocus={() => {
                     const target = returnTo.current

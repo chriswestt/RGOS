@@ -87,7 +87,7 @@ const list = (p) =>
     .locator('.chat-link')
     .evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')))
 const action = async (p, name, label) => {
-  await chat(p, 'Chat actions for ' + name).click()
+  await chat(p, name).press('Shift+F10')
   await p.getByRole('menuitem', { name: label, exact: true }).click()
 }
 async function shot(p, name) {

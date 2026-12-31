@@ -79,16 +79,12 @@
 .dt-heading,
 .dt-row,
 .dt-empty,
-.dt-link,
-.dt-models,
-.dt-models span,
-.dt-profile-details summary {
+.dt-link {
   display: flex;
   align-items: center;
 }
 .dt-bar,
-.dt-heading,
-.dt-profile-details summary {
+.dt-heading {
   justify-content: space-between;
 }
 .dt-bar {
@@ -212,51 +208,15 @@
   outline: 2px solid var(--blue);
   outline-offset: -2px;
 }
-.dt-profile-details {
-  padding-block: 16px;
-}
-.dt-profile-details summary {
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 520;
-  min-height: 36px;
-  list-style: none;
-}
-.dt-profile-details summary::-webkit-details-marker {
-  display: none;
-}
-.dt-profile-details summary svg {
+.dt-about {
   color: var(--muted);
-}
-.dt-profile-details details[open] svg {
-  transform: rotate(180deg);
-}
-.dt-profile-details details p {
-  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 19px;
+  margin: 16px 0 18px;
   overflow-wrap: anywhere;
-  margin: 5px 0 12px;
-  color: var(--muted);
-  font-size: max(13px, calc(var(--message-size) - 2px));
-  line-height: 1.6;
-}
-.dt-models {
-  color: var(--muted);
-  font-size: 12px;
-  flex-wrap: wrap;
-  gap: 8px 4px;
-  line-height: 22px;
-}
-.dt-models span {
-  gap: 5px;
-}
-.dt-models span svg {
-  color: var(--faint);
-}
-.dt-section {
-  padding: 16px 0;
-}
-.dt-section:not(:first-child) {
-  border-top: 1px solid var(--border);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
 }
 .dt-view > .dt-row {
   margin-block: 12px;

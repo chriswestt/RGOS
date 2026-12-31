@@ -211,7 +211,7 @@ try {
 
   await menu('Settings')
   await btn('Usage', page.getByRole('navigation', { name: 'Settings' })).click()
-  await expect(page.locator('.usage-total')).toContainText('0')
+  await expect(page.locator('.usage-graph')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await open(mara)
@@ -399,7 +399,7 @@ try {
   await expect(field('Note 3')).toHaveAttribute('aria-invalid', 'true')
   await check('Include note 3').uncheck()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
-  await check('Include note 3').check()
+  await check('Include note 3').press('Space')
   await expect(dialog.getByRole('alert')).toHaveText('Note 3 q' + declined)
   await expect(check('Include note 3')).toBeFocused()
   await field('Note 3').focus()

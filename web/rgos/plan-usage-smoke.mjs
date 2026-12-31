@@ -63,7 +63,33 @@ const subscriptions = {
   },
 }
 const server = createApp({
-  runtime,
+  runtime: {
+    ...runtime,
+    async snapshot(since) {
+      const data = await runtime.snapshot(since)
+      if (mode !== 'chart') return data
+      const threadId = bot.threadId
+      const botId = data.bots[0].id
+      data.routines.push({ id: 'schedule', threadId, title: 'Daily digest', history: [], paused: true })
+      if (since) return data
+      for (let i = 0; i < 9; i++) {
+        const runId = 'example-' + i
+        const createdAt = Date.now() - [0, 1, 1, 3, 3, 3, 4, 5, 9][i] * 86400000
+        const info = { threadId, createdAt, status: 'done' }
+        data.runs.push({ ...info, id: runId, ...(i === 1 || i === 2 ? { routineId: 'schedule' } : {}) })
+        data.messages.push({
+          ...info,
+          id: runId,
+          runId,
+          botId,
+          provider: i === 0 ? 'chatgpt' : 'claude',
+          ...(i === 3 ? { handoffFrom: 'another-bot' } : {}),
+          text: 'Fixture reply',
+        })
+      }
+      return data
+    },
+  },
   subscriptions,
   subscribe: () => () => {},
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
@@ -259,15 +285,38 @@ async function verify(phone) {
     await expect(setup).toBeInViewport()
     await layout()
     assert.equal(readings.length, before)
+    await page.keyboard.press('Escape')
+    ready = new Set(PROVIDERS)
+    mode = 'chart'
+    await open()
+    await dialog.getByRole('button', { name: 'Usage', exact: true }).click()
+    const usage = page.getByRole('dialog', { name: 'Usage', exact: true })
+    const claude = usage.locator('.rp-card').filter({ hasText: 'Claude usage' })
+    await expect(usage.locator('.usage-graph')).toHaveCount(2)
+    await expect(usage).not.toContainText('Gemini')
+    await expect(usage).not.toContainText('Grok')
+    await expect(usage).not.toContainText('Fixture reply')
+    await expect(claude).toContainText('62% used')
+    await expect(claude).toContainText('7 RGOS replies')
+    await expect(claude).toContainText('28.6%')
+    await expect(claude.locator('polygon')).toHaveCount(3)
+    await expect(usage).toContainText('1 RGOS reply')
+    await layout()
+    if (process.env.RGOS_SCREENSHOTS)
+      await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/charts-' + theme + '.png' })
+    await claude.getByRole('button', { name: 'By bot' }).click()
+    await expect(claude).toContainText('River')
+    await claude.getByRole('button', { name: 'By routine' }).click()
+    await expect(claude).toContainText('Daily digest')
+    await expect(claude).toContainText('2 RGOS routine replies')
+    await expect(claude).toContainText('100%')
   } finally {
     pending?.resolve()
     await context.close()
   }
 }
 try {
-  browser = wk
-    ? await webkit.launch({ headless: true })
-    : await chromium.launch({ headless: true })
+  browser = wk ? await webkit.launch({ headless: true }) : await chromium.launch({ headless: true })
   await verify(false)
   await verify(true)
   assert.deepEqual(errors, [])

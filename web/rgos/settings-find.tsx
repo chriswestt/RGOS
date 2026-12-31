@@ -64,10 +64,9 @@ const destinations: Destination[] = [
   },
   {
     tab: 'Usage',
-    name: 'Task history',
-    terms: 'week activity requests report chart totals completed paused',
+    name: 'Usage breakdown',
+    terms: 'Claude ChatGPT source bot routine weekly chart percentage replies',
   },
-  { tab: 'Usage', name: 'Free storage', section: 'Chat server', terms: 'disk space chat server' },
   {
     tab: 'Bots',
     name: 'Bots and groups',

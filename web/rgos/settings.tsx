@@ -55,7 +55,7 @@ import {
   type RecordingInput,
 } from './microphone'
 import type { DraftBook } from './draft-book'
-import { TaskUsage } from './usage'
+import { Usage } from './usage'
 import { PlanUsage } from './plan-usage'
 import { FindSettings, type SettingsTab } from './settings-find'
 import { SignedInDevices } from './sessions'
@@ -442,24 +442,6 @@ type SettingsProps = {
   close: () => void
   connect: (id?: Model | 'computer') => void
   edit: (bot?: Bot) => void
-}
-
-function Usage({ state, select }: Pick<SettingsProps, 'state' | 'select'>) {
-  const free = state.storage?.freeBytes
-  return (
-    <>
-      <TaskUsage state={state} select={select} />
-      <Section title="Chat server">
-        <div className="rp-row">
-          <span className="rp-grow">Free storage</span>
-          {free == null ? 'Unavailable' : (free / 2 ** 30).toFixed(1) + ' GiB'}
-        </div>
-      </Section>
-      <p className="rp-tip">
-        Task counts come from this workspace. Open General for subscription limits.
-      </p>
-    </>
-  )
 }
 
 // A paired phone can retain an expired PushSubscription after a 404/410,
@@ -850,7 +832,7 @@ export default function Settings({
             </p>
           </>
         )}
-        {tab === 'Usage' && <Usage state={state} select={select} />}
+        {tab === 'Usage' && <Usage state={state} connect={connect} />}
         {tab === 'Bots' && (
           <>
             <Section title="Memory">

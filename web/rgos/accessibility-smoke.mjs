@@ -169,7 +169,12 @@ try {
       await expect(menu).toHaveCount(0)
     }
     async function menuCheck(trigger, label) {
-      await openMenu(trigger)
+      if (label === 'roster-actions') {
+        await trigger.press('Shift+F10')
+        await expect(menu).toBeVisible()
+        await press('Home')
+        await expect(menu.getByRole('menuitem').first()).toBeFocused()
+      } else await openMenu(trigger)
       await press('End')
       await expect(menu.getByRole('menuitem').last()).toBeFocused()
       if (label === 'more') {
@@ -298,7 +303,7 @@ try {
     const roster = page.getByRole('navigation', { name: 'Chat list' })
     await button(long, roster).waitFor()
     await inspect('roster')
-    await menuCheck(button('Chat actions for ' + long, roster), 'roster-actions')
+    await menuCheck(button(long, roster), 'roster-actions')
     await activate(button('M'.repeat(100), roster))
     await expect(page).toHaveURL(origin + '/n/' + group.threadId)
     await inspect('group')

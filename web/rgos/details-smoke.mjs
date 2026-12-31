@@ -143,6 +143,7 @@ try {
       await page.addInitScript(() => {
         localStorage.setItem('rgos.preferences.v1', JSON.stringify({ theme: 'light' }))
         localStorage.setItem('rgos.rail', 'true')
+        localStorage.setItem('rgos.rail.width', '260')
       })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
@@ -191,9 +192,7 @@ try {
     await expect(panel).toContainText('Creative director')
     await expect(panel).not.toContainText('Private instructions from another chat')
     await expect(panel).toContainText(schedule)
-    await click(panel.locator('summary'))
     await expect(panel.getByText(notes)).toBeVisible()
-    await click(panel.locator('summary'))
     await layout(mobile ? 'overview-phone' : 'overview-desktop')
     await press('Escape')
     await expect(panel).toHaveCount(0)
@@ -272,22 +271,13 @@ try {
       await expect(page.getByRole('dialog')).toHaveCount(0)
       await expect(panel).toBeVisible()
     }
-    await tab('Overview').press('ArrowRight')
-    await expect(tab('Activity')).toBeFocused()
-    await expect(button('Task activity for ' + held)).toHaveAttribute('aria-description', /Paused/)
-    await expect(button('Task activity for ' + question)).toHaveAttribute('aria-description', /Complete/)
-    if (!mobile)
-      await expect(button('Task activity for ' + working)).toHaveAttribute('aria-description', /Working/)
-    await click(button('Task activity for ' + held))
-    await expect(form('Task activity')).toBeVisible()
-    await press('Escape')
-    await expect(form('Task activity')).toHaveCount(0)
-    if (mobile) await open()
-    else {
-      finish.resolve()
-      await expect(button('Task activity for ' + working)).toHaveAttribute('aria-description', /Complete/)
-    }
-    await click(tab('Library'))
+    await expect(tab('Activity')).toHaveCount(0)
+    await expect(panel).not.toContainText('Current tasks')
+    await expect(panel).not.toContainText('Recent activity')
+    if (!mobile) finish.resolve()
+    await tab('About').press('ArrowRight')
+    await expect(tab('Library')).toBeFocused()
+    await expect(panel).not.toContainText(question)
     await expect(panel).not.toContainText('Scene timings.txt')
     await layout(mobile ? 'library-phone' : 'library-desktop')
     await click(button('Storyboard.md'))
@@ -328,10 +318,10 @@ try {
       await page.setViewportSize(desktop)
       await button('Close drawing', form('Draw')).click()
       await open()
-      await click(tab('Overview'))
-      await click(button('Shared computer'))
-      await expect(button('Close dialog', page)).toBeVisible()
-      await click(button('Close dialog', page))
+      await click(tab('About'))
+      await click(button('Computer'))
+      await expect(form('Bot computer')).toBeVisible()
+      await press('Escape')
       await expect(panel).toBeVisible()
       await click(button('Close'))
     }
@@ -388,7 +378,7 @@ try {
     await page.close()
   }
   console.log(
-    'PASS  Details profile, routines, current work, scoped files, canvas, drawing, members, resize, keyboard and draft safety in ' +
+    'PASS  Details profile, routines, simplified About, scoped files, canvas, drawing, members, resize, keyboard and draft safety in ' +
       (wk ? 'WebKit' : 'Chrome'),
   )
 } catch (error) {
