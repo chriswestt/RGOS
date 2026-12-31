@@ -16,7 +16,7 @@ Restored [webhook routines](WEBHOOKS.md) keep their history and start paused wit
 | Included | Keep separately |
 | --- | --- |
 | Bots, roles, groups, chats, saved skills, documents, local task history and routines | Account logins, Keychain, provider tools, connection settings, mobile pairing, push subscriptions and host configuration |
-| Attachments saved to messages | Pending uploads, device drafts, Studio projects, unsent edits and external files |
+| Attachments saved to messages | Pending uploads, device drafts, unsent edits and external files |
 | Imported notes, recall exclusions and references to connected memory | The connected Optimal Engine, its sealing keys and its records |
 
 An archive can contain sensitive content you pasted in chat, historical receipts, excluded messages and file contents. An exclusion limits recall. It leaves the original conversation in history. Later changes, including new exclusions, will be missing from older copies.

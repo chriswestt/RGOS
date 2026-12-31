@@ -6,7 +6,6 @@ import {
   chmodSync,
   existsSync,
   linkSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,15 +14,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { sweepStudioScratch } from './studio.mjs'
+import { createScratch, sweepStudioScratch } from './studio.mjs'
 
 const file = (path, bytes = 'synthetic') => writeFileSync(path, bytes, { mode: 0o600 })
 
-test('a competing worker leaves a live upload alone and a restart clears the interrupted render', async (t) => {
+test('a competing worker leaves active private scratch alone and a restart clears the interrupted files', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-scratch-worker-'))
   const data = join(dir, 'data')
   const workers = []
@@ -68,34 +66,26 @@ test('a competing worker leaves a live upload alone and a restart clears the int
   const running = start()
   const origin = await ready(running)
   const { csrf_token } = await (await fetch(origin + '/api/v1/auth/csrf')).json()
-  const edit = { start: 0, end: 2, muted: true, overlays: [], audio: { frames: 44100, start: 0, level: 60 } }
-  const upload = request(origin + '/api/studio/render', {
+  const denied = await fetch(origin + '/api/studio/render', {
     method: 'POST',
-    agent: false,
-    headers: { origin, 'x-csrf-token': csrf_token, 'x-rgos-edit': encodeURIComponent(JSON.stringify(edit)) },
+    headers: { origin, 'x-csrf-token': csrf_token },
+    body: 'partial-video',
   })
-  upload.on('error', () => {}) // SIGKILL drops this unfinished request.
-  upload.write(Buffer.alloc(44100 * 4))
-  upload.write('partial-video')
-  const scratch = await t.waitFor(
-    () => {
-      const folder = join(
-        data,
-        readdirSync(data).find((name) => name.startsWith('.studio-')),
-      )
-      assert.equal(readFileSync(join(folder, 'source'), 'utf8'), 'partial-video')
-      assert.equal(lstatSync(join(folder, 'source.pcm')).size, 44100 * 4)
-      return folder
-    },
-    { timeout: 5000 },
+  assert.equal(denied.status, 404)
+  assert.equal(
+    readdirSync(data).some((name) => name.startsWith('.studio-')),
+    false,
   )
+  // Only the running owner may reclaim private files left by an older build.
+  const scratch = createScratch(data)
+  file(join(scratch, 'source'), 'partial-video')
+  file(join(scratch, 'source.pcm'), Buffer.alloc(44100 * 4))
   const other = start()
   assert.deepEqual(await other.closed, [1, null])
   assert.match(other.log(), /Another RGOS worker/)
   assert.ok(existsSync(scratch))
   running.child.kill('SIGKILL')
   await running.closed
-  upload.destroy()
   assert.ok(existsSync(scratch))
   file(join(scratch, 'edit.mp4'))
   await ready(start())

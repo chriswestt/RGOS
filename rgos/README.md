@@ -38,7 +38,7 @@ Open **Settings → Bots → Import memory** to [load reviewed notes](MEMORY.md)
 
 ### Build 24
 
-**One Mac window.** Open **RGOS.app** to use chat without launching Chrome. Reopening brings back the same window. A notification can jump to the matching reply and keep unsent work intact. Choose **Settings → General → Notifications → Manage alerts** on the app’s own worker. Click **Open in Default Browser** in the Mac menu to use existing browser-only drafts, photos or Studio edits. [Switch from the previous Mac launcher](mac/README.md#changing-from-the-browser-launcher)
+**One Mac window.** Open **RGOS.app** to use chat without launching Chrome. Reopening brings back the same window. A notification can jump to the matching reply and keep unsent work intact. Choose **Settings → General → Notifications → Manage alerts** on the app’s own worker. Click **Open in Default Browser** in the Mac menu to use existing browser-only drafts or photos. [Switch from the previous Mac launcher](mac/README.md#changing-from-the-browser-launcher)
 
 ### Build 23
 
@@ -173,7 +173,7 @@ Open **Compare answers** on the question to see the results together, or switch 
 Open a conversation after a reload and choose **Saved draft → Restore**. Check the recipient, model and attachments before sending. You can also find chats with copies in **Settings → General**. A chat can have separate versions from different tabs. Discarding a saved copy requires confirmation. Turning recovery off offers to erase all copies in this browser and keeps the current composers intact.
 
 - Wait for **Draft saved on this device** before closing. In an open chat, saving can continue while the network is unavailable. Reopening requires the same private workspace. The app never automatically sends a restored draft. After a lost response, the worker checks the original request ID before offering a retry. A revoked model requires a new selection.
-- Browser storage holds up to 40 drafts and 256 MiB of content per workspace or login, subject to available space. Browser eviction or clearing site data can erase them. Export important material. Recovery covers chat composers. Separate Studio projects and in-progress canvas edits have their own lifetimes.
+- Browser storage holds up to 40 drafts and 256 MiB of content per workspace or login, subject to available space. Browser eviction or clearing site data can erase them. Export important material. Recovery covers chat composers. In-progress canvas edits are separate.
 - The browser encrypts text, filenames and file contents with [Web Crypto AES-GCM](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt) before writing to [IndexedDB](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API). IDs, sizes, timestamps and attachment counts are visible to local storage tools. The local Mac workspace key lives in the private chat database and its backups. Anyone with control of your open workspace or Mac can still access drafts. Never expose the local port.
 - Remote recovery is tied to one login. Sign-out clears local recovery copies and revokes access. A worker restart, expired login or revoked phone session ends access to those drafts. Keep an independent copy before restarting. Recovery itself sends no unsent text or file content to RGOS. Explicit uploads, scans, exports and sends remain separate actions.
 
@@ -194,7 +194,7 @@ npm run phone:check
 
 For the Mac launcher, also run `npm run test:mac`, `npm run test:mac-native` and `npm run test:ocr`, then `./mac/install.command` from `rgos` with Apple Command Line Tools installed. The installer refuses to overwrite an existing app. For the source worker use `npm start` and Control-C to stop. Run `npm run build` after UI changes and rebuild the Mac bundle after source changes.
 
-For an additional macOS browser pass, run `web/node_modules/.bin/playwright install webkit` at the checkout root. Run `npm run test:webkit` from `rgos` after the production build. This exercises image questions, photo markup, Studio audio and recording, reviewed schedules, subscription usage holds, SRT and WebVTT captions, draft recovery, the writing canvas, timeline controls, the team chart, account setup, answers, reading, voice conversations, chat files, unread status, task history, documents, pairing, synced avatars, Composio readers, Gmail draft reviews, Studio projects, multi-cut MP4 export and Vision scans in WebKit. Use `npm run test:accessibility` for keyboard navigation, focus, dialog names and layout checks at 320 and 1,440 pixels. Real Apple devices require separate testing.
+For WebKit tests, install the Playwright WebKit binary using `web/node_modules/.bin/playwright install webkit` from the root. Run `npm run test:webkit` in `rgos`. Start with `npm run test:memory-import` and `npm run test:chat-memory` for memory behavior.
 
 The combined checks run TypeScript, server tests, the production build and browser tests. Use Playwright’s Chromium headless shell, OpenSSL, FFmpeg and ffprobe. The test scripts do not launch your installed Chrome app. Test profiles are disposable. The browser runs exercise real local endpoints with synthetic conversations, simulated provider clients, test device permissions and simulated upstream connections. The HTTPS tests use a temporary local certificate. Only the opt-in owner setup connects real accounts.
 

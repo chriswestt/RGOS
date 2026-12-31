@@ -41,7 +41,7 @@ if (process.argv[2] === 'login') {
   fs.readFileSync(0)
   fs.writeFileSync(__dirname + '/ready', JSON.stringify(process.cwd()))
   if (fs.existsSync(__dirname + '/complete')) {
-    const text = JSON.stringify({ start: 0, end: 2, muted: true, cuts: [], captions: [] })
+    const text = 'This is an orange pixel.'
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))
     console.log(JSON.stringify({ type: 'turn.completed' }))
   } else {
@@ -114,85 +114,84 @@ function fixture(t) {
       assert.ok(res.ok, result.error)
       return result
     }
-    function review(botId) {
-      const review = {
-        botId,
-        instruction: 'Mute this clip.',
-        duration: 2,
-        start: 0,
-        end: 2,
-        cuts: [],
-        position: 0,
-        muted: false,
-        times: [0],
-        digest,
-        confirmed: true,
-        requestId: randomUUID(),
-      }
-      return post('/api/studio/visual-suggest', image, {
-        'content-type': 'image/png',
-        'x-rgos-review': encodeURIComponent(JSON.stringify(review)),
-      })
-    }
-    return { ...worker, post, review }
+    return { ...worker, post, origin }
   }
   return { root, data, launch, start }
 }
 
-for (const route of ['Studio', 'chat']) {
-  test(route + ' crash recovery runs under the worker lock and leaves saved attachments alone', async (t) => {
-    const f = fixture(t)
-    const worker = await f.launch()
-    const { botId, threadId } = await worker.post('/api/action', {
+test('the MVP exposes no editor, render or video creation endpoint', async (t) => {
+  const f = fixture(t)
+  const worker = await f.launch()
+  for (const path of ['/api/studio', '/api/studio/exports']) {
+    assert.equal((await fetch(worker.origin + path)).status, 404)
+  }
+  for (const path of [
+    '/api/studio/visual-suggest',
+    '/api/studio/suggest',
+    '/api/studio/pauses',
+    '/api/visuals/video',
+  ]) {
+    await assert.rejects(worker.post(path, image), /Missing resource/)
+  }
+  assert.equal(existsSync(join(f.root, 'ready')), false)
+  assert.deepEqual(markers(f.data), [])
+})
+
+test('chat crash recovery runs under the worker lock and leaves saved attachments alone', async (t) => {
+  const f = fixture(t)
+  const worker = await f.launch()
+  async function sendImage(worker) {
+    const { threadId } = await worker.post('/api/action', {
       type: 'createBot',
-      name: 'Test',
+      name: 'Test ' + randomUUID().slice(0, 5),
       order: ['chatgpt'],
     })
-    let interrupted, attachment
-    if (route === 'Studio') {
-      interrupted = assert.rejects(worker.review(botId), /fetch failed|terminated/)
-    } else {
-      const { id } = await worker.post('/api/attachments', image, {
-        'content-type': 'application/octet-stream',
-        'x-rgos-name': 'sample.png',
-      })
-      attachment = join(f.data, 'attachments', id)
-      await worker.post('/api/action', {
-        type: 'send',
-        model: 'chatgpt',
-        threadId,
-        requestId: randomUUID(),
-        text: 'What color?',
-        attachmentIds: [id],
-        vision: { confirmed: true, digest },
-      })
-    }
-    const staged = () => JSON.parse(readFileSync(join(f.root, 'ready'), 'utf8'))
-    const cwd = await t.waitFor(staged, { timeout: 6000 })
-    const frame = join(cwd, 'frame.png')
-    assert.deepEqual(readFileSync(frame), image)
-    assert.equal(markers(f.data).length, 1)
-    const other = f.start()
-    assert.deepEqual(await other.closed, [1, null], other.log())
-    assert.match(other.log(), /Another RGOS worker/)
-    assert.deepEqual(readFileSync(frame), image)
+    const { id } = await worker.post('/api/attachments', image, {
+      'content-type': 'application/octet-stream',
+      'x-rgos-name': 'sample.png',
+    })
+    await worker.post('/api/action', {
+      type: 'send',
+      model: 'chatgpt',
+      threadId,
+      requestId: randomUUID(),
+      text: 'What color?',
+      attachmentIds: [id],
+      vision: { confirmed: true, digest },
+    })
+    return join(f.data, 'attachments', id)
+  }
+  const attachment = await sendImage(worker)
+  const staged = () => JSON.parse(readFileSync(join(f.root, 'ready'), 'utf8'))
+  const cwd = await t.waitFor(staged, { timeout: 6000 })
+  const frame = join(cwd, 'frame.png')
+  assert.deepEqual(readFileSync(frame), image)
+  assert.equal(markers(f.data).length, 1)
+  const other = f.start()
+  assert.deepEqual(await other.closed, [1, null], other.log())
+  assert.match(other.log(), /Another RGOS worker/)
+  assert.deepEqual(readFileSync(frame), image)
 
-    worker.child.kill('SIGKILL')
-    await worker.closed
-    await interrupted
-    assert.deepEqual(readFileSync(frame), image)
-    const next = await f.launch()
-    assert.equal(existsSync(cwd), false)
-    assert.deepEqual(markers(f.data), [])
-    if (attachment) assert.deepEqual(readFileSync(attachment), image)
+  worker.child.kill('SIGKILL')
+  await worker.closed
+  assert.deepEqual(readFileSync(frame), image)
+  const next = await f.launch()
+  assert.equal(existsSync(cwd), false)
+  assert.deepEqual(markers(f.data), [])
+  assert.deepEqual(readFileSync(attachment), image)
 
-    writeFileSync(join(f.root, 'complete'), '')
-    assert.equal((await next.review(botId)).provider, 'chatgpt')
-    assert.notEqual(staged(), cwd)
-    assert.equal(existsSync(staged()), false)
-    assert.deepEqual(markers(f.data), [])
-  })
-}
+  writeFileSync(join(f.root, 'complete'), '')
+  const another = await sendImage(next)
+  await t.waitFor(
+    () => {
+      assert.notEqual(staged(), cwd)
+      assert.equal(existsSync(staged()), false)
+      assert.deepEqual(markers(f.data), [])
+    },
+    { timeout: 6000 },
+  )
+  assert.deepEqual(readFileSync(another), image)
+})
 
 test('recovery ignores unregistered, replaced or linked files and never recurses', async (t) => {
   const own = (name) => {

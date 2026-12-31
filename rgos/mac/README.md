@@ -45,7 +45,7 @@ The last command creates `~/Desktop/RGOS.app`. On an iCloud Desktop, the signed 
 ### Changing from the browser launcher
 
 - Quit the earlier menu bar app once its tasks finish. Starting two builds together can leave the previous worker serving its older interface. Check **Settings → General → About** after switching.
-- Chats, tasks, attached files and accounts remain on this Mac’s private worker. The new window has its own WebKit storage. Drafts, local photos, Studio projects, voice choices and preferences saved in an existing browser stay there. Finish unsent work and export any projects you need from that browser before switching. Keep original media files.
+- Chats, tasks, attached files and accounts remain on this Mac’s private worker. The new window has its own WebKit storage. Drafts, local photos, voice choices and preferences saved in an existing browser stay there. Finish unsent work before switching. Keep original media files.
 - **Settings → General → Notifications → Manage alerts** opens the menu for Mac task alerts on the app’s own worker. Names stay hidden by default. Enable permission, then test a recent chat. A notification can open a reply in the current window without replacing an unsent draft. Finish or close any active editor to follow a deferred link.
 - Use the attachment picker to select one or more documents. Downloads ask for a new filename. Finish one save before starting another. Closing, hiding or minimizing the window interrupts screen capture and private control. Reopening keeps the bot paused until handback. Save edits before quitting the entire app.
 - Availability of recording and speech depends on macOS, WebKit and permissions. On a restricted device use a supported browser through the explicit menu command. The automated Mac window test uses an isolated, invisible web view and substituted file destinations. Verify real file dialogs, print preview, dictation, external sign-in and notification delivery on the target Mac.
@@ -107,9 +107,9 @@ For browser delivery, enable **Settings → General → Task alerts** in RGOS. A
 
 If nothing appears, check browser permission, macOS notification settings and Focus. This mode uses the browser’s [local notification API](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerRegistration/showNotification). For a hosted installation with [Web Push](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers), use the [private HTTPS setup](../README.md#one-private-host-for-phone-and-desktop). On iPhone or iPad, launch the [Home Screen web app](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) before turning on alerts.
 
-## Native images and scene videos
+## Bot portraits
 
-On supported Macs with Apple Image Playground, **+ → Create visuals** and **Edit avatar → Generate** can open a signed local helper to generate stills. A foreground window is required. The worker uses one private, marked Studio scratch folder for the description and PNG, removes it after each attempt and sweeps interrupted work on startup under the exclusive lock. Source-only workers do not include the helper. Phones may assemble MP4s from photos on a host with FFmpeg. No outside video model or paid generation API is called.
+On supported Macs, **Edit avatar → Generate** uses Apple Image Playground. Keep its window in front until the portrait is ready. You can also choose a built-in shape or upload a picture.
 
 ## Optional Orgo computer
 

@@ -42,12 +42,6 @@ RGOS binds the recipient, order and approved pixels to the request and checks th
 
 Normal completion, failure and cancellation clean up the temporary turn folder. A hard shutdown can interrupt cleanup and a detached client may finish the request. On restart the same RGOS data directory checks each registered Codex PNG in the same temporary root. It removes only files whose ownership and identities still match. Unregistered files, including client-created caches, can remain after an abrupt shutdown. Provider data policies still apply. Automated checks use simulated clients. Verify with non-sensitive screenshots on an eligible account before relying on the result.
 
-## Review stills in Video studio
-
-**Review video frames** builds one PNG locally from one to six source frames. The frames are sampled from kept intervals before cropping or adding artwork. Review the full image, time markers, note and mute setting before sending. Only the approved PNG and the note with clip timing and mute state go to the ChatGPT client. This route does not send audio, source files, chat history, bot instructions or retrieved memory. It never uses another provider. Review the proposed changes in the player before saving them.
-
-The worker verifies the digest, current session, bot permission and subscription approval. It tracks submitted request IDs in memory for up to 24 hours or until restart and stores no response for later retrieval. A lost connection or cancellation cannot guarantee that the provider did not see the image or count the request. A fresh approval can use another allowance. The provider’s own data handling terms apply.
-
 ## Connect in the app
 
 **Installed** means the worker found an executable. A fresh installation with all four clients detected and all four routes disabled is expected. Choose one provider to set up first. The Mac app starts its own worker with a fixed search path including the Node installation, `~/.local/bin`, Homebrew and system directories. It does not inherit variables from an open Terminal. `npm run doctor` inspects only the current shell, with no sign-in attempts or changes to your profiles. For app-managed providers, check status inside **Connect apps**.
