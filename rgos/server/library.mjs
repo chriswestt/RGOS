@@ -55,7 +55,7 @@ export function openLibrary(file) {
       .map((r) => [r.collection, r.n]),
   )
   const lookup = db.prepare(
-    'SELECT source,body FROM passages WHERE passages MATCH ? AND collection IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 4',
+    'SELECT source,body FROM passages WHERE passages MATCH ? AND collection IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 6',
   )
   return {
     info(id, models) {
