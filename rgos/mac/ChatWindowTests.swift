@@ -134,6 +134,17 @@ struct ChatWindowTests {
         guard errors.isEmpty, !chat.window.isVisible, web.url == initial, try await matches("window.keep==='mounted'") else {
             throw Failure(reason:"untrusted navigation \(errors)")
         }
+        // A first visit installs the offline shell. A later navigation can
+        // receive the cached index.html as the response to the chat route.
+        _ = try await web.evaluateJavaScript("""
+            navigator.serviceWorker.ready.then(() => window.testWorkerReady = true); void 0
+            """)
+        try await wait("offline shell did not activate") { try await matches("window.testWorkerReady") }
+        web.reload()
+        try await wait("cached chat did not mount") {
+            guard !web.isLoading, web.url == initial else { return false }
+            return try await matches("!window.keep && navigator.serviceWorker.controller && window.__rgosChatReady")
+        }
     }
 }
 #endif
