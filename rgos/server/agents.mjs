@@ -1,6 +1,8 @@
 // A bot's turn with tools. The model's CLI calls the toolbox through a
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
+import { handedTo } from './handover.mjs'
+import { passage } from './passages.mjs'
 import { randomUUID } from 'node:crypto'
 import { createToolbox } from './toolbox.mjs'
 import { openBridge } from './agent-bridge.mjs'
@@ -9,6 +11,8 @@ import { openBridge } from './agent-bridge.mjs'
 const providers = ['claude', 'chatgpt']
 const turnLimit = 15 * 60 * 1000
 const maxActions = 500
+// The owner's line after a tap on a card.
+const tapped = 'Approved.'
 const shown = 80
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
 const clip = (value, max) => (value.length > max ? value.slice(0, max - 1) + '…' : value)
@@ -138,6 +142,70 @@ export function createAgents({
     return { id: ctx.job.messageId }
   }
 
+  // The owner's own words decide whom a bot may message, not the model. Decided
+  // once for each request, so a restart or a tap on a card cannot widen it.
+  const handoverKey = (requestId, botId) => 'handover:' + requestId + ':' + botId
+  const requestOf = (runId) => one('SELECT requestId FROM runs WHERE id=?', runId)?.requestId
+  const savedHandover = (requestId, botId) =>
+    one('SELECT value FROM agent_settings WHERE name=?', handoverKey(requestId, botId))?.value
+  const saveHandover = (requestId, botId, value) =>
+    write('INSERT OR IGNORE INTO agent_settings VALUES (?,?)', handoverKey(requestId, botId), value)
+  write(
+    `DELETE FROM agent_settings WHERE name IN
+      (SELECT 'handover:' || r.requestId || ':' || m.botId FROM runs r JOIN messages m ON m.runId=r.id
+        WHERE m.botId IS NOT NULL AND r.createdAt<? AND r.status NOT IN ('working','paused'))`,
+    Date.now() - 30 * 86400000,
+  )
+  function handover(job, thread) {
+    if (job.parent) return new Set()
+    const requestId = requestOf(job.runId)
+    const saved = savedHandover(requestId, job.botId)
+    if (saved) return new Set(parsed(saved, []))
+    // A schedule answers nothing the bot said, and RGOS itself writes the line after a tap.
+    // An edited message is sent again later than what it once answered.
+    const alone =
+      job.task === tapped ||
+      one('SELECT 1 FROM routine_history WHERE requestId=?', requestId) ||
+      one('SELECT 1 FROM run_edits WHERE runId=?', job.runId)
+    // What the owner replied to, only the part they selected. Or else the answer
+    // right above theirs, if this bot gave it and it was there when they wrote.
+    const quoted = one(
+      `SELECT s.runId,s.text,s.botId,p.startAt,p.endAt FROM messages o JOIN message_context c ON c.messageId=o.id
+        JOIN messages s ON s.id=c.sourceId LEFT JOIN message_passages p ON p.messageId=o.id
+        WHERE o.runId=? AND o.botId IS NULL`,
+      job.runId,
+    )
+    const answer =
+      !alone &&
+      (quoted
+        ? quoted.botId === job.botId && {
+            runId: quoted.runId,
+            text: passage(quoted.text, quoted.startAt == null ? undefined : [quoted.startAt, quoted.endAt]),
+          }
+        : one(
+          `SELECT r.id AS runId,a.text FROM runs mine
+            JOIN runs r ON r.rowid=(SELECT MAX(rowid) FROM runs WHERE threadId=mine.threadId AND rowid<mine.rowid)
+            JOIN jobs j ON j.runId=r.id AND j.parent IS NULL JOIN messages a ON a.id=j.messageId AND a.botId=? AND a.status='done'
+            WHERE mine.id=? AND (SELECT COUNT(*) FROM jobs WHERE runId=r.id AND parent IS NULL)=1
+            AND NOT EXISTS(SELECT 1 FROM task_attempts t WHERE t.messageId=a.id AND (t.ended IS NULL OR t.ended>mine.createdAt))
+            AND NOT EXISTS(SELECT 1 FROM messages x WHERE x.threadId=mine.threadId AND x.rowid>a.rowid
+              AND x.rowid<(SELECT MIN(rowid) FROM messages WHERE runId=mine.id))`,
+          job.botId,
+          job.runId,
+        ))
+    const reply = answer && job.scope.canRead(answer.runId) ? answer.text : ''
+    const routine = one('SELECT routineId FROM routine_history WHERE requestId=?', requestId)?.routineId
+    const kept = routine && one('SELECT value FROM agent_settings WHERE name=?', 'routine:' + routine)?.value
+    // A routine a bot wrote reaches no one who joined the team since. Once the
+    // owner rewrites its prompt, the words are theirs.
+    const wrote = kept && parsed(kept, {})
+    const limit = wrote && wrote.prompt === job.task && new Set(wrote.bots)
+    const found = [...handedTo(job.task, roster(), job.botId, reply, thread.group ? thread.botIds : undefined)].filter(
+      (id) => !limit || limit.has(id),
+    )
+    saveHandover(requestId, job.botId, JSON.stringify(found))
+    return new Set(found)
+  }
   // Helpers finish on their own schedule. The asking bot waits here.
   const waiting = new Map()
   const ownChat = (botId) =>
@@ -174,6 +242,10 @@ export function createAgents({
       const member = roster().find((bot) => bot.id === botId)
       if (!member) throw expose('That teammate is not on the team.')
       if (parent.parent) throw expose('A teammate who was asked for help cannot ask someone else.')
+      if (ctx.handover && !ctx.handover.has(botId))
+        throw expose(
+          `The owner has not told you to message ${member.name}. Do it yourself, or end your answer by asking: Want me to tell ${member.name} to …?`,
+        )
       // An isolated bot takes nothing from others, so nothing is left in its chat.
       if (library?.isolated(botId)) throw expose('That teammate works only with the owner. Do it yourself or tell the owner.')
       const chat = place(ctx.thread, botId)
@@ -234,6 +306,14 @@ export function createAgents({
       if (ctx.thread.group) throw expose('Routines belong to a direct chat with one bot.')
       if (secretLike(input.title + '\n' + input.prompt))
         throw expose('A routine cannot carry a key, password or connection setting. Name the Vault key instead.')
+      // A saved prompt counts as the owner's words later, so a bot cannot write itself more reach than it has now.
+      const wider = [...handedTo(input.prompt, roster(), ctx.bot.id)].find((id) => !ctx.handover.has(id))
+      if (wider) {
+        const { name } = roster().find((bot) => bot.id === wider)
+        throw expose(
+          `The owner has not told you to message ${name}, so a routine cannot either. Leave that out, or end your answer by asking: Want me to tell ${name} to …?`,
+        )
+      }
       const event = await act({
         type: 'saveRoutine',
         confirmed: true,
@@ -250,6 +330,8 @@ export function createAgents({
         ...(input.time && { time: input.time }),
         ...(input.paused && { paused: true }),
       })
+      if (event.type !== 'duplicate')
+        write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', 'routine:' + event.id, JSON.stringify({ prompt: input.prompt, bots: [...ctx.handover] }))
       return { id: event.id, created: event.type !== 'duplicate' }
     },
     async pause(ctx, id, paused) {
@@ -482,7 +564,9 @@ export function createAgents({
         // A card left by an earlier try of this reply no longer matches it.
         write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", job.messageId)
         const slug = folder(bot)
+        const reachable = handover(job, thread)
         const ctx = {
+          handover: reachable,
           job,
           bot,
           thread,
@@ -606,7 +690,11 @@ export function createAgents({
               : '',
             job.parent
               ? ''
-              : 'Do the owner’s request yourself. When they ask a question or want a plan, answer it: look things up, read any teammate’s folder under /workspace/agents, and say who would do what. Message a teammate only after the owner has told you to get work done that must happen in that teammate’s own chat, or named them. Never message one to check, confirm or gather something. Where your role says to route work to its owner, it means this.',
+              : reachable.size
+                ? 'The owner’s words let you message ' +
+                  JSON.stringify(roster().filter((member) => reachable.has(member.id)).map((member) => member.name)) +
+                  ' in this turn. Do so only for the work the owner wants from them, never to check, confirm or gather something. Do the rest yourself.'
+                : 'Do the owner’s request yourself. You cannot message teammates in this turn, because the owner has not told you to. Look things up, and read any teammate’s folder under /workspace/agents. If a teammate should then do something in its own chat, say what, and end with one question in this form: Want me to tell NAME to …? A yes lets you. Where your role says to route work to its owner, it means this.',
             'Before any purchase, subscription, payout or refund that is not ad spend, call request_approval and stop.' +
               (approvals ? '' : ' Everything else you may do now.'),
             approvals
@@ -747,7 +835,9 @@ export function createAgents({
           row.keys,
           clip(row.summary + (row.details ? '\n' + row.details : ''), 4400),
         )
-        return act({ type: 'send', threadId: row.threadId, text: 'Approved.', requestId, botId: row.botId }).then(
+        // The tap widens nothing: the bot may still message only those named in the request behind the card.
+        saveHandover(requestId, row.botId, savedHandover(requestOf(row.runId), row.botId) ?? '[]')
+        return act({ type: 'send', threadId: row.threadId, text: tapped, requestId, botId: row.botId }).then(
           () => {
             mark('done')
             return changed
@@ -775,6 +865,8 @@ export function createAgents({
           files: exec.asked && attachments ? attachments.list(exec.asked) : [],
           // The card named these keys, so the tap covers them and no others.
           approved: new Set(names(parsed(row.keys, []))),
+          // Nor does the tap let the bot message more teammates than its request did.
+          handover: new Set(parsed(savedHandover(requestOf(row.runId), row.botId) ?? '[]', [])),
           web: false,
           allowed: () => true,
         }

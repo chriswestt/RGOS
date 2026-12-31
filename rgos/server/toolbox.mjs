@@ -632,7 +632,7 @@ const tools = [
     'act',
     'Give one teammate work the owner told you to get done, when it must happen in that teammate’s own chat, and get their reply. Not for a question or a plan the owner asked you for, and never to check, confirm or gather something: do that yourself. Include everything they need, because they do not see your conversation.',
     object({ teammate: text(200, 'Name or id from team_list.'), request: text(8000) }, ['teammate', 'request']),
-    (deps, ctx) => !!deps.team && !ctx.job?.parent,
+    (deps, ctx) => !!deps.team && !ctx.job?.parent && ctx.handover?.size !== 0,
     askTeammate,
   ),
   tool(

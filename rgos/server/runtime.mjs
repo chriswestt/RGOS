@@ -628,7 +628,7 @@ export function createRuntime({
                     ? 'Synthesize the single final answer for the owner.'
                     : 'Return work for the next step.')
                 : job.agent
-                  ? (job.parent ? 'Do this assignment yourself.' : 'Answer it yourself. Only work the owner told you to hand over goes to a teammate, through ask_teammate.') + ' Leave "handoffs" out.'
+                  ? (job.parent ? 'Do this assignment yourself.' : 'Answer it yourself.') + ' Leave "handoffs" out.'
                   : job.review || job.depth >= 2
                     ? 'Return the final answer now, with no handoffs. Acknowledge any missing or failed review.'
                     : 'For useful parallel work or a second opinion, optionally add "handoffs":[{"botId":"id from roster","task":"specific request","model":"optional provider id"}]. Send independent tasks together. Use your own botId with a different model for another step or review. These are private internal assignments in this conversation. A mention alone is not an assignment. Never create or message another chat. Only the owner can start a group from New conversation. Share only the necessary task, never private context. After handoffs you get their results and finish.',

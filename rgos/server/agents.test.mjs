@@ -148,17 +148,17 @@ test('a bot works with tools, and the owner sees what it did', async (t) => {
   assert.deepEqual(order, ['claude', 'chatgpt'])
   assert.equal(tools.web, true)
   assert.equal(tools.timeoutMs, 900000)
-  for (const name of ['computer_run', 'file_read', 'file_write', 'team_list', 'ask_teammate', 'routine_create', 'request_approval'])
+  for (const name of ['computer_run', 'file_read', 'file_write', 'team_list', 'routine_create', 'request_approval'])
     assert(tools.mcp.tools.includes(name), name)
   // The model client searches the web itself, and nothing is connected yet.
-  for (const name of ['web_read', 'postiz_post', 'app_read', 'gmail_draft'])
+  // The owner told it to message no one.
+  for (const name of ['web_read', 'postiz_post', 'app_read', 'gmail_draft', 'ask_teammate'])
     assert(!tools.mcp.tools.includes(name), name)
   assert.match(prompt, /You have tools in this turn/)
   assert.match(prompt, /Sign off as Alex\./)
   assert.doesNotMatch(prompt, /More|Notes/)
   assert.match(prompt, /Before any purchase, subscription, payout or refund that is not ad spend, call request_approval/)
-  assert.match(prompt, /Only work the owner told you to hand over goes to a teammate, through ask_teammate/)
-  assert.match(prompt, /Never message one to check, confirm or gather something/)
+  assert.match(prompt, /You cannot message teammates in this turn, because the owner has not told you to/)
   assert.doesNotMatch(prompt, /Do not call external tools|optionally add "handoffs"|"steps":/)
   assert(prompt.indexOf('You have tools in this turn') > prompt.indexOf('The owner runs this team on full auto'))
   assert.match(listed.text, /Alex/)
@@ -207,7 +207,7 @@ test('a bot asks a teammate during its turn and uses the answer', async (t) => {
     if (/Private delegated task/.test(prompt)) {
       assert(!tools.mcp.tools.includes('ask_teammate'))
       assert.match(prompt, /Do this assignment yourself\./)
-      assert.doesNotMatch(prompt, /Never message one to check/)
+      assert.doesNotMatch(prompt, /message teammates in this turn/)
       return 'The budget is 500.'
     }
     return run(async (call) => {
@@ -217,11 +217,11 @@ test('a bot asks a teammate during its turn and uses the answer', async (t) => {
       return 'Bea says: ' + heard.text
     })
   }
-  const runId = await f.ask('Check the ad budget with Bea.')
+  const runId = await f.ask('Ask Bea about the ad budget.')
   assert.deepEqual(heard, { ok: true, text: 'The budget is 500.' })
   const said = (await f.messages(runId)).map((m) => [m.botId ?? 'owner', m.text])
   assert.deepEqual(said, [
-    ['owner', 'Check the ad budget with Bea.'],
+    ['owner', 'Ask Bea about the ad budget.'],
     [f.botId, 'Bea says: The budget is 500.'],
     [f.botId, '@Bea What is the ad budget?'],
     [bea.botId, 'The budget is 500.'],
@@ -255,6 +255,198 @@ test('a teammate works in its own chat, and in the group when both are in it', a
   f.threadId = group.threadId
   const runId = await f.ask('Have Bea do it again.')
   assert.ok((await f.messages(runId)).every((m) => m.threadId === group.threadId))
+})
+
+test('a bot messages only the teammates the owner told it to', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  const cy = await f.bot('Cy')
+  const heard = []
+  const tools = []
+  f.play = async (call) => {
+    if (/Private delegated task/.test(call.prompt)) return 'Done.'
+    tools.push(call.tools.mcp.tools.includes('ask_teammate'))
+    return call.run(async (use) => {
+      for (const teammate of ['Bea', 'Cy']) heard.push((await use('ask_teammate', { teammate, request: 'Do it.' })).ok)
+      return tools.length === 1 ? 'Here is the plan. Want me to tell Bea to set it up?' : 'All set.'
+    })
+  }
+  // A plan about teammates messages no one, whatever the model tries.
+  const plan = await f.ask('How do we move everything over? Bea needs to switch, and the other bots too.')
+  assert.deepEqual([tools, heard], [[false], [false, false]])
+  assert.equal((await f.messages(plan)).length, 2)
+  // A yes covers what was offered, and nothing more.
+  heard.length = 0
+  const go = await f.ask('Yes, go ahead')
+  assert.deepEqual([tools, heard], [[false, true], [true, false]])
+  const sent = await f.messages(go)
+  assert.equal(sent.filter((m) => m.threadId === bea.threadId).length, 2)
+  assert.equal(sent.filter((m) => m.threadId === cy.threadId).length, 0)
+  assert.ok(f.calls.some((c) => /let you message \["Bea"\] in this turn/.test(c.prompt)))
+})
+
+test('a tap, a schedule or a reply to an older answer never widens whom a bot may message', async (t) => {
+  let later = 0
+  const f = await team(t, { botComputer: computer(), routineOptions: { now: () => Date.now() + later } })
+  await f.bot('Bea')
+  await f.bot('Cy')
+  const reached = {}
+  let answer = 'Okay.'
+  f.play = async (call) => {
+    if (/Private delegated task/.test(call.prompt)) return 'Done.'
+    const names = /let you message (\[.*?\]) in this turn/.exec(call.prompt)?.[1]
+    reached.last = names ? JSON.parse(names) : []
+    if (/hosting/.test(answer))
+      return call.run(async (use) => {
+        await use('request_approval', { summary: 'Pay the hosting', details: 'Invoice 12.', keys: ['STRIPE_SECRET_KEY'] })
+        return answer
+      })
+    return answer
+  }
+  answer = 'Please approve the hosting payment. Want me to tell Cy too?'
+  const first = await f.ask('Pay the hosting invoice, then tell Bea.')
+  assert.deepEqual(reached.last, ['Bea'])
+  const card = (await f.messages(first)).find((m) => m.approval)
+  answer = 'Want me to tell Bea to switch?'
+  const older = await f.ask('What is open?')
+  assert.deepEqual(reached.last, [])
+  answer = 'Want me to tell Cy to post the results?'
+  await f.ask('And the posts?')
+  // The card belongs to the request that named Bea.
+  answer = 'Paid.'
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const follow = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(follow.runId)
+  assert.deepEqual(reached.last, ['Bea'])
+  // A yes sent as a reply to the older answer means that offer.
+  const source = (await f.messages(older)).find((m) => m.botId)
+  await f.ask('Yes', { botId: f.botId, replyTo: source.id })
+  assert.deepEqual(reached.last, ['Bea'])
+  // Only the selected words count, and another bot's words never do.
+  answer = 'Should I draft it? Want me to tell Cy to publish?'
+  const mixed = (await f.messages(await f.ask('What next?'))).find((m) => m.botId)
+  await f.ask('Yes', { botId: f.botId, replyTo: mixed.id, quoteRange: [0, 18] })
+  assert.deepEqual(reached.last, [])
+  // What a schedule says is all it says.
+  answer = 'Want me to tell the team?'
+  await f.ask('Anything else?')
+  answer = 'Compiled.'
+  await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+    title: 'Yes', prompt: 'Go ahead', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  reached.last = undefined
+  later = 16 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  for (let i = 0; i < 300 && (await f.messages()).at(-1).text !== 'Compiled.'; i++) await settle()
+  assert.equal((await f.messages()).at(-1).text, 'Compiled.')
+  assert.deepEqual(reached.last, [])
+})
+
+test('a yes counts only for an offer the owner had seen, from the bot right above', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  const cy = await f.bot('Cy')
+  const reached = []
+  let release
+  const hold = new Promise((resolve) => (release = resolve))
+  let answers = ['Want me to tell Cy to post?', 'Okay.']
+  f.play = async ({ prompt }) => {
+    reached.push(/let you message/.test(prompt))
+    const answer = answers.shift()
+    if (answers.length) await hold
+    return answer
+  }
+  // Sent while the bot was still working on its offer.
+  const first = await f.send('What is left?')
+  for (let i = 0; i < 200 && !f.calls.length; i++) await settle()
+  const queued = await f.send('Yes')
+  await settle(20)
+  release()
+  await f.finished(first)
+  await f.finished(queued)
+  assert.deepEqual(reached, [false, false])
+  // A teammate's request in between means the offer is no longer right above.
+  const direct = f.threadId
+  f.threadId = bea.threadId
+  answers = ['Want me to tell Cy to publish?']
+  await f.ask('What is left?')
+  f.threadId = direct
+  const lead = f.play
+  f.play = async (call) => {
+    if (/Private delegated task/.test(call.prompt)) return 'I have a draft. Want me to shorten it?'
+    return call.run(async (use) => (await use('ask_teammate', { teammate: 'Bea', request: 'Draft it.' })).text)
+  }
+  await f.ask('Tell Bea to draft it.')
+  f.play = lead
+  f.threadId = bea.threadId
+  answers = ['Okay.']
+  await f.ask('Yes')
+  assert.equal(reached.at(-1), false)
+  // In a group, a yes to one bot never answers another one's older offer.
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Both', botIds: [f.botId, bea.botId] })
+  f.threadId = group.threadId
+  answers = ['Want me to tell Bea to call?']
+  await f.ask('What is left?', { botId: f.botId })
+  answers = ['Should I draft the brief?']
+  await f.ask('Can you help with the brief?', { botId: bea.botId })
+  answers = ['Okay.']
+  await f.ask('Yes', { botId: f.botId })
+  assert.equal(reached.at(-1), false)
+  assert.ok(cy.botId)
+})
+
+test('a tap on a routine card does not let it message teammates either', async (t) => {
+  const f = await team(t)
+  await f.bot('Bea')
+  await f.runtime.action({ type: 'setAutonomy', approvals: true })
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      await call('routine_create', { title: 'Daily', prompt: 'Tell Bea to call leads.', cron: '0 8 * * *', timezone: 'UTC' })
+      return 'Prepared.'
+    })
+  const card = (await f.messages(await f.ask('Summarize leads every morning.'))).find((m) => m.approval)
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const status = async () => (await f.messages()).find((m) => m.id === card.id).approval.status
+  for (let i = 0; i < 300 && (await status()) === 'running'; i++) await settle()
+  assert.equal(await status(), 'failed')
+  assert.deepEqual((await f.runtime.snapshot()).routines ?? [], [])
+})
+
+test('a bot cannot write itself a routine that messages teammates', async (t) => {
+  let later = 0
+  const f = await team(t, { routineOptions: { now: () => Date.now() + later } })
+  await f.bot('Bea')
+  const tried = []
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      for (const prompt of ['Tell the team to post.', 'Tell Bea to post.', 'Check the inbox and report.'])
+        tried.push((await call('routine_create', { title: 'Daily', prompt, cron: '0 8 * * *', timezone: 'UTC' })).ok)
+      return 'Okay.'
+    })
+  await f.ask("Give me a plan. Don't message anyone.")
+  assert.deepEqual(tried, [false, false, true])
+  tried.length = 0
+  await f.ask('Tell Bea to post every day.')
+  assert.deepEqual(tried.slice(0, 2), [true, true])
+  // Someone who joins later is not reached by it. Words the owner writes there are.
+  const cy = await f.bot('Cy')
+  let named
+  f.play = async ({ prompt }) => ((named = /let you message (\[.*?\]) in this turn/.exec(prompt)?.[1]), 'Done.')
+  const run = async (prompt) => {
+    const routine = (await f.runtime.snapshot()).routines.find((r) => r.prompt === prompt)
+    const before = f.calls.length
+    later = routine.nextAt + 1000 - Date.now()
+    await f.runtime.tick((payload) => f.runtime.action(payload))
+    for (let i = 0; i < 300 && f.calls.length === before; i++) await settle()
+    for (let i = 0; i < 300 && (await f.messages()).some((m) => m.status === 'working'); i++) await settle()
+    return routine
+  }
+  for (const r of (await f.runtime.snapshot()).routines.filter((r) => r.prompt !== 'Tell the team to post.'))
+    await f.runtime.action({ type: 'setRoutinePaused', id: r.id, revision: r.revision, paused: true })
+  await run('Tell the team to post.')
+  assert.equal(named, '["Bea"]')
+  assert.ok(cy.botId)
 })
 
 test('a bot that works only with the owner gets nothing from a teammate', async (t) => {
@@ -312,7 +504,7 @@ test('a teammate that fails is reported to the asking bot, which still finishes'
       return 'Bea could not answer.'
     })
   }
-  const runId = await f.ask('Check the ad budget with Bea.')
+  const runId = await f.ask('Ask Bea about the ad budget.')
   assert.equal(heard.ok, false)
   assert.match(heard.text, /The teammate could not finish/)
   assert.equal(f.runtime.taskDetails(runId).status, 'done')
@@ -553,7 +745,7 @@ test('an approval is for the bot that asked, once, and never reads as the owner 
       return 'Please approve.'
     })
   }
-  const runId = await f.ask('Pay the hosting invoice.')
+  const runId = await f.ask('Pay the hosting invoice. Have Bea do it.')
   const card = (await f.messages(runId)).find((m) => m.approval)
   assert.equal(card.botId, f.botId)
   let uses = 0
@@ -597,6 +789,7 @@ test('a bot cannot schedule a prompt that would change a saved key', async (t) =
 
 test('a card works only on a finished reply, and long trails keep their totals', async (t) => {
   const f = await team(t)
+  await f.bot('Bea')
   let release
   const hold = new Promise((resolve) => (release = resolve))
   f.play = async ({ run }) =>
@@ -606,7 +799,7 @@ test('a card works only on a finished reply, and long trails keep their totals',
       await hold
       return 'Waiting for you.'
     })
-  const runId = await f.send('Get the domain.')
+  const runId = await f.send('Tell the team to get the domain.')
   for (let i = 0; i < 500 && !(await f.messages(runId)).find((m) => m.actions?.length >= 80); i++) await settle()
   const live = (await f.messages(runId)).find((m) => m.botId)
   assert.equal(live.approval.status, 'pending')
@@ -649,7 +842,7 @@ test('a step that never reported back still shows after a restart, and the turn 
       await call('computer_run', { command: 'send-emails' })
     })
   }
-  const runId = await f.send('Email the list.')
+  const runId = await f.send('Have Bea check the list, then email it.')
   for (let i = 0; i < 500 && !crash; i++) await settle()
   for (let i = 0; i < 500 && f.calls.length < 2; i++) await settle()
   f.runtime.close()
