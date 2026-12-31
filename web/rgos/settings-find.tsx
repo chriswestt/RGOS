@@ -78,7 +78,7 @@ const destinations: Destination[] = [
     tab: 'Bots',
     name: 'Import memory',
     section: 'Memory',
-    terms: 'preferences notes paste context projects history assistant',
+    terms: 'preferences notes paste context projects history assistant import text files markdown txt md',
   },
   {
     tab: 'Permissions',

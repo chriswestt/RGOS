@@ -4,7 +4,11 @@ Each owner has a separate installation. Your bots work together in groups and on
 
 **Open [RGOS on this Mac](http://127.0.0.1:4317)** while the server is running. After a [Mac installation](mac/README.md), double-click **RGOS.app** on the Desktop and use **RGOS** in the menu bar to restart or quit. For source development, use **Open RGOS.command** in the project root or run `npm start` inside `rgos`. The local version stops when the process stops or the Mac sleeps.
 
-### Build 32 · MVP
+### Build 34 · MVP
+
+Load up to 240 lines from text or Markdown files in **Settings → Bots → Import memory**. Review each batch separately. Voice review keeps unsent edits across app switches. **Launch checks** tests support for recording and speech recognition separately. Reopening a paused bot computer in the same page retains your private controls until handback. Refreshing a local app search keeps it local.
+
+### Build 32
 
 Open **Settings → Bots → Import memory** to [load reviewed notes](MEMORY.md). Video Studio and scene generation are deferred. Existing files and saved data remain untouched.
 

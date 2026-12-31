@@ -241,6 +241,101 @@ try {
     for (const text of [revised, preference]) assert.equal(prompt.includes(text), id !== iris)
     for (const text of [original, skipped, 'Abandoned context.']) assert.ok(!prompt.includes(text))
   }
+  // Files append locally, including a real drop into the panel. Neither a
+  // rejected file nor the next batch should leak into the first review.
+  await open(iris)
+  await menu('Chat memory')
+  await btn('Import memory', page.getByRole('dialog', { name: 'Chat memory' })).click()
+  const choose = async (files) => {
+    const opening = page.waitForEvent('filechooser')
+    await btn('Add files').click()
+    const chooser = await opening
+    assert.equal(chooser.isMultiple(), true)
+    await chooser.setFiles(files)
+  }
+  const file = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) })
+  const first = '[Project] Juniper has two color variants.'
+  const firstReview = reviews().length
+  const priorMessages = (await runtime.snapshot()).messages.length
+  const priorCalls = prompts.length
+  await choose([
+    file('personal-file.txt', '\uFEFF' + first),
+    file('more.md', '* [Preference] Use dark blue.'),
+  ])
+  await expect(field('Paste notes')).toHaveValue(first + '\n* [Preference] Use dark blue.')
+  await expect(dialog.getByLabel('Source', { exact: true })).toHaveValue('Other')
+  for (const [invalid, reason] of [
+    [file('not-notes.pdf', 'Abandoned'), 'plain text'],
+    [file('binary.md', [0xc3, 0x28]), 'UTF-8'],
+    [file('big.txt', 'x'.repeat(256 * 1024 + 1)), '256 KB'],
+    [file('overflow.md', 'Example\n'.repeat(239)), '240 notes'],
+  ]) {
+    await choose([file('ignore.txt', 'Abandoned'), invalid])
+    await expect(dialog.getByRole('alert')).toContainText(reason)
+    await expect(field('Paste notes')).toHaveValue(first + '\n* [Preference] Use dark blue.')
+  }
+  const more = Array.from({ length: 22 }, (_, i) => 'My file example number ' + (i + 1) + '.')
+  const tail = 'Juniper unreleased detail from the next batch.'
+  await dialog.locator('.mi-file').evaluate(
+    (target, content) => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File([content], 'local-label.md', { type: 'text/markdown' }))
+      for (const type of ['dragover', 'drop'])
+        target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }))
+    },
+    [...more, tail].join('\r\n'),
+  )
+  await expect(dialog).toContainText('25 / 240 lines')
+  await expect(dialog).toContainText('2 review batches')
+  await capture('files')
+  await btn('Edit notes').click()
+  await expect(dialog).toContainText('Batch 1 of 2')
+  await expect(field('Note 1')).toHaveValue('Juniper has two color variants.')
+  await expect(dialog.getByLabel('Category 1', { exact: true })).toHaveValue('project')
+  await expect(field('Note 24')).toHaveValue(more.at(-1))
+  await expect(field('Note 25')).toHaveCount(0)
+  await btn('Deselect all').click()
+  await expect(btn('Skip batch')).toBeVisible()
+  await btn('Select all').click()
+  await expect(check('Include note 24')).toBeChecked()
+  assert.equal(reviews().length, firstReview)
+  await checkStorage()
+  await btn('Review import').click()
+  await expect(btn('Add to memory')).toBeEnabled()
+  assert.equal(reviews().at(-1).notes.length, 24)
+  assert.ok(!JSON.stringify(requests).includes(tail))
+  assert.doesNotMatch(JSON.stringify(requests), /personal-file|local-label|more\.md/)
+  await btn('Add to memory').click()
+  await expect(dialog).toContainText('24 added')
+  await btn('Next batch').click()
+  await expect(dialog).toContainText('Batch 2 of 2')
+  await expect(check('Iris')).toBeChecked()
+  await expect(field('Note 1')).toHaveValue(tail)
+  assert.equal(reviews().length, firstReview + 1)
+  await btn('Review import').click()
+  await expect(btn('Add to memory')).toBeEnabled()
+  assert.equal(reviews().at(-1).notes.length, 1)
+  await btn('Add to memory').click()
+  await expect(dialog).toContainText('1 added')
+  await btn('Done').click()
+  const after = await runtime.snapshot()
+  assert.equal(after.messages.length, priorMessages + 25)
+  assert.equal(after.messages.filter((m) => m.text.includes(tail) && m.threadId === iris).length, 1)
+  assert.equal(prompts.length, priorCalls)
+  await checkStorage()
+  // A bad first batch must not strand the rest of a large import.
+  await menu('Chat memory')
+  await btn('Import memory', page.getByRole('dialog', { name: 'Chat memory' })).click()
+  const priorRequests = requests.length
+  await split('X'.repeat(8001) + '\nKeep this last note.')
+  await expect(btn('Review import')).toBeDisabled()
+  await btn('Delete note 1').click()
+  await btn('Skip batch').click()
+  await expect(field('Note 1')).toHaveValue('Keep this last note.')
+  await expect(dialog).toContainText('Batch 2 of 2')
+  await btn('Cancel').click()
+  assert.equal(requests.length, priorRequests)
+  assert.equal((await runtime.snapshot()).messages.length, after.messages.length)
   await page.unrouteAll({ behavior: 'wait' })
   assert.deepEqual(errors, [])
   console.log(

@@ -21,7 +21,7 @@ npm start
 Open [RGOS](http://127.0.0.1:4317). If RGOS already runs on this Mac, use one copy at a time. Stop the existing app from its menu before starting the new copy. Never expose the local port publicly.
 
 1. Create a bot and choose its role. Check your [model connections](rgos/PROVIDERS.md).
-2. Open **Settings → Bots → Import memory**. Pick the intended bot, review the notes and confirm. [Memory guide](rgos/MEMORY.md)
+2. Open **Settings → Bots → Import memory**. Paste notes or drop text and Markdown files. Choose the bots and approve each batch. [Memory guide](rgos/MEMORY.md)
 3. Ask a question about the notes and check the sources. Restart the app and open the same conversation.
 4. [Back up your data](rgos/BACKUPS.md) before importing larger collections.
 

@@ -807,7 +807,7 @@ export default function Settings({
                 <Import size={17} />
                 <span className="rp-grow">
                   Import memory
-                  <span className="rp-detail">Bring notes from another assistant to the bots you choose.</span>
+                  <span className="rp-detail">Paste notes or import text files for the bots you choose.</span>
                 </span>
                 <ChevronRight size={16} />
               </button>

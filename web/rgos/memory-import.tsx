@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, CircleCheck, Copy, LockKeyhole, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight, Check, CircleCheck, Copy, FilePlus2, LockKeyhole, Plus, Trash2 } from 'lucide-react'
 import { failure, names, request, type Model, type Snapshot } from './client'
 import { Avatar } from './marks'
 import { Panel } from './panels'
@@ -56,10 +56,45 @@ function parse(text: string, key: number): Note {
 }
 function noteError(text: string) {
   if (!text) return 'Enter a note or deselect it.'
-  if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(text))
-    return 'Use a single line without hidden characters.'
+  if (/[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return 'Use a single line without hidden characters.'
   if (text.length > 500) return 'Shorten this note by ' + (text.length - 500) + ' characters.'
   return ''
+}
+
+// Keep the worker's review limits. Unreviewed batches stay in this panel only.
+function batches(lines: string[]) {
+  const result: Note[][] = []
+  let total = 0
+  for (const [key, line] of lines.entries()) {
+    const note = parse(line, key)
+    if (!result.length || result.at(-1)!.length === 24 || total + note.text.length > 8000) {
+      result.push([])
+      total = 0
+    }
+    result.at(-1)!.push(note)
+    total += note.text.length
+  }
+  return result
+}
+
+async function readNotes(files: File[]) {
+  if (files.length > 10 || files.some((f) => !/\.(txt|md)$/i.test(f.name)))
+    throw Error('Choose up to 10 plain text (.txt) or Markdown (.md) files.')
+  if (files.reduce((bytes, f) => bytes + f.size, 0) > 256 * 1024)
+    throw Error('Choose a smaller set of files, up to 256 KB total.')
+  const text: string[] = []
+  for (const file of files) {
+    let content: string
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+    } catch {
+      throw Error('Could not read these notes. Save each file as UTF-8 plain text and try again.')
+    }
+    if (content.includes('\0') || !splitNotes(content).length)
+      throw Error('Choose text files with at least one note each.')
+    text.push(content.trim())
+  }
+  return text.join('\n')
 }
 
 export default function MemoryImport(props: Props) {
@@ -79,6 +114,11 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   const [source, select] = useState(sources[0])
   const [copied, copyStatus] = useState<'copied' | 'manual'>()
   const [paste, write] = useState('')
+  const [dragging, drag] = useState(false)
+  const [queue, queueBatches] = useState<Note[][]>([])
+  const [batchCount, countBatches] = useState(0)
+  const picker = useRef<HTMLInputElement>(null)
+  const sourceChosen = useRef(false)
   const [notes, edit] = useState<Note[]>()
   const [review, preview] = useState<Review>()
   const [receipt, finish] = useState<Receipt>()
@@ -87,8 +127,11 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
   const token = useRef<string | null>(null)
-  const serial = useRef(24)
+  const serial = useRef(240)
   const lines = splitNotes(paste)
+  const ready = lines.length > 0 && lines.length <= 240
+  const groups = ready ? batches(lines) : []
+  const batchNumber = batchCount - queue.length
   const selected = (notes ?? [])
     .filter((row) => row.included)
     .map(({ kind, text }) => ({ kind, text: text.trim() }))
@@ -121,7 +164,7 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
     const root = panel.current
     if (root?.parentElement) root.parentElement.scrollTop = 0
     root?.focus({ preventScroll: true })
-  }, [step, error])
+  }, [step, error, batchNumber])
   useEffect(
     () => () => {
       active.current?.abort()
@@ -154,6 +197,35 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
   }
   function change(key: number, values: Partial<Note>) {
     edit((rows) => rows?.map((row) => (row.key === key ? { ...row, ...values } : row)))
+  }
+  async function addFiles(files: File[]) {
+    if (!files.length || busy || active.current || notes || review || receipt) return
+    const controller = new AbortController()
+    active.current = controller
+    lock(true)
+    warn('')
+    try {
+      const content = await readNotes(files)
+      if (controller.signal.aborted) return
+      const combined = paste.trim() ? paste.trimEnd() + '\n' + content : content
+      if (splitNotes(combined).length > 240)
+        throw Error('Choose fewer files. You can review 240 notes at a time.')
+      if (!sourceChosen.current && !paste.trim()) select('Other')
+      write(combined)
+    } catch (e) {
+      if (!controller.signal.aborted) warn(e instanceof Error ? e.message : 'Could not read these notes.')
+    } finally {
+      active.current = null
+      if (!controller.signal.aborted) lock(false)
+    }
+  }
+  function nextBatch() {
+    if (busy || !queue.length) return
+    if (review) revise()
+    finish(undefined)
+    edit(queue[0])
+    queueBatches(queue.slice(1))
+    warn('')
   }
   function revise() {
     if (active.current || !token.current) return
@@ -211,8 +283,35 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
 
   return (
     <Panel title="Import memory" description={step} close={close} locked={busy}>
-      <div className="mi-panel" ref={panel} tabIndex={-1}>
+      <div
+        className="mi-panel"
+        ref={panel}
+        tabIndex={-1}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          e.stopPropagation()
+          const allowed = !busy && !notes && !receipt
+          e.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
+          drag(allowed)
+        }}
+        onDragLeave={(e) => {
+          if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) drag(false)
+        }}
+        onDrop={(e) => {
+          drag(false)
+          if (!e.dataTransfer.files.length && !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          e.stopPropagation()
+          void addFiles(Array.from(e.dataTransfer.files))
+        }}
+      >
         {error && <p role="alert">{error}</p>}
+        {batchCount > 1 && (
+          <p className="rp-detail">
+            Batch {batchNumber} of {batchCount} · Review each batch separately.
+          </p>
+        )}
         {receipt ? (
           <>
             <div className="mi-receipt" role="status">
@@ -233,9 +332,16 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
             <p className="rp-detail">
               Open Chat memory in each conversation to review or exclude imported notes.
             </p>
-            <button className="pill primary" onClick={close} disabled={busy}>
-              Done
-            </button>
+            <div className="mi-actions">
+              <button className={queue.length ? 'pill' : 'pill primary'} onClick={close} disabled={busy}>
+                {queue.length ? 'Finish early' : 'Done'}
+              </button>
+              {!!queue.length && (
+                <button className="pill primary" onClick={nextBatch} disabled={busy}>
+                  Next batch <ArrowRight size={15} />
+                </button>
+              )}
+            </div>
           </>
         ) : review ? (
           <>
@@ -286,17 +392,34 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
               <button className="pill" disabled={busy} onClick={revise}>
                 Edit details
               </button>
-              <button className="pill primary" disabled={busy || !newNotes} onClick={() => void submit()}>
-                {busy ? 'Adding…' : 'Add to memory'}
-              </button>
+              {!newNotes && queue.length ? (
+                <button className="pill primary" onClick={nextBatch} disabled={busy}>
+                  Next batch <ArrowRight size={15} />
+                </button>
+              ) : (
+                <button className="pill primary" disabled={busy || !newNotes} onClick={() => void submit()}>
+                  {busy ? 'Adding…' : 'Add to memory'}
+                </button>
+              )}
             </div>
           </>
         ) : notes ? (
           <>
             <section>
-              <h3>
-                {source} · {selected.length} of {notes.length} selected
-              </h3>
+              <div className="mi-actions">
+                <h3>
+                  {source} · {selected.length} of {notes.length} selected
+                </h3>
+                {notes.length > 1 && (
+                  <button
+                    className="mi-add"
+                    disabled={busy}
+                    onClick={() => edit(notes.map((row) => ({ ...row, included: !selected.length })))}
+                  >
+                    {selected.length ? 'Deselect all' : 'Select all'}
+                  </button>
+                )}
+              </div>
               <div className="mi-notes">
                 {notes.map((row, index) => {
                   const num = index + 1
@@ -396,9 +519,15 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
               <button className="pill" disabled={busy} onClick={close}>
                 Cancel
               </button>
-              <button className="pill primary" disabled={busy || !!issue} onClick={() => void submit()}>
-                {busy ? 'Checking…' : 'Review import'} <ArrowRight size={15} />
-              </button>
+              {queue.length && !selected.length ? (
+                <button className="pill primary" disabled={busy} onClick={nextBatch}>
+                  Skip batch <ArrowRight size={15} />
+                </button>
+              ) : (
+                <button className="pill primary" disabled={busy || !!issue} onClick={() => void submit()}>
+                  {busy ? 'Checking…' : 'Review import'} <ArrowRight size={15} />
+                </button>
+              )}
             </div>
           </>
         ) : (
@@ -409,7 +538,11 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
                 className="rp-input"
                 aria-label="Source"
                 value={source}
-                onChange={(e) => select(e.target.value)}
+                disabled={busy}
+                onChange={(e) => {
+                  sourceChosen.current = true
+                  select(e.target.value)
+                }}
               >
                 {sources.map((value) => (
                   <option key={value}>{value}</option>
@@ -445,6 +578,26 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
                 </label>
               )}
             </div>
+            <div className={'mi-file' + (dragging ? ' mi-dragging' : '')}>
+              <input
+                ref={picker}
+                type="file"
+                hidden
+                multiple
+                accept=".txt,.md,text/plain,text/markdown"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? [])
+                  e.target.value = ''
+                  void addFiles(files)
+                }}
+              />
+              <button className="pill" disabled={busy} onClick={() => picker.current?.click()}>
+                <FilePlus2 size={16} /> {busy ? 'Reading…' : 'Add files'}
+              </button>
+              <span className="rp-detail">
+                {dragging ? 'Drop to append notes' : 'Or drop .txt or .md files here'}
+              </span>
+            </div>
             <label>
               <span className="rp-label">Paste notes</span>
               <textarea
@@ -454,25 +607,35 @@ function ImportPanel({ state, threadId, close, refresh }: Props) {
                 rows={5}
                 placeholder={'I work in Pacific time.\nI prefer short updates.'}
                 value={paste}
-                onChange={(e) => write(e.target.value)}
+                disabled={busy}
+                onChange={(e) => {
+                  write(e.target.value)
+                  if (error) warn('')
+                }}
               />
-              <span className="rp-note">{lines.length} / 24 lines · One note per line</span>
+              <span className="rp-note">
+                {lines.length} / 240 lines · One note per line
+                {groups.length > 1 && ' · ' + groups.length + ' review batches'}
+              </span>
             </label>
-            {lines.length > 24 && <p role="alert">Choose up to 24 lines for this import.</p>}
+            {lines.length > 240 && <p role="alert">Choose up to 240 lines for this import.</p>}
             <div className="mi-help rp-detail">
               <LockKeyhole size={15} />
               Remove passwords, account numbers, private links and unwanted instructions. Editing stays on
               this device until review.
             </div>
             <div className="mi-actions">
-              <button className="pill" onClick={close}>
+              <button className="pill" disabled={busy} onClick={close}>
                 Cancel
               </button>
               <button
                 className="pill primary"
-                disabled={!lines.length || lines.length > 24}
+                disabled={busy || !ready}
                 onClick={() => {
-                  edit(lines.map(parse))
+                  warn('')
+                  edit(groups[0])
+                  countBatches(groups.length)
+                  queueBatches(groups.slice(1))
                   write('')
                 }}
               >
