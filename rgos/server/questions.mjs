@@ -3,7 +3,7 @@
 import { credential } from './memory.mjs'
 
 export const questionGuide = [
-  'If a missing decision would materially change the result, ask the owner before proceeding.',
+  'Pick sensible defaults yourself and say what you picked. Only when a choice is really the owner’s and a wrong guess would waste the work, ask.',
   'Write a brief introduction in "text" and add "questions":[{"question":"Which channels?","multiSelect":true,"allowSkip":true,"options":[{"label":"Email","description":"Reach existing subscribers","recommended":true},"Social"]}].',
   'Ask 1 to 5 short questions with 1 to 6 distinct choices. Default is one selection plus a custom alternative. Set allowFreeText:false for fixed choices. A short description, one recommended option and danger:true for a risky choice are optional.',
   'Never use a question card to collect a password, key or other sensitive data. Do not include steps or handoffs with questions. Otherwise answer directly.',
