@@ -11,7 +11,7 @@
     "events:composio": "node hosting/composio-events.mjs",
     "backup": "node server/backup.mjs",
     "doctor": "node server/doctor.mjs",
-    "build": "cd ../web && ./node_modules/.bin/vite build --config rgos.config.ts",
+    "build": "cd ../web && ./node_modules/.bin/vite build --config rgos.config.ts && node ../rgos/build-id.mjs",
     "check": "cd ../web && ./node_modules/.bin/tsc --noEmit -p rgos/tsconfig.json",
     "test": "node --test server/*.test.mjs hosting/*.test.mjs",
     "start": "node server/index.mjs",

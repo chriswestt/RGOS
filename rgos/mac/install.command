@@ -27,10 +27,6 @@ if [[ -e "$target" || -L "$target" ]]; then
   exit 1
 fi
 bundler=../../web/node_modules/.bin/esbuild
-if [[ ! -x "$bundler" || ! -f ../node_modules/web-push/package.json || ! -f ../node_modules/age-encryption/package.json || ! -f ../dist/index.html ]]; then
-  print -u2 'Install dependencies and build RGOS first. See rgos/README.md.'
-  exit 1
-fi
 for dir in "${path[@]}" /opt/homebrew/bin /usr/local/bin "$HOME"/.nvm/versions/node/v*/bin(NnOn); do
   if [[ "$dir" = /* && -x "$dir/node" ]] && "$dir/node" -e 'process.exit(Number(process.versions.node.split(".")[0]) < 24 ? 1 : 0)'; then
     export PATH="$dir:$PATH"
@@ -39,6 +35,10 @@ for dir in "${path[@]}" /opt/homebrew/bin /usr/local/bin "$HOME"/.nvm/versions/n
 done
 if ! command -v node >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 24 ? 1 : 0)'; then
   print -u2 'RGOS requires Node.js 24 or newer.'
+  exit 1
+fi
+if [[ ! -x "$bundler" || ! -f ../node_modules/web-push/package.json || ! -f ../node_modules/age-encryption/package.json || ! -f ../dist/index.html || ! -f ../dist/rgos-build.txt ]] || ! node ../build-id.mjs --check; then
+  print -u2 'Install dependencies and build RGOS first. See rgos/README.md.'
   exit 1
 fi
 /usr/bin/xcrun --find swiftc >/dev/null
@@ -79,7 +79,7 @@ for (const folder of ['', 'assets']) {
   for (const file of readdirSync(root)) {
     const allowed = folder
       ? /^[A-Za-z0-9_.-]+\.(?:js|css|woff2|svg)$/
-      : /^(?:index\.html|sw\.js|manifest\.webmanifest|(?:apple-touch-icon|badge-72|favicon-32|icon-192|icon-512|icon-maskable-512)\.png)$/
+      : /^(?:index\.html|sw\.js|manifest\.webmanifest|rgos-build\.txt|(?:apple-touch-icon|badge-72|favicon-32|icon-192|icon-512|icon-maskable-512)\.png)$/
     if (!allowed.test(file)) continue
     const asset = join(root,file)
     if (!lstatSync(asset).isFile()) throw Error('Unexpected bundle asset.')

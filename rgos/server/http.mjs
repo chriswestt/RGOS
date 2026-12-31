@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
@@ -22,6 +23,17 @@ const pushPath = '/api/v1/notifications/push/'
 const limit = 65536
 const randomToken = () => randomBytes(32).toString('hex')
 const stillSignedIn = Symbol('stillSignedIn')
+
+// Read once so rebuilding files under a running worker cannot change its identity.
+function localBuildID(dist) {
+  if (!dist) return
+  try {
+    const value = readFileSync(join(dist, 'rgos-build.txt'), 'utf8')
+    if (/^[a-f0-9]{64}\n?$/.test(value)) return value.trim()
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 
 function json(res, status, body) {
   if (res.destroyed || res.writableEnded) return
@@ -177,6 +189,7 @@ export function createApp({
 }) {
   validateAccess({ origin, secret })
   const external = Boolean(origin)
+  const buildID = external ? undefined : localBuildID(dist)
   if ((phone && external) || (pairing && !external)) throw Error('Invalid phone access mode.')
   const hostedControls = external && !pairing && ownerComputer === true
   const receiveHook = pairing ? null : createHookReceiver(runtime)
@@ -284,6 +297,7 @@ export function createApp({
         if (post || !/^(assets\/|brand\/)?[A-Za-z0-9_.-]+$/.test(asset) || !types[extname(asset)])
           return json(res, 404, { error: 'Missing resource.' })
         const body = await readFile(join(dist, asset))
+        if (asset === 'manifest.webmanifest' && buildID) res.setHeader('X-RGOS-Build', buildID)
         res.setHeader('Content-Type', types[extname(asset)])
         return res.end(body)
       }

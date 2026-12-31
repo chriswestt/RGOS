@@ -33,6 +33,12 @@ const unrelated = createServer((req, res) => {
   if (req.url !== '/manifest.webmanifest') redirected = true
   res.writeHead(302, { location: '/elsewhere' }).end()
 })
+let oldRequests = 0
+const older = createServer((req, res) => {
+  if (oldRequests++ > 0) res.setHeader('X-RGOS-Build', '0'.repeat(64))
+  res.end(JSON.stringify({ name: 'RGOS', start_url: '/', display: 'standalone' }))
+})
+const servers = [unused, unrelated, older]
 try {
   // Observe the handoff from a disposable worker, without contacting Orgo.
   // No generic import of arbitrary startup fields or inherited secrets.
@@ -140,11 +146,11 @@ try {
     ],
     options,
   )
-  for (const server of [unused, unrelated]) {
+  for (const server of servers) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
   }
-  const ports = [unused, unrelated].map((s) => String(s.address().port))
+  const ports = servers.map((s) => String(s.address().port))
   unused.close()
   await once(unused, 'close')
   await run(helper, [resources, profile, ...ports], {
@@ -159,6 +165,7 @@ try {
       RGOS_ORGO_COMPUTER_ID: 'ab123456-1234-1234-1234-123456789012',
     },
   })
+  assert.equal(oldRequests, 2)
   assert.equal(statSync(join(profile, '.rgos/data/chat.sqlite')).mode & 0o077, 0)
   const archive = join(root, 'test mac backup.age')
   const recovery = join(root, 'recovery')
@@ -206,7 +213,6 @@ try {
     'PASS  Signed local bundle, installer guards, private data, restart, duplicate opens, activity cap, separate mock Keychain items for Orgo and Composio, private local tasks, worker alert pipe, private mock notices, mutes and click routes.',
   )
 } finally {
-  unused.close()
-  unrelated.close()
+  for (const server of servers) server.close()
   rmSync(root, { recursive: true, force: true })
 }

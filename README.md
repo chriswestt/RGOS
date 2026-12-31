@@ -1,10 +1,14 @@
-# RGOS · Private MVP
+# RGOS · Single-owner MVP
 
 One owner, multiple bots. Start with a conversation, connect a subscription and load a few notes. Bot roles, group chats, questions, progress updates, file uploads, drawing, voice, usage and private memory are part of the app. Content Studio is out of scope for this version.
 
 ## Run a fresh clone
 
-Use Node.js 24 or newer with npm.
+Use Node.js 24 or newer with npm. The code is public. Each installation keeps its own data.
+
+On Mac, double-click **Open RGOS.command** in a trusted clone to install dependencies, build and open RGOS in the default browser. Keep its Terminal window open. Press Control-C to stop. For a standalone window, use the [Mac app instructions](rgos/mac/README.md). Quit any older copy before switching builds.
+
+To run from a terminal on Mac or Linux, use
 
 ```sh
 git clone https://github.com/chriswestt/RGOS.git

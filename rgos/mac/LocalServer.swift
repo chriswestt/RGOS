@@ -14,13 +14,15 @@ private final class Loopback: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class LocalServer {
     enum Problem: LocalizedError {
-        case node, unavailable, stopping, port
+        case node, unavailable, stopping, port, build, differentBuild
         var errorDescription: String? {
             switch self {
             case .node: return "Install Node.js 24 or later and rebuild the RGOS app."
             case .unavailable: return "The local server could not start. Check free space and whether another worker has this data folder open."
             case .stopping: return "The server is still finishing work. Try again in a moment."
             case .port: return "Another service is using the RGOS port. Close it before opening RGOS."
+            case .build: return "This copy of RGOS is missing a valid build ID. Rebuild and reinstall the app."
+            case .differentBuild: return "A different version of RGOS is running. Quit the other RGOS app or stop its server, then reopen this copy."
             }
         }
     }
@@ -29,6 +31,7 @@ final class LocalServer {
     let port: Int
     let home: URL
     let resources: URL
+    private let buildID: String?
     private var worker: Process?
     private let client: URLSession
     private let settings: any SettingsStore
@@ -47,12 +50,20 @@ final class LocalServer {
     init(resources: URL, home: URL, settings: any SettingsStore,
          orgo: (any OrgoStore)? = nil, port: Int = 4317) {
         self.resources = resources
+        let marker = resources.appendingPathComponent("dist/rgos-build.txt")
+        if let value = try? String(contentsOf: marker, encoding: .utf8),
+           value.range(of: #"\A[a-f0-9]{64}\n?\z"#, options: .regularExpression) != nil {
+            self.buildID = String(value.prefix(64))
+        } else {
+            self.buildID = nil
+        }
         self.home = home
         self.settings = settings
         self.orgo = orgo
         self.port = port
         self.url = URL(string: "http://127.0.0.1:\(port)")!
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 1
         config.timeoutIntervalForResource = 2
         config.httpCookieStorage = nil
@@ -74,10 +85,12 @@ final class LocalServer {
         } catch let error as URLError where error.code == .cannotConnectToHost {
             return false
         } catch { throw Problem.port }
-        guard (pair.1 as? HTTPURLResponse)?.statusCode == 200,
+        guard let response = pair.1 as? HTTPURLResponse, response.statusCode == 200,
               let manifest = try? JSONSerialization.jsonObject(with: pair.0) as? [String: Any],
               manifest["name"] as? String == "RGOS", manifest["start_url"] as? String == "/",
               manifest["display"] as? String == "standalone" else { throw Problem.port }
+        guard let buildID else { throw Problem.build }
+        guard response.value(forHTTPHeaderField: "X-RGOS-Build") == buildID else { throw Problem.differentBuild }
         return true
     }
 
@@ -115,6 +128,7 @@ final class LocalServer {
         guard !ownsServer else { throw Problem.stopping }
         guard let node = try? String(contentsOf: resources.appendingPathComponent("node.path"), encoding: .utf8),
               node.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: node) else { throw Problem.node }
+        guard buildID != nil else { throw Problem.build }
         let child = Process()
         child.executableURL = URL(fileURLWithPath: node)
         child.arguments = [resources.appendingPathComponent("bootstrap.mjs").path]

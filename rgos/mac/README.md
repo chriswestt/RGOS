@@ -52,7 +52,7 @@ The last command creates `~/Desktop/RGOS.app`. On an iCloud Desktop, the signed 
 
 ## Open, restart and quit
 
-- **Open RGOS** checks [the local server](http://127.0.0.1:4317). It reuses a responding RGOS instance, starts the bundled copy if the port is free and refuses an unrelated response. It brings the window forward if it already exists.
+- **Open RGOS** checks [the local server](http://127.0.0.1:4317). It reuses a running worker only when the build IDs match. If another build is running, quit that app or stop its server before trying again. When the port is free, RGOS starts the bundled copy.
 - **Restart local server** works only for the worker this app started. Let active jobs finish before restarting. Interrupted work can pause for manual resume.
 - **Recent activity** shows the latest 20 startup and shutdown events in memory. It never includes worker output, task details or chat names.
 - **Quit RGOS** stops the worker the app started. Closing the chat window leaves that worker running. A server started separately stays under its original controls. For example, stop `npm start` with Control-C in its own Terminal, then choose **Open RGOS**.

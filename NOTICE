@@ -1,3 +1,9 @@
+RGOS standalone edition
+
+RGOS adapts the FounderOS client and packages the RGOS worker, Mac launcher
+and setup tools separately. Upstream credits follow. The broader desktop,
+Optimal Engine and Content Lab distributions are outside this checkout.
+
 BusinessOS
 Copyright 2026 MIOSA LLC and BusinessOS contributors
 

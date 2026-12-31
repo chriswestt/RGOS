@@ -270,8 +270,9 @@ private struct TestHost {
     static func main() async throws {
         try verifyPrivateHost()
         let args = CommandLine.arguments
-        guard args.count == 5, let port = Int(args[3]), let foreign = Int(args[4]),
-              port > 1024, foreign > 1024, port != 4317, foreign != 4317, foreign != port,
+        guard args.count == 6, let port = Int(args[3]), let foreign = Int(args[4]), let older = Int(args[5]),
+              Set([port, foreign, older]).count == 3,
+              [port, foreign, older].allSatisfy({ $0 > 1024 && $0 != 4317 }),
               args[2].hasSuffix("/synthetic-home"), !FileManager.default.fileExists(atPath: args[2])
         else { throw Failure(message: "Require a disposable profile and unused test ports.") }
         let resources = URL(fileURLWithPath: args[1])
@@ -368,6 +369,14 @@ private struct TestHost {
             try await occupied.start()
             throw Failure(message: "Accepted another service")
         } catch LocalServer.Problem.port {}
+        let stale = LocalServer(resources: resources, home: home, settings: store, orgo: orgo, port: older)
+        for reason in ["missing", "different"] {
+            do {
+                try await stale.start()
+                throw Failure(message: "Accepted an RGOS server with a \(reason) build ID")
+            } catch LocalServer.Problem.differentBuild {}
+        }
+        try check(await orgo.reads == 0, "Consulted Orgo before acquiring an available port")
         try check(await store.reads == 0, "Consulted settings before acquiring an available port")
         let secret = try Composio(key: " synthetic-project-key ", user: " synthetic-user ")
         try check(secret.key == "synthetic-project-key" && secret.user == "synthetic-user", "Input trimming")
@@ -388,6 +397,10 @@ private struct TestHost {
         do {
             try await host.start()
             try check(host.ownsServer, "Did not acquire worker")
+            do {
+                try await missing.start()
+                throw Failure(message: "Reused a worker without a local build ID")
+            } catch LocalServer.Problem.build {}
             try await verifyTasks()
             try await verifyOrgo(false)
             let state = try await read("api/state")

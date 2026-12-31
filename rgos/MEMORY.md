@@ -11,7 +11,7 @@ Older versions offered sharing between people’s installations. Upgrading leave
 ## Import notes from another assistant
 
 1. Open **Settings → Bots → Import memory** on Mac or phone. From **+ → Chat memory → Import memory**, the current direct chat is already selected.
-2. Use **Copy prompt** in the other assistant, then paste its answer here. You can also paste your own list. Use one fact per line. Remove sensitive details and unwanted instructions. Check dates, names and amounts.
+2. Choose **Copy prompt** in RGOS. Paste the prompt into the other assistant, then paste its answer back into RGOS. You can also paste your own list. Use one fact per line. Remove sensitive details and unwanted instructions. Check dates, names and amounts.
 3. Choose **Edit notes** to correct, remove or categorize individual lines. Choose up to 24 different notes and up to eight of your own direct chats. Each line can contain 500 characters, up to 8,000 total.
 4. **Review import** sends the selected lines to your private worker. Review the bots, future model access and connected memory destinations. **Add to memory** saves each new note as its own message. No model runs during import. If a chat has an Optimal Engine connection, this also submits its new notes to that private workspace. The receipt distinguishes confirmed saves from unconfirmed ones.
 5. In each receiving chat, choose **+ → Chat memory → Show → Imported notes**. Search by text or category. Follow a note back to its message, or exclude it and its linked replies from future recall. Each chat has an independent copy.

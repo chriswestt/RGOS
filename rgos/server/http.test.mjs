@@ -12,9 +12,11 @@ const remote = { origin: 'https://rgos.test', secret: 'owner-key-for-a-loopback-
 const pushPath = '/api/v1/notifications/push/'
 const sensitive = 'Do-not-expose-this-value'
 
-async function setup(t, options = {}) {
+async function setup(t, options = {}, marker) {
   const dist = mkdtempSync(join(tmpdir(), 'rgos-http-test-'))
   writeFileSync(join(dist, 'index.html'), '<title>RGOS</title>')
+  writeFileSync(join(dist, 'manifest.webmanifest'), '{"name":"RGOS"}')
+  if (marker !== undefined) writeFileSync(join(dist, 'rgos-build.txt'), marker)
   writeFileSync(join(dist, 'sw.js'), '// worker')
   writeFileSync(join(dist, 'private.sqlite'), sensitive)
   const changes = new Set()
@@ -84,8 +86,27 @@ async function setup(t, options = {}) {
     )
     return { cookie: cookie.split(';')[0] }
   }
-  return { send, login, changes, port, host, server }
+  return { send, login, changes, port, host, server, dist }
 }
+
+test('local launcher sees the worker build at startup even if the client is rebuilt later', async (t) => {
+  const build = 'a4'.repeat(32)
+  const { send, dist } = await setup(t, {}, build + '\n')
+  writeFileSync(join(dist, 'rgos-build.txt'), 'b'.repeat(64))
+  assert.equal((await send('/manifest.webmanifest')).headers['x-rgos-build'], build)
+  assert.equal((await send('/')).headers['x-rgos-build'], undefined)
+  assert.equal((await send('/rgos-build.txt')).status, 404)
+  for (const [options, marker] of [
+    [remote, build],
+    [{}, undefined],
+    [{}, 'bad\nheader'],
+  ]) {
+    const other = await setup(t, options, marker)
+    const manifest = await other.send('/manifest.webmanifest')
+    assert.equal(manifest.status, 200)
+    assert.equal(manifest.headers['x-rgos-build'], undefined)
+  }
+})
 
 test('incomplete or invalid remote settings fail closed without echoing configuration', () => {
   for (const options of [

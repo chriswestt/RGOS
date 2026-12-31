@@ -1,5 +1,7 @@
 # Third-party notices
 
+This checkout contains the standalone RGOS client and worker. Licenses for client assets are in `web/rgos/assets`. The upstream notices below also credit components from the full FounderOS distribution that are absent here.
+
 FounderOS includes code ported from, and packages published by, the projects below. Each ported file keeps a header naming its source repository, commit, original path and licence, and a line naming FounderOS's changes (SPEC v3 run rule 2). Each licence's full text appears once, at the end of this file.
 
 ## RGOS live computer
