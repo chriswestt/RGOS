@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRuntime } from './runtime.mjs'
@@ -7,8 +7,13 @@ import { PROVIDERS } from './providers.mjs'
 
 // A stand-in for a model client: it speaks MCP to the turn's bridge through
 // the real shim, as Claude Code and Codex do.
+const clients = new Set()
+// One left behind by a turn that was cut off would keep this file running.
+after(() => clients.forEach((child) => child.kill('SIGKILL')))
 async function client(mcp, work) {
   const child = spawn(mcp.command, mcp.args, { env: mcp.env })
+  clients.add(child)
+  child.once('exit', () => clients.delete(child))
   const waiting = new Map()
   let buffer = ''
   let next = 0
