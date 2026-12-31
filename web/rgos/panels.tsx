@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   Pencil,
   RefreshCw,
+  Trash2,
   Upload,
   UsersRound,
   X,
@@ -170,14 +171,56 @@ async function profileGuard({ instructions, ...fields }: Omit<Bot, 'appearance' 
   return { ...fields, instructionsHash: Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('') }
 }
 
+type BotTarget = Pick<Bot, 'id' | 'name'>
+
+export function DeleteBotDialog({
+  bot, action, close, removed,
+}: {
+  bot: BotTarget
+  action: Action
+  close: () => void
+  removed: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function confirm() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await action({ type: 'deleteBot', botId: bot.id, name: bot.name, confirmed: true })
+      removed()
+    } catch (e) {
+      setError(failure(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <Panel title={'Delete ' + bot.name + '?'} close={close} locked={busy}>
+      <p className="rp-delete-summary">
+        This removes <strong dir="auto">{bot.name}</strong> and its direct chat from all devices,
+        stops its routines and removes it from groups. Earlier group messages stay.
+      </p>
+      {error && <div role="alert">{error}</div>}
+      <div className="rp-delete-actions">
+        <button type="button" className="pill" disabled={busy} onClick={close}>Cancel</button>
+        <button type="button" className="pill danger" disabled={busy} onClick={confirm}>
+          <Trash2 size={15} /> {busy ? 'Deleting…' : 'Delete bot'}
+        </button>
+      </div>
+    </Panel>
+  )
+}
+
 export function BotEditor({
   bot,
   initialAvatar = false,
   action,
+  deleteBot,
   select,
   csrf,
   providers,
-}: { bot?: Bot; initialAvatar?: boolean } & Submit & Pick<Snapshot, 'csrf' | 'providers'>) {
+}: { bot?: Bot; initialAvatar?: boolean; deleteBot: (bot: BotTarget) => void } & Submit & Pick<Snapshot, 'csrf' | 'providers'>) {
   // Live snapshots can change while this form is open. Keep the exact base
   // the owner saw, even when saving just a photo or a color.
   const [base] = useState(() =>
@@ -573,6 +616,17 @@ export function BotEditor({
           with its own models.
         </p>
       </fieldset>
+      {base && (
+        <button
+          type="button"
+          className="rp-delete-bot"
+          aria-haspopup="dialog"
+          disabled={waiting || loading}
+          onClick={() => deleteBot({ id: base.id, name: base.name })}
+        >
+          <Trash2 size={16} /> Delete bot
+        </button>
+      )}
       <SubmitButton waiting={waiting} error={error} disabled={!name.trim() || loading}>
         {bot ? 'Save changes' : 'Create bot'}
       </SubmitButton>

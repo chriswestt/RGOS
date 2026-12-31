@@ -517,6 +517,33 @@ textarea.rp-input {
 .rp-submit button:hover:enabled {
   opacity: 0.9;
 }
+.rs-chat-menu [role='menuitem'].rs-delete-bot,
+.rp-delete-bot {
+  color: var(--danger);
+}
+.rp-delete-bot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  border-radius: 20px;
+  font-weight: 500;
+}
+.rp-delete-bot:hover {
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
+.rp-delete-summary {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.rp-delete-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
 .rp-spin {
   animation: rp-spin 0.8s linear infinite;
 }

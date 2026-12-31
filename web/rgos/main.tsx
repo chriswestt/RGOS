@@ -37,7 +37,7 @@ import {
   type Routine,
 } from './client'
 import { Avatar, Portrait, Overlay, ProviderLogo } from './marks'
-import { Panel, GroupEditor, BotEditor, lazyPanel } from './panels'
+import { Panel, GroupEditor, BotEditor, DeleteBotDialog, lazyPanel } from './panels'
 import { connectAnswers } from './live-answer'
 import { useTheme } from './theme'
 import { useTaskAlerts } from './notifications'
@@ -439,6 +439,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   const [modal, show] = useState<Modal | undefined>(launch ? 'connections' : undefined)
   const [detailsFor, setDetailsFor] = useState<{ id: string; tab?: 'Members' }>()
   const [editor, editing] = useState<{ id: string; avatar: boolean }>()
+  const [deleting, deleteBot] = useState<Pick<Bot, 'id' | 'name'>>()
   const [routineId, setRoutineId] = useState<string>()
   const [destination, setDestination] = useState<Destination | undefined>(
     launch && [...models, 'computer', 'integrations'].includes(launch) ? (launch as Destination) : undefined,
@@ -460,6 +461,14 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   const thread = selected || (!mobile ? recentChat : undefined)
   const agent = state.bots.find((b) => b.id === thread?.botIds[0])
   const editingBot = state.bots.find((b) => b.id === editor?.id)
+  useEffect(() => {
+    if (modal === 'edit' && !editingBot) show(undefined)
+    if (deleting && !state.bots.some((b) => b.id === deleting.id)) deleteBot(undefined)
+    if (!selected && current.id && !thread) {
+      history.replaceState({}, '', chatPath(''))
+      setCurrent({ id: '' })
+    }
+  }, [current.id, thread, selected, modal, editingBot, deleting, state.bots])
   const last = new Map<string, Message>()
   for (const m of state.messages) last.set(m.threadId, m)
   const unread = useRosterUnread(useUnread(state, thread?.id), thread?.id)
@@ -680,6 +689,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               roster={roster}
               current={thread?.id}
               editBot={(id) => edit(state.bots.find((bot) => bot.id === id))}
+              deleteBot={deleteBot}
               last={last}
               unread={unread}
               select={select}
@@ -881,11 +891,23 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           })}
         </Panel>
       )}
-      {(modal === 'create' || modal === 'edit') && (
+      {deleting && (
+        <DeleteBotDialog
+          bot={deleting}
+          action={action}
+          close={() => deleteBot(undefined)}
+          removed={() => {
+            deleteBot(undefined)
+            if (modal === 'edit') close()
+          }}
+        />
+      )}
+      {(modal === 'create' || (modal === 'edit' && editingBot)) && (
         <Panel key={modal} title={modal === 'edit' ? 'Bot settings' : 'New bot'} close={close}>
           <BotEditor
             bot={modal === 'edit' ? editingBot : undefined}
             initialAvatar={modal === 'edit' && editor?.avatar}
+            deleteBot={deleteBot}
             action={action}
             select={select}
             csrf={state.csrf}

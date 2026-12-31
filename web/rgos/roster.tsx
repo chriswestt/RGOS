@@ -17,6 +17,7 @@ import {
   Pin,
   PinOff,
   Settings2,
+  Trash2,
 } from 'lucide-react'
 import type { Message, Snapshot, Thread } from './client'
 import { initials, Portrait } from './marks'
@@ -141,6 +142,7 @@ export function RosterList({
   unread,
   select,
   editBot,
+  deleteBot,
   openHidden,
   expanded,
 }: {
@@ -151,6 +153,7 @@ export function RosterList({
   unread: ReadonlySet<string>
   select: (id: string) => void
   editBot: (id: string) => void
+  deleteBot: (bot: { id: string; name: string }) => void
   openHidden: () => void
   expanded: boolean
 }) {
@@ -545,6 +548,14 @@ export function RosterList({
                   )}
                   <Menu.Separator />
                   <div className="menu-note roster-note">Hiding is local. Work and alerts continue.</div>
+                  {!t.group && (
+                    <Menu.Item
+                      className="rs-delete-bot"
+                      onClick={() => deleteBot({ id: t.botIds[0], name: t.title })}
+                    >
+                      <Trash2 /> Delete bot
+                    </Menu.Item>
+                  )}
                 </Menu.Popup>
               </Menu.Positioner>
             </Menu.Portal>

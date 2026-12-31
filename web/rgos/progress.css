@@ -47,6 +47,7 @@ button.working.live-task {
 }
 .send-area {
   container-type: inline-size;
+  min-width: 0;
 }
 @container (max-width: 544px) {
   .send-area .composer {
@@ -98,7 +99,7 @@ button.working.live-task {
   .send-area .composer textarea {
     max-height: 42px;
   }
-  @container (min-width: 390px) {
+  @container (min-width: 440px) {
     .send-area .composer {
       flex-wrap: nowrap;
     }
@@ -120,6 +121,24 @@ button.working.live-task {
   .send-area .composer .chip {
     gap: 4px;
     padding-inline: 5px;
+  }
+}
+@container (max-width: 460px) {
+  .send-area .composer .select-model span:not(.auto-mark) {
+    display: none;
+  }
+}
+@container (max-width: 325px) {
+  .send-area .composer {
+    padding-inline: 5px;
+    gap: 2px;
+  }
+  .send-area .composer .compose-circle {
+    width: clamp(32px, 14cqi, 42px);
+    height: clamp(32px, 14cqi, 42px);
+  }
+  .send-area .composer .chip {
+    padding-inline: 3px;
   }
 }
 

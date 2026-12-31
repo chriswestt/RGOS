@@ -1043,6 +1043,7 @@ export function createRuntime({
     requireInput(p.vision === undefined || p.type === 'send', 'Review an image in a direct message.')
     if (p.type === 'saveSkill' || p.type === 'archiveSkill') return skills.apply(p)
     if (p.type === 'confirmBotRemoval') return removal.confirm(p)
+    if (p.type === 'deleteBot') return removal.deleteBot(p)
     const roster = bots()
     if (p.type === 'askSpecialists') return specialists.ask(p, roster)
     if (p.type === 'react') return reactions.react(p)

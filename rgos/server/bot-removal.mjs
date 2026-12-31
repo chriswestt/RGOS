@@ -1,5 +1,4 @@
-// Only an owner's standalone chat request can create a review. Confirmation
-// uses the stored bot ID; a new bot with the same name cannot inherit it.
+// Chat reviews and direct UI confirmations both bind the name to the original ID.
 export function createBotRemoval(db, message, requireInput) {
   db.exec(`CREATE TABLE IF NOT EXISTS bot_removals (
     messageId TEXT PRIMARY KEY REFERENCES messages ON DELETE CASCADE,
@@ -78,9 +77,31 @@ export function createBotRemoval(db, message, requireInput) {
       target?.name === row.name && JSON.parse(source.members).includes(row.botId),
       'The roster changed. Ask again using the current bot name.',
     )
+    retire(row.targetId)
+    db.prepare('UPDATE bot_removals SET applied=1 WHERE messageId=?').run(p.messageId)
+    db.prepare('UPDATE messages SET text=? WHERE id=?').run(
+      'Deleted ' + row.name + ' from the roster.',
+      p.messageId,
+    )
+    return event
+  }
+  function deleteBot({ botId, name, confirmed }) {
+    requireInput(
+      confirmed === true && typeof botId === 'string' && typeof name === 'string' && name.length > 0,
+      'Review the bot before deleting it.',
+    )
+    const target = db.prepare('SELECT name FROM bots WHERE id=?').get(botId)
+    requireInput(target?.name === name, 'The roster changed. Review the bot again.')
+    retire(botId)
+    // SQLite allows a null TEXT key on this rowid table. A sidebar deletion
+    // has no chat card. The unique removed_bot index still identifies its author.
+    db.prepare('INSERT INTO bot_removals(messageId,targetId,name,applied) VALUES(NULL,?,?,1)').run(botId, name)
+    return { type: 'botRemoved', botId }
+  }
+  function retire(botId) {
     const affected = db
       .prepare('SELECT id,members,isGroup FROM threads WHERE ? IN (SELECT value FROM json_each(members))')
-      .all(row.targetId)
+      .all(botId)
     const threads = JSON.stringify(affected.map((t) => t.id))
     requireInput(
       !db
@@ -93,7 +114,7 @@ export function createBotRemoval(db, message, requireInput) {
       'Finish or stop active and paused tasks in this bot’s chats, then confirm again.',
     )
     for (const t of affected) {
-      const ids = JSON.parse(t.members).filter((id) => id !== row.targetId)
+      const ids = JSON.parse(t.members).filter((id) => id !== botId)
       db.prepare('UPDATE threads SET members=? WHERE id=?').run(JSON.stringify(ids), t.id)
       if (!t.isGroup) {
         db.prepare('UPDATE routines SET paused=1,nextAt=NULL,revision=revision+1 WHERE threadId=?').run(t.id)
@@ -104,14 +125,8 @@ export function createBotRemoval(db, message, requireInput) {
     }
     // Keep foreign keys from historical messages intact, release the name
     // for reuse, and revoke all model routes for the deleted identity.
-    db.prepare("UPDATE bots SET name=NULL,models='[]',instructions='' WHERE id=?").run(row.targetId)
-    db.prepare('DELETE FROM bot_reporting WHERE botId=? OR managerId=?').run(row.targetId, row.targetId)
-    db.prepare('UPDATE bot_removals SET applied=1 WHERE messageId=?').run(p.messageId)
-    db.prepare('UPDATE messages SET text=? WHERE id=?').run(
-      'Deleted ' + row.name + ' from the roster.',
-      p.messageId,
-    )
-    return event
+    db.prepare("UPDATE bots SET name=NULL,models='[]',instructions='' WHERE id=?").run(botId)
+    db.prepare('DELETE FROM bot_reporting WHERE botId=? OR managerId=?').run(botId, botId)
   }
-  return { propose, confirm }
+  return { propose, confirm, deleteBot }
 }

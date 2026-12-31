@@ -87,7 +87,9 @@ try {
   const menu = (name) => page.getByRole('menuitem', { name, exact: true })
   const fieldOn = (p) => p.getByRole('textbox', { name: 'Message', exact: true })
   const field = fieldOn(page)
-  const saved = (p = page) => expect(p.getByText('Draft saved on this device', { exact: true })).toBeVisible()
+  // Fast saves keep the last status on screen. Wait for the current write as well.
+  const saved = (p = page) =>
+    expect(p.locator('.dr-saved[aria-busy="false"]')).toHaveText('Draft saved on this device')
   const toggle = page.getByRole('switch', { name: 'Keep drafts on this device' })
   const chip = (p = page) => p.locator('.dr-open')
   const choice = () => page.evaluate(() => localStorage.getItem('rgos.keep-drafts.v1'))

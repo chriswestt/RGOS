@@ -133,6 +133,18 @@ export function DraftNotice({
   const active = state.active.get(id)
   const copies = state.copies.filter((s) => s.thread === id && active?.id !== s.id)
   const saving = state.saving.has(id)
+  // Persist every edit immediately. Only replace the last saved status if
+  // storage is actually slow, so typing doesn't flash or announce a spinner.
+  const [slowSave, setSlowSave] = useState(false)
+  useEffect(() => {
+    if (!saving) {
+      setSlowSave(false)
+      return
+    }
+    const timer = setTimeout(() => setSlowSave(true), 800)
+    return () => clearTimeout(timer)
+  }, [id, saving])
+  const showSaving = saving && slowSave
   const problem = state.problems.get(id)
   // Coming back to a chat puts its one saved copy in the empty composer.
   // Typing, a conflict, a second copy or opening the list leaves the choice
@@ -183,7 +195,7 @@ export function DraftNotice({
     }
   }
   const showNote = note && occupied === (note === 'restored')
-  const status = saving
+  const status = showSaving
     ? 'Saving draft…'
     : active
       ? 'Draft saved on this device'
@@ -221,8 +233,8 @@ export function DraftNotice({
                 : 'Already sent. Check this chat for the original message.'}
             </button>
           ) : status ? (
-            <span className="dr-saved" role="status">
-              {saving || opening ? (
+            <span className="dr-saved" role="status" aria-busy={saving}>
+              {showSaving || opening ? (
                 <LoaderCircle size={13} className="spin" />
               ) : (
                 active && <Check size={14} />

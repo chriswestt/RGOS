@@ -774,7 +774,7 @@ export function Chat({
     // the last line. Keep following only if the reader was already there.
     if (!focus && follow.current && end === rows.length) bottom()
   })
-  useLayoutEffect(() => {
+  const fitDraft = useEffectEvent(() => {
     const el = field.current
     if (el) {
       el.style.height = 'auto'
@@ -783,7 +783,25 @@ export function Chat({
       // to one line. Correct it before that scroll event reaches the stream.
       followSizeChange()
     }
+  })
+  useLayoutEffect(() => {
+    fitDraft()
   }, [text])
+  useLayoutEffect(() => {
+    const el = field.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    // The rail, details pane and composer controls can all rewrap a draft
+    // without a window resize. Ignore changes caused by fitting its height.
+    let width = el.getBoundingClientRect().width
+    const observer = new ResizeObserver(() => {
+      const next = el.getBoundingClientRect().width
+      if (width === next) return
+      width = next
+      fitDraft()
+    })
+    observer.observe(el, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [])
   const hasMessages = !!rows.length
   useLayoutEffect(() => {
     const stream = list.current

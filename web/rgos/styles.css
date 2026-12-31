@@ -930,6 +930,7 @@ svg.lucide {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   --column: 930px;
   --inset: clamp(16px, 2.6vw, 46px);
