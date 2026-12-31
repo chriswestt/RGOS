@@ -1,0 +1,38 @@
+[Unit]
+Description=RGOS bot computer
+After=local-fs.target network.target
+
+[Service]
+User=rgos-computer
+Group=rgos-owner
+WorkingDirectory=/opt/rgos/computer
+StateDirectory=rgos-computer
+StateDirectoryMode=0750
+RuntimeDirectory=rgos-computer
+RuntimeDirectoryMode=0750
+ExecStart=/opt/rgos/node/bin/node /opt/rgos/computer/server.mjs
+UMask=0027
+Restart=on-failure
+RestartSec=2
+MemoryMax=3G
+TasksMax=512
+CPUWeight=50
+# A command that runs out of memory must not take the whole computer down.
+OOMPolicy=continue
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rgos-computer
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+InaccessiblePaths=-/var/lib/rgos-owner -/etc/rgos -/var/backups -/run/credentials -/root
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,404 @@
+// The bots' computer: shell commands and workspace files, served on a unix socket by its own unix user.
+// Node built-ins only and nothing from rgos/server, so this process never holds the app's data or keys.
+import { spawn } from 'node:child_process'
+import { chmodSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import { appendFile, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const MB = 1024 * 1024
+const HEAD = 20_000
+const TAIL = 40_000
+const TOOLS = ['rg', 'ffmpeg', 'python3', 'node', 'git', 'jq']
+const PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+
+class Refuse extends Error {
+  constructor(message, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+const within = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+
+// Follow symlinks up to the nearest thing that exists, so a link cannot smuggle a path outside.
+async function realTarget(path) {
+  let base = path
+  const rest = []
+  for (;;) {
+    try {
+      await lstat(base)
+      break
+    } catch (error) {
+      if (error.code !== 'ENOENT' || dirname(base) === base) throw error
+      rest.unshift(basename(base))
+      base = dirname(base)
+    }
+  }
+  // Throws for a dangling link, which would otherwise be written through.
+  return resolve(await realpath(base), ...rest)
+}
+
+async function confine(workspace, input, others = []) {
+  if (typeof input !== 'string' || !input || input.includes('\0')) throw new Refuse('Give a valid path.')
+  const root = await realpath(workspace)
+  const path = await realTarget(resolve(root, input))
+  for (const allowed of [root, ...others]) {
+    if (within(await realpath(allowed), path)) return { root, path }
+  }
+  throw new Refuse('That path is outside the workspace.')
+}
+
+// Keeps the start and the end of a stream without ever holding all of it.
+function collector() {
+  let head = ''
+  let tail = ''
+  let total = 0
+  return {
+    add(text) {
+      total += text.length
+      const room = HEAD - head.length
+      head += text.slice(0, room)
+      tail += text.slice(room)
+      if (tail.length > TAIL * 2) tail = tail.slice(-TAIL)
+    },
+    get cut() {
+      return total > HEAD + TAIL
+    },
+    text() {
+      if (!this.cut) return head + tail
+      return `${head}\n[... ${total - HEAD - TAIL} characters cut ...]\n${tail.slice(-TAIL)}`
+    },
+  }
+}
+
+// The whole group, so that a command's own children die with it.
+function killGroup(child) {
+  if (!child.pid) return
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch {}
+}
+
+function integer(value, fallback, min, max, name) {
+  if (value === undefined || value === null) return fallback
+  if (!Number.isInteger(value) || value < min) throw new Refuse(`${name} must be a whole number of at least ${min}.`)
+  return Math.min(value, max)
+}
+
+export function createComputer({ workspace, tmp = '/tmp', maxRunning = 4, rg = true }) {
+  const running = new Set()
+  let commands = 0
+
+  const baseEnv = () => ({ PATH, HOME: workspace, LANG: 'C.UTF-8', TERM: 'dumb', WORKSPACE: workspace })
+
+  function execute(command, { cwd, env, stdin = '', timeoutMs, signal }) {
+    return new Promise((done, fail) => {
+      const started = Date.now()
+      const child = spawn('/bin/bash', ['-lc', command], { cwd, env, detached: true })
+      const out = collector()
+      const err = collector()
+      let timedOut = false
+      let drain
+      running.add(child)
+      const stop = () => killGroup(child)
+      const timer = setTimeout(() => {
+        timedOut = true
+        stop()
+      }, timeoutMs)
+      signal.addEventListener('abort', stop, { once: true })
+      const finish = () => {
+        clearTimeout(timer)
+        clearTimeout(drain)
+        signal.removeEventListener('abort', stop)
+        running.delete(child)
+      }
+      child.stdout.setEncoding('utf8').on('data', (text) => out.add(text))
+      child.stderr.setEncoding('utf8').on('data', (text) => err.add(text))
+      child.stdin.on('error', () => {})
+      child.stdin.end(stdin)
+      child.once('error', (error) => {
+        finish()
+        fail(error)
+      })
+      child.once('exit', () => {
+        // Background jobs must not outlive their command. One that left the group may still
+        // hold the pipes open, so stop listening to it after a moment.
+        stop()
+        drain = setTimeout(() => {
+          child.stdout.destroy()
+          child.stderr.destroy()
+        }, 500)
+      })
+      child.once('close', (code, killedBy) => {
+        finish()
+        done({
+          code,
+          signal: killedBy,
+          stdout: out.text(),
+          stderr: err.text(),
+          truncated: out.cut || err.cut,
+          timedOut,
+          ms: Date.now() - started,
+        })
+      })
+    })
+  }
+
+  async function run(body, signal) {
+    const { command, stdin, env = {} } = body
+    if (typeof command !== 'string' || !command || command.length > 20_000 || command.includes('\0'))
+      throw new Refuse('The command must be text of 1 to 20000 characters.')
+    if (stdin !== undefined && typeof stdin !== 'string') throw new Refuse('stdin must be text.')
+    if (!env || typeof env !== 'object' || Array.isArray(env)) throw new Refuse('env must be an object.')
+    const entries = Object.entries(env)
+    if (entries.length > 40) throw new Refuse('env can hold at most 40 entries.')
+    for (const [name, value] of entries) {
+      if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) throw new Refuse('env names must be capital letters, digits and _.')
+      if (typeof value !== 'string' || value.length > 8192 || value.includes('\0'))
+        throw new Refuse(`The env value ${name} must be text of at most 8192 characters.`)
+    }
+    const timeoutMs = integer(body.timeoutMs, 120_000, 1, 900_000, 'timeoutMs')
+    const { path: cwd } = await confine(workspace, body.cwd || '.', [tmp])
+    if (!(await stat(cwd)).isDirectory()) throw new Refuse('cwd is not a folder.')
+    // Checked together with the increment, with no await between, so the cap holds.
+    if (commands >= maxRunning) throw new Refuse('The computer is busy. Try again shortly.', 429)
+    if (signal.aborted) throw new Refuse('The request was cancelled.')
+    commands++
+    try {
+      return await execute(command, { cwd, env: { ...baseEnv(), ...env }, stdin, timeoutMs, signal })
+    } finally {
+      commands--
+    }
+  }
+
+  async function read(body) {
+    const offset = integer(body.offset, 1, 1, Number.MAX_SAFE_INTEGER, 'offset')
+    const limit = integer(body.limit, 400, 1, 2000, 'limit')
+    const { root, path } = await confine(workspace, body.path)
+    const info = await stat(path)
+    // Pipes and devices would block or never end.
+    if (!info.isFile()) throw new Refuse('That is not a file.')
+    if (info.size > 5 * MB) throw new Refuse('That file is over 5 MB. Use a command to read part of it.')
+    const data = await readFile(path)
+    if (data.includes(0)) throw new Refuse('That is a binary file, not text.')
+    const all = data.toString('utf8').split('\n')
+    if (all.at(-1) === '') all.pop()
+    return {
+      path: relative(root, path),
+      text: all.slice(offset - 1, offset - 1 + limit).join('\n'),
+      lines: all.length,
+      truncated: offset - 1 + limit < all.length,
+    }
+  }
+
+  async function write(body) {
+    const { content, append } = body
+    if (typeof content !== 'string') throw new Refuse('content must be text.')
+    const bytes = Buffer.byteLength(content)
+    if (bytes > MB) throw new Refuse('content is over 1 MB.')
+    const { root, path } = await confine(workspace, body.path)
+    const info = await stat(path).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (info && !info.isFile()) throw new Refuse('That path is not a file.')
+    await mkdir(dirname(path), { recursive: true })
+    await (append ? appendFile : writeFile)(path, content)
+    return { path: relative(root, path), bytes }
+  }
+
+  async function list(body) {
+    const depth = integer(body.depth, 1, 1, 3, 'depth')
+    const { root, path } = await confine(workspace, body.path || '.')
+    if (!(await stat(path)).isDirectory()) throw new Refuse('That is not a folder.')
+    const entries = []
+    let truncated = false
+    // Level by level, so the cap never hides the top of the tree behind one deep folder.
+    let folders = [path]
+    for (let level = 1; level <= depth && !truncated; level++) {
+      const next = []
+      for (const folder of folders) {
+        const names = await readdir(folder).catch((error) => {
+          if (folder === path) throw error
+          return []
+        })
+        for (const name of names.sort()) {
+          const full = join(folder, name)
+          let info = await lstat(full).catch(() => {})
+          const link = info?.isSymbolicLink()
+          if (link) {
+            const target = await realpath(full).catch(() => {})
+            info = target && within(root, target) ? await stat(target).catch(() => {}) : undefined
+          }
+          if (!info || !(info.isFile() || info.isDirectory())) continue
+          if (entries.length === 500) {
+            truncated = true
+            break
+          }
+          const dir = info.isDirectory()
+          entries.push({ path: relative(root, full), type: dir ? 'dir' : 'file', size: dir ? 0 : info.size })
+          // Links are listed but not entered, which rules out loops.
+          if (dir && !link) next.push(full)
+        }
+        if (truncated) break
+      }
+      folders = next
+    }
+    return { entries, truncated }
+  }
+
+  async function search(body, signal) {
+    const { query, regex = false } = body
+    if (typeof query !== 'string' || !query || query.length > 1000 || /[\0\n]/.test(query))
+      throw new Refuse('The query must be one line of 1 to 1000 characters.')
+    const max = integer(body.max, 100, 1, 100, 'max')
+    const { root, path } = await confine(workspace, body.path || '.')
+    await stat(path)
+
+    const find = (program, args) =>
+      new Promise((done, fail) => {
+        const child = spawn(program, args, { cwd: root, env: baseEnv(), detached: true })
+        const matches = []
+        let pending = ''
+        let errors = ''
+        let truncated = false
+        running.add(child)
+        const stop = () => killGroup(child)
+        const timer = setTimeout(() => {
+          truncated = true
+          stop()
+        }, 30_000)
+        signal.addEventListener('abort', stop, { once: true })
+        const finish = () => {
+          clearTimeout(timer)
+          signal.removeEventListener('abort', stop)
+          running.delete(child)
+        }
+        child.stdin.end()
+        child.stdout.setEncoding('utf8').on('data', (chunk) => {
+          const lines = (pending + chunk).split('\n')
+          // A minified file can be one enormous line; its start is all we show.
+          pending = lines.pop().slice(0, 8000)
+          for (const line of lines) {
+            const hit = /^([^\0]*)\0(\d+):(.*)$/.exec(line)
+            if (!hit) continue
+            if (matches.length === max) {
+              truncated = true
+              return stop()
+            }
+            matches.push({ path: relative(root, hit[1]), line: Number(hit[2]), text: hit[3].slice(0, 300) })
+          }
+        })
+        child.stderr.setEncoding('utf8').on('data', (chunk) => {
+          if (errors.length < 2000) errors += chunk
+        })
+        child.once('error', (error) => {
+          finish()
+          fail(error)
+        })
+        child.once('close', (code) => {
+          finish()
+          if (code === 2 && !matches.length && errors.trim()) fail(new Refuse('That search pattern is not valid.'))
+          else done({ matches, truncated })
+        })
+      })
+
+    // --null puts an unambiguous break after the file name, which may itself contain a colon.
+    if (rg) {
+      const args = ['--no-config', '--null', '--line-number', '--with-filename', '--no-heading', '--color=never']
+      args.push('--hidden', '--no-ignore', '--no-messages', '--max-columns=2000', '--max-columns-preview')
+      if (!regex) args.push('--fixed-strings')
+      try {
+        return await find('rg', [...args, '-e', query, '--', path])
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    }
+    const args = ['-rnHIs', '--null', '--devices=skip', regex ? '-E' : '-F', '-e', query, '--', path]
+    return find('grep', args)
+  }
+
+  // Asks a login shell, which is what commands get, rather than this service's own PATH.
+  async function health(body, signal) {
+    const script = `for tool in ${TOOLS.join(' ')}; do command -v "$tool" >/dev/null && echo "found:$tool"; done`
+    const { stdout } = await execute(script, { env: baseEnv(), timeoutMs: 10_000, signal })
+    const found = new Set(stdout.split('\n'))
+    return { ok: true, workspace, tools: Object.fromEntries(TOOLS.map((tool) => [tool, found.has(`found:${tool}`)])) }
+  }
+
+  const routes = { '/run': run, '/read': read, '/write': write, '/list': list, '/search': search, '/health': health }
+
+  async function parse(req) {
+    const chunks = []
+    let bytes = 0
+    // Too much is still read to the end, so the caller gets the reply instead of a broken pipe.
+    for await (const chunk of req) {
+      if ((bytes += chunk.length) <= 2 * MB) chunks.push(chunk)
+    }
+    if (bytes > 2 * MB) throw new Refuse('The request is over 2 MB.')
+    let body
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    } catch {
+      throw new Refuse('The request is not valid JSON.')
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refuse('The request must be a JSON object.')
+    return body
+  }
+
+  function explain(error) {
+    if (error instanceof Refuse) return error
+    if (error.code === 'ENOENT') return new Refuse('That file or folder does not exist.')
+    if (error.code === 'EACCES' || error.code === 'EPERM') return new Refuse('Permission was denied for that path.')
+    if (['ENOTDIR', 'EISDIR', 'ELOOP', 'ENAMETOOLONG'].includes(error.code)) return new Refuse('That path cannot be used.')
+    if (error.code === 'ENOSPC') return new Refuse('The computer is out of disk space.')
+    // Only the code: messages can carry command text or keys.
+    console.error('Computer request failed.', error.code || error.name)
+    return new Refuse('The computer could not do that.', 500)
+  }
+
+  const server = createServer(async (req, res) => {
+    const gone = new AbortController()
+    res.once('close', () => {
+      if (!res.writableFinished) gone.abort()
+    })
+    let status = 200
+    let reply
+    try {
+      const route = Object.hasOwn(routes, req.url) ? routes[req.url] : undefined
+      if (!route) throw new Refuse('There is no such action.', 404)
+      if (req.method !== 'POST') throw new Refuse('Use POST.', 405)
+      reply = await route(await parse(req), gone.signal)
+    } catch (error) {
+      const refusal = explain(error)
+      status = refusal.status
+      reply = { error: refusal.message }
+    }
+    if (res.destroyed) return
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
+  })
+  // Detached children survive this process unless they are killed on the way out.
+  server.killAll = () => running.forEach(killGroup)
+  return server
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const socket = process.env.RGOS_COMPUTER_SOCKET_PATH || '/run/rgos-computer/exec.sock'
+  const workspace = resolve(process.env.RGOS_WORKSPACE || '/var/lib/rgos-computer/workspace')
+  mkdirSync(workspace, { recursive: true })
+  const server = createComputer({ workspace })
+  rmSync(socket, { force: true })
+  // Closed to others from the moment it appears; restored so bots' files keep the usual mode.
+  const mask = process.umask(0o117)
+  server.listen(socket, () => {
+    process.umask(mask)
+    chmodSync(socket, 0o660)
+  })
+  for (const name of ['SIGTERM', 'SIGINT']) {
+    process.once(name, () => {
+      server.killAll()
+      process.exit(0)
+    })
+  }
+}
