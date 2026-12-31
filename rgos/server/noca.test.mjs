@@ -520,6 +520,8 @@ test('one lost answer is retried, a refusal is not, and the bot remembers what w
   assert.equal(app.prompts.length - before, 2)
   await app.settled(await app.send('What just happened?'))
   assert.match(app.prompts.at(-1).prompt, /did not finish.*fill in the form.*Opening the form/)
+  // Other failed requests stay out unless the owner asks about them.
+  codes = []
   await app.settled(await app.send('Thanks'))
   assert.doesNotMatch(app.prompts.at(-1).prompt, /did not finish/)
 })

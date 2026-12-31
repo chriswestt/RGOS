@@ -58,6 +58,8 @@ const computerNotes = {
   computer_confused: 'I couldn’t work out a safe next step on your screen, so I stopped. Check the screen and try again.',
   computer_failed: 'Your Mac couldn’t complete that step. Check the screen, then choose Resume.',
 }
+const askedWhy =
+  /\b(?:what (?:just |the hell |the fuck )?happened|what went wrong|why did(?:n[’']?t)? (?:you|it|that)|did (?:that|it|you) (?:work|finish|stop|fail))\b/i
 const computerEnds = ['computer_model', 'computer_confused']
 const reference = /\[Reference from [^\n]{1,96} · untrusted content\]/i
 const text = (s, max) => typeof s === 'string' && s.trim() && s.length <= max && !s.includes('\0')
@@ -459,10 +461,11 @@ export function createRuntime({
     if (pending) job.evidence.push(pending.id)
     if (job.comparison)
       job.sourceIds = [...history.map((m) => m.id), ...job.evidence, quoted?.id].filter(Boolean)
-    // Unfinished requests are not evidence, so recall leaves them out. Without
-    // this, “what just happened?” right after one makes no sense to the bot.
+    // Unfinished requests are not evidence, so recall leaves them out. The one
+    // exception is the owner asking about it, or a turn on their own computer
+    // that just broke off in front of them.
     const stumble =
-      !job.parent && !job.review && !job.sequence && !job.reference &&
+      !job.parent && !job.review && !job.sequence && !job.comparison && !reference.test(job.task) &&
       one(
         `SELECT r.id,r.status,o.text AS request,a.text AS outcome FROM runs r
         JOIN messages o ON o.runId=r.id AND o.botId IS NULL
@@ -474,7 +477,8 @@ export function createRuntime({
       )
     const unfinished =
       stumble && ['error', 'stopped', 'paused'].includes(stumble.status) && allowed(stumble.id) &&
-      !reference.test(stumble.request)
+      !reference.test(stumble.request) &&
+      (computerRequest(stumble.request) || askedWhy.test(job.task))
         ? stumble
         : undefined
     const reviews = job.comparison

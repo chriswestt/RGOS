@@ -219,6 +219,28 @@ export function failure(error: unknown) {
   return error instanceof Error ? error.message : 'Please try again.'
 }
 
+// Every read lists all bots, chats and accounts, even when one message changed.
+// Keep the earlier object for each unchanged entry so its part of the screen
+// has nothing to redraw.
+function keep<T>(previous: T, next: T): T {
+  if (previous === next || !previous || !next || typeof previous !== 'object') return next
+  if (Array.isArray(previous) && Array.isArray(next)) {
+    const byId = new Map(previous.map((item) => [item?.id, item]))
+    const items = next.map((item) => keep(byId.get(item?.id), item))
+    return (items.length === previous.length && items.every((item, i) => item === previous[i])
+      ? previous
+      : items) as T
+  }
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+}
+function settle(previous: Snapshot | undefined, next: Snapshot): Snapshot {
+  if (!previous) return next
+  const result = { ...next }
+  for (const field of ['bots', 'threads', 'routines', 'skills', 'providers', 'profileRevisions'] as const)
+    Object.assign(result, { [field]: keep(previous[field], next[field]) })
+  return result
+}
+
 // A changed exchange replaces its messages as a unit. Keep the order of
 // surviving rows and drop pause markers removed by resume. The first read,
 // a worker restart or a stale cursor always returns a complete snapshot.
@@ -233,15 +255,16 @@ export function mergeSnapshot(
     for (const id of models) providers[id] ??= { ready: false, reason: 'Account status unavailable.' }
     next = { ...next, providers }
   }
+  next = settle(previous, next)
   if (!next.delta) return next
   if (!previous) throw Error('Missing initial conversation state.')
   if (!next.skills && previous.skills) next = { ...next, skills: previous.skills }
   if (!next.runs.length && !next.messages.length)
     return { ...next, runs: previous.runs, messages: previous.messages }
   const changed = new Set(next.runs.map((run) => run.id))
-  const keep = new Set(next.messages.map((message) => message.id))
+  const current = new Set(next.messages.map((message) => message.id))
   const messages = new Map(
-    previous.messages.filter((m) => !changed.has(m.runId) || keep.has(m.id)).map((m) => [m.id, m]),
+    previous.messages.filter((m) => !changed.has(m.runId) || current.has(m.id)).map((m) => [m.id, m]),
   )
   const runs = new Map(previous.runs.map((run) => [run.id, run]))
   for (const run of next.runs) runs.set(run.id, run)

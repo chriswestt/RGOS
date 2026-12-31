@@ -122,12 +122,10 @@ textarea::placeholder {
 input[type='checkbox'] {
   appearance: auto;
 }
+/* Hover, press and disabled states change on the same frame as the pointer.
+   A fade here makes every list and button feel like it is catching up. */
 button {
   user-select: none;
-  transition:
-    background-color 0.13s,
-    color 0.13s,
-    opacity 0.13s;
 }
 button:disabled,
 [data-disabled] {
@@ -1118,13 +1116,6 @@ article.mine {
 .mine .bubble .original-request {
   opacity: 1;
 }
-/* Swap foreground and fill together, even if the new swatch flips the ink. */
-.mine .bubble button,
-.composer .send,
-.composer .voice,
-.send-area .jump {
-  transition-property: opacity;
-}
 .theirs .bubble {
   background: var(--reply);
   color: var(--text);
@@ -1363,9 +1354,6 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
   background: color-mix(in srgb, var(--surface) 65%, var(--bg));
   border: 1px solid var(--line);
   box-shadow: var(--sheet-shadow);
-  transition:
-    border-color 0.13s,
-    box-shadow 0.13s;
 }
 .composer:focus-within {
   border-color: var(--sender-focus);

@@ -112,7 +112,7 @@ try {
     const typing = page.locator('.live-task')
     await expect(typing.locator('.avatar')).toBeVisible()
     await expect(typing.locator('.task-pulse i')).toHaveCount(3)
-    await expect(typing.locator('small')).toHaveCount(0)
+    await expect(typing.locator('small')).toContainText('is thinking…')
     await expect(page.locator('.live-answer')).toHaveCount(0)
     await expect(page.locator('.is-typing .bubble')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   }
