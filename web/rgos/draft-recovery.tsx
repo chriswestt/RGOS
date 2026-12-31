@@ -144,7 +144,13 @@ export function DraftNotice({
     const timer = setTimeout(() => setSlowSave(true), 800)
     return () => clearTimeout(timer)
   }, [id, saving])
-  const showSaving = saving && slowSave
+  // Never claim a new set of attachments is safe to reload until the files
+  // have committed. Typing beside the same attachments stays quiet.
+  const files = book.get(id)?.files ?? []
+  const changedFiles =
+    files.length !== (active?.parts.length ?? 0) ||
+    files.some((file, index) => file.key !== active?.parts[index])
+  const showSaving = saving && (slowSave || changedFiles)
   const problem = state.problems.get(id)
   // Coming back to a chat puts its one saved copy in the empty composer.
   // Typing, a conflict, a second copy or opening the list leaves the choice
