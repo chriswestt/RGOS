@@ -42,6 +42,7 @@ import { lastAttempt } from './provider-outcome'
 import { setGroupColor, setPreferences, swatches, usePreferences } from './preferences'
 import { Frame, Switch } from './panels'
 import { AlertControls } from './alert-controls'
+import { defaultName } from './sidebar'
 import { PhoneSettings } from './phone'
 import { Team } from './team'
 import Readiness from './readiness'
@@ -428,6 +429,8 @@ const tabs = [
 ] as const
 type Tab = SettingsTab | 'Find settings'
 type SettingsProps = {
+  install?: boolean
+  vault: () => void
   importMemory: () => void
   thread?: Thread
   action: Action
@@ -476,6 +479,8 @@ async function releaseStaleSubscription() {
 }
 
 export default function Settings({
+  install,
+  vault,
   importMemory,
   thread,
   action,
@@ -490,6 +495,16 @@ export default function Settings({
 }: SettingsProps) {
   const [tab, setTab] = useState<Tab>('General')
   const page = useRef<HTMLDivElement>(null)
+  const { displayName } = usePreferences()
+  useEffect(() => {
+    if (!install) return
+    const frame = requestAnimationFrame(() => {
+      const target = page.current?.querySelector<HTMLElement>('[data-phone] h3')
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [install])
   const [checks, showChecks] = useState(false)
   useEffect(() => {
     function find(event: KeyboardEvent) {
@@ -739,7 +754,24 @@ export default function Settings({
           <>
             {state.planUsage && <PlanUsage state={state} connect={connect} />}
             <Section title="Setup">
-              <button type="button" className="rp-row" aria-label="Launch checks" onClick={() => showChecks(true)}>
+              {state.vaultEnabled && (
+                <button className="rp-row" onClick={vault}>
+                  <Vault size={17} />
+                  <span className="rp-grow">Vault</span>
+                  <ChevronRight size={15} />
+                </button>
+              )}
+              <button className="rp-row" onClick={() => connect('computer')}>
+                <Monitor size={17} />
+                <span className="rp-grow">Computer</span>
+                <ChevronRight size={15} />
+              </button>
+              <button
+                type="button"
+                className="rp-row"
+                aria-label="Launch checks"
+                onClick={() => showChecks(true)}
+              >
                 <ShieldCheck size={17} />
                 <span className="rp-grow">
                   Launch checks
@@ -774,6 +806,18 @@ export default function Settings({
         {tab === 'Account' && (
           <>
             <Section title="Workspace">
+              <label className="rp-row">
+                <span className="rp-grow">Sidebar name</span>
+                <input
+                  className="rp-input"
+                  style={{ width: '52%' }}
+                  maxLength={40}
+                  autoComplete="off"
+                  value={displayName}
+                  placeholder={defaultName}
+                  onChange={(e) => setPreferences({ displayName: e.target.value })}
+                />
+              </label>
               <div className="rp-row">
                 <span className="rp-grow">Session</span>
                 {state.remote ? 'Signed in' : 'Local access'}

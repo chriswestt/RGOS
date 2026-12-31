@@ -117,8 +117,10 @@ let browser
 async function open(p, id) {
   await p.goto(origin + '/n/' + id)
   await expect(field(p)).toBeVisible()
-  await field(p).fill('One more detail')
-  await expect(button(p, 'Send')).toBeEnabled()
+  await expect(async () => {
+    await field(p).fill('One more detail')
+    await expect(button(p, 'Send')).toBeEnabled({ timeout: 500 })
+  }).toPass({ timeout: 5000 })
 }
 async function settings(p) {
   await p.keyboard.press('Control+,')
@@ -189,6 +191,7 @@ async function check(page, hex, mode) {
     const quote = style('.mine .reply-quote').backgroundColor
     const sender = style('.composer .send')
     return {
+      messageColors: ['.mine .msg', '.theirs .msg', '.mine .reply-quote span'].map((s) => style(s).color),
       swatches: [bg, sender.backgroundColor].map(
         (value) =>
           '#' +
@@ -207,7 +210,9 @@ async function check(page, hex, mode) {
       },
     }
   })
-  assert.deepEqual(result.swatches, [hex, hex])
+  assert.equal(result.swatches[1], hex)
+  if (mode === 'light') assert.equal(result.swatches[0], hex)
+  else for (const color of result.messageColors) assert.equal(color, 'rgb(255, 255, 255)')
   for (const [part, value] of Object.entries(result.ratios))
     assert(value >= 4.5, [part, value, hex, mode].join(' '))
 }

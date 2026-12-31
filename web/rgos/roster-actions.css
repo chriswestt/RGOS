@@ -32,12 +32,12 @@
   bottom: -1px;
   right: -1px;
 }
-.expanded .rs-hidden .rail-text small {
-  padding-right: 68px;
+.expanded .rs-hidden .chat-link {
+  padding-right: 74px;
 }
 .rs-hidden .rs-unhide {
   position: absolute;
-  top: 27px;
+  top: 14px;
   right: 38px;
   width: 34px;
   height: 34px;

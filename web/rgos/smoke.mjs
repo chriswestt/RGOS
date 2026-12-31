@@ -316,7 +316,7 @@ try {
   online = false
   await runtime.action({ type: 'send', threadId: analyst.id, text: 'Paused test.', requestId: 'pause' })
   await sidebar('Analyst').locator('.paused').waitFor()
-  await sidebar('Analyst').locator('time').waitFor()
+  assert.equal(await sidebar('Analyst').locator('time').count(), 0)
   assert.equal(await firstChat.getAttribute('aria-label'), 'Writer')
   await screenshot('roster-phone')
   await manage('Analyst').tap()

@@ -25,7 +25,6 @@ import {
   UsersRound,
   Files,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   AudioLines,
   Blocks,
@@ -262,7 +261,6 @@ export function Chat({
   drafts,
   canvases,
   pageSessions,
-  hasUnread,
   connectionsOpen,
   connect,
   edit,
@@ -279,7 +277,6 @@ export function Chat({
   focus?: MessageFocus
   action: Action
   select: (id: string, focus?: MessageFocus) => void
-  hasUnread: boolean
   importMemory: () => void
   connectionsOpen: boolean
   drafts: DraftBook
@@ -1881,15 +1878,6 @@ export function Chat({
           />
         )}
         <header className="chat-head">
-          <button
-            className="icon mobile-only frost chat-back"
-            aria-label="Conversations"
-            aria-description={hasUnread ? 'Unread activity in another chat' : undefined}
-            onClick={() => select('')}
-          >
-            <ArrowLeft size={18} />
-            {hasUnread && <i className="dot" aria-hidden="true" />}
-          </button>
           {!connected && (
             <button className="apps-link frost" onClick={() => connect()}>
               <span className="small-logos">

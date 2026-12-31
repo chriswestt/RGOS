@@ -21,6 +21,7 @@ import {
 import { onUpdateReady, registerServiceWorker } from '@/pwa/register'
 import './styles.css'
 import './navigation.css'
+import { SidebarEdge, SidebarFooter } from './sidebar'
 import { binding, Shortcuts, mod } from './shortcuts'
 import {
   names,
@@ -90,6 +91,7 @@ type Modal =
   | 'connections'
   | 'hidden'
   | 'routines'
+  | 'install'
   | 'update'
 function route(): { id: string; focus?: MessageFocus } {
   const id = /^\/n\/([\w-]+)$/.exec(location.pathname)?.[1] ?? ''
@@ -448,15 +450,38 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     if (launch) history.replaceState({}, '', location.pathname + location.hash)
   }, [launch])
   const [wide, toggle] = useState(() => read('rgos.rail', false))
+  const [railWidth, resize] = useState(() => {
+    const saved = read('rgos.rail.width', 320)
+    return Number.isFinite(saved) ? Math.max(228, Math.min(440, saved)) : 320
+  })
+  const priorChat = useRef('')
+  useEffect(() => {
+    if (current.id) priorChat.current = current.id
+  }, [current.id])
+  useEffect(() => {
+    const timer = window.setTimeout(() => write('rgos.rail.width', railWidth), 160)
+    return () => window.clearTimeout(timer)
+  }, [railWidth])
+  useEffect(() => write('rgos.rail', wide), [wide])
   const [pageSessions] = useState(() => new Map<string, PageSession>())
   const [canvases] = useState(() => new Map<string, { name: string; text: string }>())
   const drafts = useDraftBook(state.csrf)
   const [update, setUpdate] = useState(false)
-  const mobile = useMatch('(max-width: 479px)')
-  const compact = useMatch('(max-width: 760px)')
-  const expanded = mobile || (wide && !compact)
-  const roster = useRoster(state.threads, expanded)
+  // Leave at least 400px for chat beside the narrowest expanded sidebar.
+  const mobile = useMatch('(max-width: 627px)')
   const selected = state.threads.find((t) => t.id === current.id)
+  const phoneRail = mobile && !!selected
+  const expanded = mobile ? !selected : wide
+  const roster = useRoster(state.threads, expanded)
+  function changeSidebar(open: boolean) {
+    if (mobile) {
+      if (open && selected) select('')
+      else if (!open && !selected) {
+        const resume = roster.list.find((t) => t.id === priorChat.current) ?? roster.visible[0]
+        if (resume) select(resume.id)
+      }
+    } else toggle(open)
+  }
   const recentChat = state.threads.find((t) => roster.placement[t.id] !== 'hidden')
   const thread = selected || (!mobile ? recentChat : undefined)
   const agent = state.bots.find((b) => b.id === thread?.botIds[0])
@@ -470,8 +495,14 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     }
   }, [current.id, thread, selected, modal, editingBot, deleting, state.bots])
   const last = new Map<string, Message>()
-  for (const m of state.messages) last.set(m.threadId, m)
+  for (const m of state.messages) {
+    if (m.text || m.attachments?.length) last.set(m.threadId, m)
+  }
   const unread = useRosterUnread(useUnread(state, thread?.id), thread?.id)
+  const otherUnread = phoneRail && roster.list.some((t) => t.id !== thread?.id && unread.has(t.id))
+  useLayoutEffect(() => {
+    if (phoneRail) document.getElementById('roster-chat-' + current.id)?.scrollIntoView({ block: 'nearest' })
+  }, [phoneRail, current.id])
   useTheme(agent, thread)
   const [alertLink, deferAlert] = useState<{ id: string; focus?: MessageFocus }>()
   const alertChat = state.threads.find((t) => t.id === alertLink?.id)
@@ -616,10 +647,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
       else if (command === 'apps') connect()
       else if (command === 'create') edit()
       else if (command === 'sidebar') {
-        if (!compact) {
-          toggle(!wide)
-          write('rgos.rail', !wide)
-        } else show('search')
+        changeSidebar(!expanded)
       } else show(command)
     }
     window.addEventListener('keydown', keys)
@@ -643,7 +671,6 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     return (
       <button className="rail-tool" aria-label={label} onClick={fn} data-tip={label}>
         {icon}
-        {expanded && <span>{label}</span>}
       </button>
     )
   }
@@ -652,7 +679,10 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
       {state.bots.length === 0 ? (
         <Welcome create={() => edit()} connect={() => connect()} settings={settings} />
       ) : (
-        <div className={'workspace' + (expanded ? ' expanded' : '') + (thread ? ' viewing' : '')}>
+        <div
+          style={{ '--rail-width': railWidth + 'px' } as React.CSSProperties}
+          className={'workspace' + (expanded ? ' expanded' : '') + (thread ? ' viewing' : '')}
+        >
           <aside className="roster" aria-label="Conversations">
             <div className="rail-top">
               {expanded ? (
@@ -662,19 +692,14 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
                     <button
                       aria-label="Collapse sidebar"
                       className="icon"
-                      onClick={() => {
-                        toggle(false)
-                        write('rgos.rail', false)
-                      }}
+                      onClick={() => changeSidebar(false)}
                     >
                       <PanelLeft size={17} />
                     </button>
                   )}
-                  {mobile && (
-                    <button className="icon" aria-label="New conversation" onClick={create}>
-                      <Plus />
-                    </button>
-                  )}
+                  <button className="icon" aria-label="New conversation" onClick={create}>
+                    <Plus size={18} />
+                  </button>
                 </>
               ) : null}
             </div>
@@ -696,22 +721,42 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               openHidden={openHidden}
               expanded={expanded}
             />
-            <div className="rail-tools">
-              {!expanded &&
-                railButton(compact ? 'Conversations' : 'Expand sidebar', <PanelLeft />, () => {
-                  if (compact) showNew()
-                  else {
-                    toggle(true)
-                    write('rgos.rail', true)
-                  }
-                })}
-              {!mobile && railButton('New conversation', <Plus />, create)}
-              {!expanded && railButton('Search', <Search />, showNew)}
-              {railButton('Connect apps', <Blocks />, () => connect())}
-              {state.vaultEnabled && railButton('Vault', <Vault />, () => show('vault'))}
-              {railButton('Computer', <Monitor />, () => connect('computer'))}
-              {railButton('Settings', <Cog />, settings)}
-            </div>
+            <SidebarEdge
+              expanded={expanded}
+              compact={mobile}
+              width={railWidth}
+              resize={resize}
+              change={changeSidebar}
+            />
+            {expanded ? (
+              <SidebarFooter
+                settings={settings}
+                connect={() => connect()}
+                install={() => show(update ? 'update' : 'install')}
+              />
+            ) : phoneRail ? (
+              <div className="phone-rail-tools">
+                <button
+                  className="rail-tool"
+                  aria-label="Conversations"
+                  aria-description={otherUnread ? 'Unread activity in another chat' : undefined}
+                  onClick={() => select('')}
+                >
+                  <PanelLeft />
+                  {otherUnread && <i className="dot" aria-hidden="true" />}
+                </button>
+              </div>
+            ) : (
+              <div className="rail-tools">
+                {railButton('Expand sidebar', <PanelLeft />, () => changeSidebar(true))}
+                {railButton('New conversation', <Plus />, create)}
+                {railButton('Search', <Search />, showNew)}
+                {railButton('Connect apps', <Blocks />, () => connect())}
+                {state.vaultEnabled && railButton('Vault', <Vault />, () => show('vault'))}
+                {railButton('Computer', <Monitor />, () => connect('computer'))}
+                {railButton('Settings', <Cog />, settings)}
+              </div>
+            )}
           </aside>
           {!thread && !mobile && !roster.list.length && (
             <main className="intro">
@@ -728,7 +773,6 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               key={thread.id}
               focus={current.focus}
               select={select}
-              hasUnread={mobile && roster.list.some((t) => t.id !== thread.id && unread.has(t.id))}
               drafts={drafts}
               canvases={canvases}
               pageSessions={pageSessions}
@@ -777,7 +821,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           />
         </Suspense>
       )}
-      {modal === 'settings' && (
+      {(modal === 'settings' || modal === 'install') && (
         <Suspense
           fallback={
             <div className="connection" role="status">
@@ -786,6 +830,8 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           }
         >
           <Settings
+            install={modal === 'install'}
+            vault={() => show('vault')}
             importMemory={() => show('memory-import')}
             thread={thread}
             action={action}

@@ -249,7 +249,7 @@ async function delegatedPauses() {
     await showRoster(p)
     const lead = button(p, 'Lead')
     await expect(lead).toHaveAccessibleDescription('Working · 1 paused task')
-    await expect(lead).toHaveAttribute('title', 'Lead · Working · 1 paused task')
+    await expect(lead).toHaveAttribute('aria-description', 'Working · 1 paused task')
     await expect(lead.locator('.paused')).toHaveCount(0)
     await expect(lead.locator('.busy-ring')).toBeVisible()
     await expect(button(p, 'First').locator('.busy-ring')).toHaveCount(0)
@@ -301,6 +301,8 @@ try {
   await shot(page, 'collapsed')
   await button(page, 'Expand sidebar').click()
   await expect(chat(page, b).locator('.rail-text')).toBeVisible()
+  await expect(dot(page, b)).toHaveCSS('background-color', 'rgb(112, 175, 255)')
+  await expect(chat(page, b).locator('.portrait .dot')).toHaveCount(0)
   const overlap = await chat(page, b).evaluate((el) => {
     const r = el.querySelector('.dot').getBoundingClientRect()
     return [...el.querySelectorAll('.paused,.pinned')].some((el) => {
@@ -415,7 +417,35 @@ try {
   task(c, 'paused')
   task(b, 'done')
   await tick(phone)
-  const back = button(phone, 'Conversations')
+  await expect(phone.locator('.chat-head .chat-back')).toHaveCount(0)
+  const back = button(phone.locator('.roster'), 'Conversations')
+  await expectDots(phone, [d, c, b])
+  await chat(phone, b).tap()
+  await expect(phone.locator('.who strong')).toHaveText(b.title)
+  await expectDots(phone, [d, c])
+  await chat(phone, a).tap()
+  task(b, 'done')
+  await tick(phone)
+  for (const width of [320, 390, 479, 480, 760, 1024, 375]) {
+    await phone.setViewportSize({ width, height: 670 })
+    const row = chat(phone, a)
+    await expect(row).toBeInViewport()
+    await expect(row).toHaveAttribute('aria-current', 'page')
+    await expect(phone.locator('.chat')).toBeVisible()
+    await expect
+      .poll(() =>
+        phone.evaluate(() => {
+          const rail = document.querySelector('.roster').getBoundingClientRect()
+          const box = document.querySelector('.composer').getBoundingClientRect()
+          return (
+            rail.right <= box.left &&
+            box.right <= innerWidth &&
+            document.documentElement.scrollWidth <= innerWidth
+          )
+        }),
+      )
+      .toBe(true)
+  }
   await expect(back).toHaveAccessibleDescription('Unread activity in another chat')
   await expect(back.locator('.dot')).toBeVisible()
   await shot(phone, 'back')
@@ -431,6 +461,45 @@ try {
   await chat(phone, a).tap()
   await expect(back.locator('.dot')).toHaveCount(0)
   await mobile.close()
+
+  // A full team must scroll separately, even with an open draft in a short Mac window.
+  const extra = Array.from({ length: 13 }, (_, i) => ({
+    ...bots[0],
+    id: crypto.randomUUID(),
+    name: 'Agent ' + (i + 5),
+  }))
+  const added = extra.map((bot) => ({
+    ...a,
+    id: crypto.randomUUID(),
+    title: bot.name,
+    botIds: [bot.id],
+  }))
+  data.bots.push(...extra)
+  data.threads.push(...added)
+  for (const touch of [true, false]) {
+    const ctx = await profile(touch)
+    const view = await ctx.newPage()
+    await view.setViewportSize(touch ? { width: 390, height: 844 } : { width: 380, height: 440 })
+    await open(view, a)
+    await expect(view.locator('.rail-list .chat-link')).toHaveCount(17)
+    const field = view.getByRole('textbox', { name: 'Message', exact: true })
+    await field.fill('Keep this draft')
+    const last = added.at(-1)
+    await chat(view, last).scrollIntoViewIfNeeded()
+    await expect(chat(view, last)).toBeInViewport()
+    await expect(field).toHaveValue('Keep this draft')
+    await expect(field).toBeInViewport()
+    if (touch) await chat(view, last).tap()
+    else await chat(view, last).click()
+    await expect(view.locator('.who strong')).toHaveText(last.title)
+    await expect(chat(view, last)).toBeInViewport()
+    await chat(view, a).click()
+    await expect(field).toHaveValue('Keep this draft')
+    await shot(view, touch ? 'rail-phone' : 'rail-mac')
+    await ctx.close()
+  }
+  data.bots.splice(-extra.length)
+  data.threads.splice(-added.length)
 
   const ephemeral = await profile()
   await ephemeral.addInitScript((key) => {
