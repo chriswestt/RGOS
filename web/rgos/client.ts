@@ -110,13 +110,32 @@ export type Message = {
       note?: string
     }[]
   }
+  // What the bot's tools did for this reply, newest last.
+  actions?: { tool: string; kind: 'read' | 'act'; summary: string; ok: boolean }[]
+  approval?: {
+    summary: string
+    details: string
+    keys?: string[]
+    status: 'ready' | 'running' | 'done' | 'dismissed' | 'unknown'
+  }
   formerBotName?: string
   appRequest?: string
   reactions?: { botId?: string; emoji: string }[]
   clarification?: { questions: QuestionCard[]; answeredBy: string | null; remind?: true }
   progress?: {
     writingId?: string
-    phase: 'board' | 'memory' | 'answer' | 'handoff' | 'step' | 'review' | 'image' | 'compare' | 'computer'
+    phase:
+      | 'board'
+      | 'memory'
+      | 'answer'
+      | 'handoff'
+      | 'step'
+      | 'review'
+      | 'image'
+      | 'compare'
+      | 'computer'
+      | 'tool'
+    note?: string
     computer?: { note?: string; question?: string; kind?: 'confirm' | 'mouse' }
     provider?: Model
     fallback?: boolean
@@ -169,6 +188,7 @@ export type OwnComputer = {
 export type Snapshot = {
   ownComputer?: OwnComputer
   planUsage?: boolean
+  autonomy?: { approvals: boolean; paused: boolean }
   profileRevisions?: Record<string, string>
   skills?: Skill[]
   backgroundExports?: boolean

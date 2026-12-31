@@ -81,6 +81,12 @@ const destinations: Destination[] = [
   },
   {
     tab: 'Permissions',
+    name: 'Bot approvals and pause',
+    section: 'Bot access',
+    terms: 'ask approve approval post send delete autonomy full auto pause stop all bots routines spending',
+  },
+  {
+    tab: 'Permissions',
     name: 'Allowed models',
     section: 'Bot access',
     terms: 'access bot chat history exclude recall privacy',
@@ -102,10 +108,12 @@ const destinations: Destination[] = [
 export function FindSettings({
   limits,
   sessions,
+  autonomy,
   jump,
 }: {
   limits: boolean
   sessions: boolean
+  autonomy: boolean
   jump: (result: Destination) => void
 }) {
   const [query, search] = useState('')
@@ -116,6 +124,7 @@ export function FindSettings({
   const results = destinations
     .filter((item) => {
       if (item.section === 'limits' && !limits) return false
+      if (item.name === 'Bot approvals and pause' && !autonomy) return false
       if (item.section === 'Signed-in devices' && !sessions) return false
       if (item.section === 'Recording microphone' && !canChooseInput() && !recordingInput()) return false
       const text = (item.name + ' ' + item.tab + ' ' + item.terms).toLowerCase()
