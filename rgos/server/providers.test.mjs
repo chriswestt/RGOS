@@ -120,6 +120,7 @@ if (kind==='grok') {
   else if (mode==='rate') {console.error('rate limit exceeded private session data'); process.exitCode=1}
   else if (mode==='busy') {console.error('HTTP 429 private session data'); process.exitCode=1}
   else if (mode==='deny') {console.error('Policy refused 429'); process.exitCode=1}
+  else if (kind==='claude' && mode.startsWith('agent')) claudeAgent(input)
   else if(kind==='claude' && args.includes('--include-partial-messages')){
     if(mode==='no-init') return log({type:'result',subtype:'success',result:'unauthorized'})
     const session_id='fixture-session'
@@ -149,7 +150,8 @@ if (kind==='grok') {
       log({event:'result',result:{status:'ERROR',error:mode==='blocked'?'Policy refused 429':'quota exhausted private session data'}})
       if (mode==='blocked') process.exitCode=1
     } else log({event:'result',result:{status:'SUCCESS',response:JSON.parse(input).message.content}})
-  } else {
+  } else if (mode.startsWith('agent')) codexAgent(input)
+  else {
     log({type:'thread.started'})
     log({type:'item.completed',item:{type:'error',message:mode==='unknown-notice'?'Other diagnostic':
       'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable \`features.code_mode_host\` and install \`codex-code-mode-host\`.'}})
@@ -157,6 +159,64 @@ if (kind==='grok') {
     log({type:'item.completed',item:{type:'agent_message',text:input}})
     log({type:'turn.completed'})
   }
+}
+function hang() { setInterval(()=>{},1000) }
+function transient() { console.error('service unavailable'); process.exitCode=1 }
+// Replays the Claude Code agent-mode events measured on the server.
+function claudeAgent(input) {
+  if (mode==='agent-transient') return transient()
+  if (mode==='agent-hang') return hang()
+  const at = args.indexOf('--mcp-config')
+  if (at>=0) fs.writeFileSync(home+'/mcp', JSON.stringify({
+    mode: fs.statSync(args[at+1]).mode & 0o777, path: args[at+1], body: JSON.parse(fs.readFileSync(args[at+1],'utf8')),
+  }))
+  const session_id='fixture-session'
+  const send=(type,rest={})=>log({session_id,type,...rest})
+  const event=(type,rest={})=>send('stream_event',{parent_tool_use_id:null,event:{type,...rest}})
+  const servers=[{name:'rgos',status:'connected',source:'dynamic'}]
+  send('system',{subtype:'init',apiKeySource:'none',
+    tools:['WebFetch','WebSearch','mcp__rgos__spike_echo'].concat(mode==='agent-init-tool'?['Bash']:[]),
+    mcp_servers:mode==='agent-server'?servers.concat({name:'other'}):servers,
+    plugins:mode==='agent-plugin'?[{name:'p'}]:[]})
+  send('system',{subtype:'status'})
+  log({type:'rate_limit_event',session_id})
+  if (mode==='agent-orphan') return send('user',{parent_tool_use_id:null,message:{content:[{type:'tool_result',tool_use_id:'nope',content:'x'}]}})
+  if (mode==='agent-subagent') return send('assistant',{parent_tool_use_id:'t1',message:{content:[{type:'text',text:'sub'}]}})
+  const use=(index,id,name)=>{
+    const block={type:'tool_use',id,name,input:{},caller:{type:'direct'}}
+    event('content_block_start',{index,content_block:block})
+    event('content_block_delta',{index,delta:{type:'input_json_delta',partial_json:'{}'}})
+    event('content_block_stop',{index})
+    send('assistant',{parent_tool_use_id:null,message:{content:[block],stop_reason:null}})
+    event('message_delta',{delta:{stop_reason:'tool_use'}})
+  }
+  const answer=id=>send('user',{parent_tool_use_id:null,message:{content:[{type:'tool_result',tool_use_id:id,content:'ok'}]},tool_use_result:{}})
+  use(0,'t1',mode==='agent-name'?'Bash':'mcp__rgos__spike_echo')
+  if (mode==='agent-fail-after') return transient()
+  if (mode==='agent-hang-after') return hang()
+  answer('t1')
+  use(0,'t2','WebSearch')
+  answer('t2')
+  event('content_block_start',{index:0,content_block:{type:'text',text:''}})
+  event('content_block_delta',{index:0,delta:{type:'text_delta',text:'Done'}})
+  event('content_block_stop',{index:0})
+  send('assistant',{parent_tool_use_id:null,message:{content:[{type:'text',text:'Done'}]}})
+  send('result',{subtype:'success',is_error:false,stop_reason:'end_turn',num_turns:3,
+    permission_denials:mode==='agent-denials'?[{tool_name:'WebFetch'}]:[],result:input})
+}
+function codexAgent(input) {
+  if (mode==='agent-transient') return transient()
+  log({type:'thread.started'})
+  log({type:'turn.started'})
+  const call={id:'item_1',type:'mcp_tool_call',server:mode==='agent-server'?'other':'rgos',
+    tool:mode==='agent-name'?'unlisted':'spike_echo',arguments:{},result:null,error:null,status:'in_progress'}
+  if (mode==='agent-command') return log({type:'item.started',item:{id:'item_0',type:'command_execution'}})
+  log({type:'item.started',item:call})
+  if (mode==='agent-fail-after') return transient()
+  log({type:'item.completed',item:{...call,status:'completed',result:{content:[{type:'text',text:'ok'}]}}})
+  log({type:'item.completed',item:{id:'item_2',type:'web_search',query:'q',action:{type:'search',query:'q'}}})
+  log({type:'item.completed',item:{id:'item_3',type:'agent_message',text:input}})
+  log({type:'turn.completed'})
 }`
 
 async function setup(t) {
@@ -507,4 +567,267 @@ test('Grok streams only current-session answer chunks including delayed text', a
     ['grok', ' words.'],
   ])
   assert.equal(result.text, 'First final words.')
+})
+
+const token = 'per-turn-token-123'
+const bridge = () => ({
+  command: process.execPath,
+  args: ['/tmp/shim "quoted".mjs'],
+  env: { RGOS_TOOLS_SOCKET: '/tmp/t.sock', RGOS_TOOLS_TOKEN: token },
+  tools: ['spike_echo'],
+})
+
+// Copied from the text-only argument lists as they were before agent mode.
+const strictSettings =
+  '{"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-flag-gate@builtin":false,"cc-plugin-flag@builtin":false,"cc-plugin-verbs@builtin":false}}'
+const strictClaude = [
+  '--restricted',
+  '--safe-mode',
+  '--settings',
+  strictSettings,
+  '--tools',
+  '',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+  '--disable-slash-commands',
+  '--no-chrome',
+  '--permission-prompts',
+  'none',
+  '--prompt-suggestions',
+  'false',
+]
+const strictCodex = [
+  'exec',
+  '--ignore-user-config',
+  '--sandbox',
+  'read-only',
+  '--skip-git-repo-check',
+  '--ephemeral',
+  '--json',
+  '-c',
+  'forced_login_method="chatgpt"',
+  '-c',
+  'cli_auth_credentials_store="file"',
+  '-c',
+  'web_search="disabled"',
+  ...[
+    'shell_tool',
+    'unified_exec',
+    'shell_snapshot',
+    'code_mode_host',
+    'multi_agent',
+    'apps',
+    'plugins',
+    'hooks',
+    'browser_use',
+    'in_app_browser',
+    'computer_use',
+    'image_generation',
+    'skill_search',
+    'skill_mcp_dependency_install',
+    'workspace_dependencies',
+  ].flatMap((f) => ['--disable', f]),
+  '-',
+]
+
+test('calls without tools keep the exact text-only argument lists', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  const last = async (id) => (await f.log(id)).at(-1).args
+  await runProvider('claude', 'check')
+  assert.deepEqual(await last('claude'), ['-p', '--output-format', 'json', ...strictClaude])
+  await runWithFallback(['claude'], 'check', { onPartial: () => {} })
+  assert.deepEqual(await last('claude'), [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--system-prompt-snapshot',
+    'off',
+    ...strictClaude,
+  ])
+  await runWithFallback(['chatgpt'], 'check')
+  assert.deepEqual(await last('chatgpt'), strictCodex)
+})
+
+test('Claude agent mode allows the listed tools through a private MCP config', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  await f.mode('claude', 'agent-ok')
+  const events = []
+  const pieces = []
+  const answer = await runWithFallback(['claude'], 'final', {
+    onPartial: (...part) => pieces.push(part),
+    tools: { web: true, mcp: bridge(), onEvent: (event) => events.push(event) },
+  })
+  assert.equal(answer.text, 'final')
+  assert.deepEqual(events, [
+    { type: 'tool', provider: 'claude', name: 'spike_echo' },
+    { type: 'tool', provider: 'claude', name: 'web_search' },
+  ])
+  assert.deepEqual(pieces, [['claude', 'Done']])
+  const { args, cwd } = (await f.log('claude')).at(-1)
+  const value = (flag) => args[args.indexOf(flag) + 1]
+  assert.equal(args.includes('--safe-mode'), false)
+  assert.equal(value('--tools'), 'WebSearch,WebFetch')
+  assert.equal(value('--allowedTools'), 'WebSearch,WebFetch,mcp__rgos__spike_echo')
+  assert.ok(args.includes('--restricted') && args.includes('--strict-mcp-config'))
+  assert.doesNotMatch(JSON.stringify(args), new RegExp(token + '|t\\.sock'))
+  const config = JSON.parse(await readFile(join(f.base, 'claude', 'mcp'), 'utf8'))
+  assert.equal(config.mode, 0o600)
+  assert.equal(config.path, value('--mcp-config'))
+  assert.equal(await realpath(dirname(config.path)).catch(() => 'removed'), 'removed')
+  assert.ok(config.path.endsWith(join(cwd.split('/').at(-1), 'mcp.json')))
+  const { command, args: shim, env } = bridge()
+  assert.deepEqual(config.body, { mcpServers: { rgos: { command, args: shim, env } } })
+  // A refused permission is not a refused answer.
+  await f.mode('claude', 'agent-denials')
+  assert.equal(await runProvider('claude', 'still', { tools: { web: true, mcp: bridge() } }), 'still')
+})
+
+test('Claude agent mode denies anything outside the allow-list', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent']) {
+    await f.mode('claude', 'agent-' + mode)
+    await assert.rejects(
+      runWithFallback(['claude', 'chatgpt'], 'check', { tools: { web: true, mcp: bridge() } }),
+      { code: 'denied' },
+      mode,
+    )
+  }
+  // Without web or without MCP, the same stream is no longer acceptable.
+  await f.mode('claude', 'agent-ok')
+  for (const tools of [{ web: false, mcp: bridge() }, { web: true }])
+    await assert.rejects(runProvider('claude', 'check', { tools }), { code: 'denied' })
+  await assert.rejects(f.log('chatgpt'), { code: 'ENOENT' })
+})
+
+test('Codex agent mode allows RGOS tools and web search only', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  await f.mode('chatgpt', 'agent-ok')
+  const events = []
+  const tools = { web: true, mcp: bridge(), onEvent: (event) => events.push(event.name) }
+  assert.equal(await runProvider('chatgpt', 'final', { tools }), 'final')
+  assert.deepEqual(events, ['spike_echo', 'web_search'])
+  const { args } = (await f.log('chatgpt')).at(-1)
+  assert.ok(args.includes('mcp_servers.rgos.default_tools_approval_mode="approve"'))
+  assert.ok(args.includes('web_search="live"'))
+  assert.equal(args.includes('web_search="disabled"'), false)
+  assert.ok(args.includes('mcp_servers.rgos.args=["/tmp/shim \\"quoted\\".mjs"]'))
+  assert.ok(
+    args.includes(`mcp_servers.rgos.env={RGOS_TOOLS_SOCKET="/tmp/t.sock",RGOS_TOOLS_TOKEN="${token}"}`),
+  )
+  assert.ok(args.includes('mcp_servers.rgos.tool_timeout_sec=900'))
+  assert.ok(args.includes('mcp_servers.rgos.startup_timeout_sec=20'))
+  assert.equal(args.at(-1), '-')
+  for (const mode of ['server', 'name', 'command']) {
+    await f.mode('chatgpt', 'agent-' + mode)
+    await assert.rejects(runProvider('chatgpt', 'check', { tools }), { code: 'denied' }, mode)
+  }
+  await f.mode('chatgpt', 'agent-ok')
+  await assert.rejects(runProvider('chatgpt', 'check', { tools: { web: false, mcp: bridge() } }), {
+    code: 'denied',
+  })
+  assert.ok((await f.log('chatgpt')).at(-1).args.includes('web_search="disabled"'))
+})
+
+test('a started tool stops fallback, an earlier failure does not', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  for (const [first, second] of [
+    ['claude', 'chatgpt'],
+    ['chatgpt', 'claude'],
+  ]) {
+    const events = []
+    const tools = { web: true, mcp: bridge(), onEvent: (event) => events.push(event.provider) }
+    await f.mode(first, 'agent-transient')
+    await f.mode(second, 'agent-ok')
+    const answer = await runWithFallback([first, second], 'check', { tools })
+    assert.equal(answer.provider, second)
+    assert.deepEqual(
+      answer.attempts.map((a) => a.status),
+      ['transient', 'ok'],
+    )
+    const calls = (await f.log(second)).length
+    events.length = 0
+    await f.mode(first, 'agent-fail-after')
+    await assert.rejects(runWithFallback([first, second], 'check', { tools }), {
+      code: 'transient',
+      acted: true,
+    })
+    assert.deepEqual(events, [first])
+    assert.equal((await f.log(second)).length, calls)
+  }
+})
+
+test('the agent time limit is transient before a tool and final after one', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  await f.mode('claude', 'agent-hang')
+  await assert.rejects(runProvider('claude', 'check', { tools: { web: true, timeoutMs: 1000 } }), (error) => {
+    assert.equal(error.code, 'transient')
+    assert.equal(error.acted, undefined)
+    return true
+  })
+  await f.mode('claude', 'agent-hang-after')
+  const tools = { web: true, mcp: bridge(), timeoutMs: 3000 }
+  await assert.rejects(runWithFallback(['claude', 'chatgpt'], 'check', { tools }), {
+    code: 'failed',
+    acted: true,
+  })
+  await assert.rejects(f.log('chatgpt'), { code: 'ENOENT' })
+})
+
+test('malformed tools and tools with images fail before any client starts', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  const mcp = (change) => ({ web: true, mcp: { ...bridge(), ...change } })
+  const bad = [
+    null,
+    true,
+    {},
+    { web: 'yes' },
+    { web: true, timeoutMs: 999 },
+    { web: true, timeoutMs: 900001 },
+    { web: true, timeoutMs: 1500.5 },
+    { web: true, onEvent: 'x' },
+    { web: true, mcp: null },
+    mcp({ command: 'node' }),
+    mcp({ args: 'x' }),
+    mcp({ args: ['a\nb'] }),
+    mcp({ env: [] }),
+    mcp({ env: { A: 1 } }),
+    mcp({ env: { 'A}': 'x' } }),
+    mcp({ tools: [] }),
+    mcp({ tools: ['Bash'] }),
+    mcp({ tools: ['a,b'] }),
+  ]
+  for (const tools of bad)
+    for (const id of ['claude', 'chatgpt']) {
+      await assert.rejects(runProvider(id, 'check', { tools }), { code: 'failed' }, JSON.stringify(tools))
+      await assert.rejects(runWithFallback([id], 'check', { tools }), { code: 'failed' })
+    }
+  const image = Buffer.from('png')
+  for (const extra of [{ image }, { images: [image] }])
+    await assert.rejects(runProvider('claude', 'check', { ...extra, tools: { web: true } }), {
+      code: 'failed',
+    })
+  for (const id of ['claude', 'chatgpt']) await assert.rejects(f.log(id), { code: 'ENOENT' })
+})
+
+test('Grok and Gemini ignore tools', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  for (const id of ['grok', 'gemini']) {
+    await runProvider(id, 'check')
+    const before = (await f.log(id)).at(-1).args
+    const events = []
+    const tools = { web: true, mcp: bridge(), onEvent: (event) => events.push(event) }
+    assert.equal((await runWithFallback([id], 'check', { tools })).text, 'check')
+    assert.deepEqual((await f.log(id)).at(-1).args, before)
+    assert.deepEqual(events, [])
+  }
 })
