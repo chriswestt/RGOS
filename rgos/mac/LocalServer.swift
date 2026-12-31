@@ -15,7 +15,7 @@ private final class Loopback: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class LocalServer {
     enum Problem: LocalizedError {
-        case node, unavailable, stopping, port, build, differentBuild
+        case node, unavailable, stopping, port, slow, build, updated, differentBuild
         var errorDescription: String? {
             switch self {
             case .node: return "Install Node.js 24 or later and rebuild the RGOS app."
@@ -23,7 +23,9 @@ final class LocalServer {
             case .stopping: return "The server is still finishing work. Try again in a moment."
             case .port: return "Another service is using the RGOS port. Close it before opening RGOS."
             case .build: return "This copy of RGOS is missing a valid build ID. Rebuild and reinstall the app."
-            case .differentBuild: return "A different version of RGOS is running. Quit the other RGOS app or stop its server, then reopen this copy."
+            case .slow: return "RGOS isn’t answering. Check your internet connection, then choose Open RGOS."
+            case .updated: return "RGOS was updated. Quit and reopen it."
+            case .differentBuild: return "Another RGOS server without a version is using this port. Stop it, then reopen RGOS."
             }
         }
     }
@@ -33,6 +35,8 @@ final class LocalServer {
     let home: URL
     let resources: URL
     private let buildID: String?
+    // The server sends its own interface, so a newer or older one still works.
+    private(set) var otherVersion = false
     private var worker: Process?
     private let client: URLSession
     private let settings: any SettingsStore
@@ -49,24 +53,25 @@ final class LocalServer {
     init(resources: URL, home: URL, settings: any SettingsStore,
          port: Int = 4317) {
         self.resources = resources
-        let marker = resources.appendingPathComponent("dist/rgos-build.txt")
-        if let value = try? String(contentsOf: marker, encoding: .utf8),
-           value.range(of: #"\A[a-f0-9]{64}\n?\z"#, options: .regularExpression) != nil {
-            self.buildID = String(value.prefix(64))
-        } else {
-            self.buildID = nil
-        }
+        self.buildID = Self.marker(resources)
         self.home = home
         self.settings = settings
         self.port = port
         self.url = URL(string: "http://127.0.0.1:\(port)")!
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 1
-        config.timeoutIntervalForResource = 2
+        // The server may be on the other end of a private link.
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
         config.httpCookieStorage = nil
         config.connectionProxyDictionary = [:]
         self.client = URLSession(configuration: config, delegate: Loopback(), delegateQueue: nil)
+    }
+
+    private static func marker(_ resources: URL) -> String? {
+        guard let value = try? String(contentsOf: resources.appendingPathComponent("dist/rgos-build.txt"), encoding: .utf8),
+              value.range(of: #"\A[a-f0-9]{64}\n?\z"#, options: .regularExpression) != nil else { return nil }
+        return String(value.prefix(64))
     }
 
     // Limit diagnostics to fixed lifecycle labels. Never record server output,
@@ -82,13 +87,21 @@ final class LocalServer {
             pair = try await client.data(from: url.appendingPathComponent("manifest.webmanifest"))
         } catch let error as URLError where error.code == .cannotConnectToHost {
             return false
+        } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+            throw Problem.slow
         } catch { throw Problem.port }
         guard let response = pair.1 as? HTTPURLResponse, response.statusCode == 200,
               let manifest = try? JSONSerialization.jsonObject(with: pair.0) as? [String: Any],
               manifest["name"] as? String == "RGOS", manifest["start_url"] as? String == "/",
               manifest["display"] as? String == "standalone" else { throw Problem.port }
         guard let buildID else { throw Problem.build }
-        guard response.value(forHTTPHeaderField: "X-RGOS-Build") == buildID else { throw Problem.differentBuild }
+        let served = response.value(forHTTPHeaderField: "X-RGOS-Build")
+        guard let served, served.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else {
+            throw Problem.differentBuild
+        }
+        otherVersion = served != buildID
+        // An update replaced this app while it was open. Start the new copy.
+        if otherVersion && Self.marker(resources) == served { throw Problem.updated }
         return true
     }
 

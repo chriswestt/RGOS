@@ -140,7 +140,7 @@ try {
       RGOS_OE_TEAM: 'ignored-parent-feed',
     },
   })
-  assert.equal(oldRequests, 2)
+  assert.equal(oldRequests, 3)
   assert.equal(statSync(join(profile, '.rgos/data/chat.sqlite')).mode & 0o077, 0)
   const archive = join(root, 'test mac backup.age')
   const recovery = join(root, 'recovery')
