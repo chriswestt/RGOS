@@ -36,6 +36,7 @@ Questions such as “What is Noka?” get an ordinary answer. The word Skydive o
 - **Stop** in the chat, or sending “stop”, ends it after the move in progress. Moving the mouse makes the bot let go, then wait for **Continue** if you keep using it.
 - Bots are told to ask before they pay, delete permanently, change security or sharing settings, install software or accept terms. They also ask before sending or publishing, unless you already gave the recipient and the content. This relies on the model’s judgment, so watch important tasks.
 - RGOS refuses to type text that looks like a password or key, or that matches your Vault. Sign in yourself when asked.
+- Bots close the tabs, windows and apps they opened before they finish, unless you need them to see the result. They leave alone what was already open. Pressing Stop leaves things as they are.
 - Only your own message starts it. Schedules, webhooks, imported excerpts and requests from other bots cannot. One bot at a time holds the mouse. A turn ends after 60 moves or 45 minutes.
 - Text on a web page or in an email could try to mislead a bot. Keep unrelated private windows closed while one works.
 

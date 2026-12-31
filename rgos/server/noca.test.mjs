@@ -221,6 +221,9 @@ test('the owner’s hand on the mouse wins, and repeated nonsense stops the run'
   assert.equal(await script([click, { done: 'Done' }], { act: [{ moved: true }] }), 'Done')
   assert.ok(!calls.includes('ask'))
   await assert.rejects(script([{}, {}, {}, {}]), { code: 'computer_confused' })
+  // Even in a long task, a bot still knows what it has to close.
+  await script([{ ...click, opened: ['Calculator', 7, ''] }, ...Array(40).fill(click), { done: 'Done' }])
+  assert.match(calls.findLast((c) => c.length > 100), /You opened so far: \["Calculator"\]/)
   const long = await script(Array(80).fill(click))
   assert.match(long, /limit/)
   assert.equal(calls.filter((c) => c === 'act').length, 60)
