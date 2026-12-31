@@ -81,6 +81,8 @@ const hookTables = {
   webhook_rules: 'routineId event digest removed',
   webhook_runs: 'requestId event instructionsLength',
 }
+// Older snapshots predate custom initials and unconfirmed avatar previews.
+const avatarTables = { bot_initials: 'botId letters', avatar_reviews: 'messageId plan' }
 const tasks = {
   work_tasks: 'workspace id project title projectKey titleKey createdAt latest',
   work_events: 'seq workspace taskId revision ownerId owner stage agent evidence updatedAt',
@@ -107,8 +109,9 @@ function schema(db, expected, beforeCleanup = false) {
     const marker = expected === chat && name === 'team_requests'
     const hook = expected === chat && Object.hasOwn(hookTables, name)
     const removal = expected === chat && name === 'bot_removals'
-    check(marker || hook || removal || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : hook ? hookTables[name] : expected[name]).split(' ')
+    const avatar = expected === chat && Object.hasOwn(avatarTables, name)
+    check(marker || hook || removal || avatar || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : hook ? hookTables[name] : avatar ? avatarTables[name] : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))

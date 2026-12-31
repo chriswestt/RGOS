@@ -72,8 +72,9 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     const params = ids ? [JSON.stringify(ids)] : []
     const messages = many(
       `SELECT m.*,r.route,d.status AS draftState,q.items,q.answeredBy,t.remind,pc.operation,a.slug,
-      br.targetId AS removalId, br.name AS removalName, old.name AS formerName FROM messages m
+      ar.plan AS avatarPlan, br.targetId AS removalId, br.name AS removalName, old.name AS formerName FROM messages m
       JOIN threads th ON th.id=m.threadId AND th.members<>'[]'
+      LEFT JOIN avatar_reviews ar ON ar.messageId=m.id
       LEFT JOIN bot_removals br ON br.messageId=m.id AND br.applied=0
         AND EXISTS(SELECT 1 FROM bots b WHERE b.id=br.targetId AND b.name=br.name COLLATE BINARY)
       LEFT JOIN bot_removals old ON old.targetId=m.botId AND old.applied=1
@@ -139,7 +140,8 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     )
     return {
       messages: messages.map(
-        ({ route, draftState, items, answeredBy, remind, operation, slug, removalId, removalName, formerName, ...message }) => {
+        ({ route, draftState, items, answeredBy, remind, operation, slug, avatarPlan, removalId, removalName, formerName, ...message }) => {
+          if (avatarPlan) message.avatarReview = JSON.parse(avatarPlan)
           if (removalId) message.botRemoval = { id: removalId, name: removalName }
           if (formerName) message.formerBotName = formerName
           if (progress.has(message.id) && progress.get(message.id))

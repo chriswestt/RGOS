@@ -242,8 +242,8 @@ export function Avatar({
   color?: string
   appearance?: BotAvatar
 }) {
-  const chars = initials(bot.name)
-  const { shape, photo, icon } = appearance ?? getAvatar(bot.id, bot.appearance)
+  const { shape, photo, icon, letters } = appearance ?? getAvatar(bot.id, bot.appearance)
+  const chars = letters || initials(bot.name)
   if (!photo && isGlyph(icon))
     return (
       <span

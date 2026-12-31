@@ -22,7 +22,7 @@
     "test:browser": "node ../web/rgos/smoke.mjs",
     "test:https": "node ../web/rgos/https-smoke.mjs",
     "test:connections": "node ../web/rgos/connections-smoke.mjs",
-    "test:avatar": "node ../web/rgos/avatar-smoke.mjs",
+    "test:avatar": "node ../web/rgos/avatar-smoke.mjs && node ../web/rgos/chat-avatar-smoke.mjs",
     "test:bot-picker": "node ../web/rgos/bot-picker-smoke.mjs",
     "test:settings-find": "node ../web/rgos/settings-find-smoke.mjs",
     "test:plan-usage": "node ../web/rgos/plan-usage-smoke.mjs",

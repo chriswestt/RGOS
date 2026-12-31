@@ -2,6 +2,10 @@
 
 One owner, multiple bots. Start with a conversation, connect a subscription and load a few notes. Bot roles, group chats, questions, progress updates, file uploads, drawing, voice, usage and private memory are part of the app. Content Studio is out of scope for this version.
 
+## Change bot pictures in chat
+
+Ask any bot to “Set all bot avatars to initials” or “Set your avatar to QA”. Edit the suggested letters or digits in the preview, then apply or cancel. For a photo, attach one JPG, PNG or WebP up to 10 MB and say “Use this as your profile picture”. You can also name another bot. Adjust the crop before applying. RGOS handles these requests locally on your worker and syncs the result across devices. A device-specific picture can override the synced one.
+
 ## Set up with a coding assistant
 
 Paste `https://github.com/chriswestt/RGOS` into Claude Code and say **“Set up RGOS for me.”** It walks you through building RGOS, running it on your Mac or a private server, connecting your AI subscription, starting a first bot and adding the app to your iPhone. You sign in to your own accounts yourself.

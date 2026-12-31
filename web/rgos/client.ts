@@ -80,6 +80,11 @@ export type QuestionCard = {
   hints?: Record<number, { description?: string; recommended?: boolean; danger?: boolean }>
 }
 export type Message = {
+  avatarReview?: {
+    items: { id: string; name: string; shape: BotAvatar['shape']; color: string; version: string | null; letters?: string }[]
+    batch: boolean
+    attachment?: string
+  }
   botRemoval?: { id: string; name: string }
   formerBotName?: string
   appRequest?: string

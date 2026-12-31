@@ -151,6 +151,9 @@ export function createAppearance(db) {
     botId TEXT PRIMARY KEY REFERENCES bot_appearance(botId) ON DELETE CASCADE,
     parts TEXT NOT NULL
   )`)
+  db.exec('CREATE TABLE IF NOT EXISTS bot_initials (botId TEXT PRIMARY KEY REFERENCES bot_appearance(botId) ON DELETE CASCADE, letters TEXT NOT NULL)')
+  const setLetters = db.prepare('INSERT INTO bot_initials VALUES(?,?)')
+  const forgetLetters = db.prepare('DELETE FROM bot_initials WHERE botId=?')
   const forgetRobot = db.prepare('DELETE FROM bot_robot_parts WHERE botId=?')
   const saveRobot = db.prepare('INSERT INTO bot_robot_parts(botId,parts) VALUES(?,?)')
   const get = db.prepare('SELECT version, image FROM bot_appearance WHERE botId=?')
@@ -159,8 +162,8 @@ export function createAppearance(db) {
     VALUES (?,?,?,?,?,?) ON CONFLICT(botId) DO UPDATE SET version=excluded.version,
     color=excluded.color, shape=excluded.shape, icon=excluded.icon, image=excluded.image`)
   const list = db.prepare(
-    `SELECT botId,version,color,shape,icon,image IS NOT NULL AS photo,parts
-      FROM bot_appearance LEFT JOIN bot_robot_parts USING(botId)`,
+    `SELECT botId,version,color,shape,icon,image IS NOT NULL AS photo,parts,letters
+      FROM bot_appearance LEFT JOIN bot_robot_parts USING(botId) LEFT JOIN bot_initials USING(botId)`,
   )
   const readPhoto = db.prepare('SELECT image FROM bot_appearance WHERE version=?')
   // A display title needs neither a shared avatar nor a provider-facing profile.
@@ -257,23 +260,26 @@ export function createAppearance(db) {
         remove.run(id)
         return
       }
-      const { color, shape, icon, pixels, keepPhoto, robot } = data
+      const { color, shape, icon, pixels, keepPhoto, robot, letters } = data
       const parts = robotParts(robot)
       if (
         !colors.has(color) ||
         !shapes.has(shape) ||
         Object.keys(data).some(
           (k) =>
-            !['color', 'shape', 'version', 'confirmed', 'icon', 'pixels', 'keepPhoto', 'robot'].includes(k),
+            !['color', 'shape', 'version', 'confirmed', 'icon', 'pixels', 'keepPhoto', 'robot', 'letters'].includes(k),
         ) ||
         (icon !== undefined && !icons.has(icon)) ||
         (robot !== undefined && (!parts || pixels === undefined)) ||
         (keepPhoto !== undefined && (keepPhoto !== true || !current?.image)) ||
-        [icon, pixels, keepPhoto].filter((v) => v !== undefined).length > 1
+        (letters !== undefined && (typeof letters !== 'string' || !/^[\p{L}\p{N}]{1,3}$/u.test(letters))) ||
+        [icon, pixels, keepPhoto, letters].filter((v) => v !== undefined).length > 1
       )
         throw invalid()
       const image = keepPhoto ? current.image : pixels !== undefined ? png(pixels) : null
       replace.run(id, randomUUID(), color, shape, icon ?? null, image)
+      forgetLetters.run(id)
+      if (letters) setLetters.run(id, letters)
       if (!keepPhoto) {
         forgetRobot.run(id)
         if (parts) saveRobot.run(id, JSON.stringify(parts))
@@ -281,7 +287,7 @@ export function createAppearance(db) {
     },
     decorate(bots) {
       const byId = new Map(
-        list.all().map(({ botId, version, color, shape, icon, photo, parts }) => {
+        list.all().map(({ botId, version, color, shape, icon, photo, parts, letters }) => {
           const robot = photo && savedRobot(parts)
           return [
             botId,
@@ -289,6 +295,7 @@ export function createAppearance(db) {
               version,
               color,
               shape,
+              ...(letters && { letters }),
               ...(icon && { icon }),
               ...(photo && { photo: true }),
               ...(robot && { robot }),

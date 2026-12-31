@@ -74,12 +74,13 @@ export function robotParts(value: unknown): Design | undefined {
 }
 
 export type BotAvatar = {
+  letters?: string
   shape: (typeof shapes)[number]
   icon?: (typeof symbols)[number] | Glyph
   photo?: string
   robot?: Design
 }
-export type SharedAppearance = Pick<BotAvatar, 'shape' | 'icon' | 'robot'> & {
+export type SharedAppearance = Pick<BotAvatar, 'shape' | 'icon' | 'robot' | 'letters'> & {
   color: string
   version: string
   photo?: true
@@ -102,6 +103,7 @@ function readAvatars(value: unknown): Record<string, BotAvatar> {
         avatar.photo = photo
         avatar.robot = robotParts(item.robot)
       } else if (symbols.includes(item.icon) || isGlyph(item.icon)) avatar.icon = item.icon
+      else if (typeof item.letters === 'string' && /^[\p{L}\p{N}]{1,3}$/u.test(item.letters)) avatar.letters = item.letters
       return [[id, avatar]]
     }),
   )
@@ -208,6 +210,7 @@ export function getBotColor(id: string, shared?: SharedAppearance): string | und
 export function sharedAvatar(shared: SharedAppearance): BotAvatar {
   return {
     shape: shared.shape,
+    ...(shared.letters && { letters: shared.letters }),
     ...(shared.icon ? { icon: shared.icon } : {}),
     ...(shared.photo && /^[0-9a-f-]{36}$/.test(shared.version)
       ? { photo: '/api/appearance/' + shared.version, robot: robotParts(shared.robot) }

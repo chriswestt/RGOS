@@ -105,6 +105,8 @@ import { taskIndex, quickStop } from './task-index'
 
 import { lazyPanel } from './panels'
 import { useReadAloud } from './read-aloud'
+import { ChatAvatar } from './chat-avatar'
+
 const SpecialistReview = lazyPanel('Ask specialists', () => import('./specialist-review'))
 const ChatMemory = lazyPanel('Chat memory', () => import('./chat-memory'))
 const BotComputer = lazyPanel('Bot computer', () => import('./bot-computer'))
@@ -2070,6 +2072,9 @@ export function Chat({
                               m.text
                             )}
                           </div>
+                        )}
+                        {m.avatarReview && (
+                          <ChatAvatar plan={m.avatarReview} id={m.id} action={action} bots={state.bots} />
                         )}
                         {isPage(m) && (
                           <button

@@ -15,7 +15,7 @@ import {
 
 // Re-encode only the already cropped pixels, never the original file or its
 // metadata. The fixed-size payload leaves room for instructions in /api/action.
-async function thumbnail(src: string) {
+export async function avatarThumbnail(src: string) {
   try {
     const image = new Image()
     image.src = src
@@ -98,6 +98,7 @@ export function useAvatarSync(bot: Bot | undefined, name: string) {
         color === shared.color &&
         avatar.shape === remote?.shape &&
         avatar.icon === remote?.icon &&
+        avatar.letters === remote?.letters &&
         avatar.photo === remote?.photo
       const style = same
         ? undefined
@@ -107,16 +108,17 @@ export function useAvatarSync(bot: Bot | undefined, name: string) {
             color,
             shape: avatar.shape,
             icon: avatar.icon,
+            letters: avatar.letters,
             ...(avatar.photo
               ? localPhoto
-                ? { pixels: (await thumbnail(avatar.photo)).pixels(), robot: robotParts(avatar.robot) }
+                ? { pixels: (await avatarThumbnail(avatar.photo)).pixels(), robot: robotParts(avatar.robot) }
                 : { keepPhoto: true }
               : {}),
           }
       return { style, apply: clearAppearance }
     }
     const kept =
-      avatar.photo && !localPhoto ? { ...avatar, photo: (await thumbnail(avatar.photo)).local() } : avatar
+      avatar.photo && !localPhoto ? { ...avatar, photo: (await avatarThumbnail(avatar.photo)).local() } : avatar
     return {
       style: scope === 'remove' ? { confirmed: true, version, remove: true } : undefined,
       apply: (id: string) => saveAppearance(id, color, kept),
