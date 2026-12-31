@@ -255,6 +255,80 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
     assert.equal(await send(text), text)
 })
 
+test('approval is saved, listed, validated and kept when a new key is pasted', async (t) => {
+  const options = setup(t)
+  const vault = createVault(options)
+  const add = (variable, fields = {}, extra = {}) =>
+    vault.action(
+      { action: 'save', label: variable, fields: { variable, ...fields }, value: 'value-for-' + variable, ...extra },
+      valid,
+    )
+  await add('POSTIZ_API_KEY', { approval: 'ask' })
+  const find = async (variable) =>
+    (await createVault(options).action({ action: 'list' }, valid)).find((r) => r.fields.variable === variable)
+  let row = await find('POSTIZ_API_KEY')
+  assert.equal(row.fields.approval, 'ask')
+  await assert.rejects(add('OTHER_KEY', { approval: 'never' }), /ask or auto/)
+  await assert.rejects(add('OTHER_KEY', { approval: true }))
+  await assert.rejects(
+    vault.action(
+      { action: 'save', kind: 'login', label: 'Site', fields: { username: 'me', approval: 'ask' }, value: 'pass' },
+      valid,
+    ),
+  )
+  // A pasted replacement and a save without the field both keep the choice.
+  await vault.absorb('POSTIZ_API_KEY=' + 'zz98yy76'.repeat(8))
+  assert.equal(vault.secret('POSTIZ_API_KEY').value, 'zz98yy76'.repeat(8))
+  assert.equal(vault.gated('POSTIZ_API_KEY'), true)
+  row = await find('POSTIZ_API_KEY')
+  await vault.action({ ...row, action: 'save', fields: { variable: 'POSTIZ_API_KEY' } }, valid)
+  assert.equal(vault.gated('POSTIZ_API_KEY'), true)
+  row = await find('POSTIZ_API_KEY')
+  await vault.action({ ...row, action: 'save', fields: { ...row.fields, approval: '' } }, valid)
+  assert.deepEqual((await find('POSTIZ_API_KEY')).fields, { variable: 'POSTIZ_API_KEY' })
+  assert.equal(vault.gated('POSTIZ_API_KEY'), false)
+  await vault.absorb('STRIPE_SECRET_KEY=sk_live_abcdefghijk1234567')
+  assert.equal(vault.gated('STRIPE_SECRET_KEY'), true)
+})
+
+test('spending keys are gated by default and names carry no values', async (t) => {
+  const vault = createVault(setup(t))
+  assert.deepEqual(vault.names(), [])
+  const expected = {
+    STRIPE_API_KEY: true,
+    WHOP_API_KEY: true,
+    whop_secret: true,
+    MERCURY_TOKEN: true,
+    WHOP_ADS_TOKEN: false,
+    META_ADS_TOKEN: false,
+    POSTIZ_API_KEY: false,
+    STRIPE_READ_KEY: false,
+    POSTIZ_ADMIN_KEY: true,
+  }
+  const chosen = { STRIPE_READ_KEY: 'auto', POSTIZ_ADMIN_KEY: 'ask' }
+  for (const variable of Object.keys(expected))
+    await vault.action(
+      {
+        action: 'save',
+        label: variable,
+        fields: { variable, approval: chosen[variable] ?? '' },
+        value: 'value-for-' + variable,
+      },
+      valid,
+    )
+  await vault.action(
+    { action: 'save', kind: 'payment', label: 'Travel', fields: { method: 'Visa', last4: '3210' } },
+    valid,
+  )
+  for (const [name, gated] of Object.entries(expected)) assert.equal(vault.gated(name), gated, name)
+  assert.equal(vault.gated('STRIPE_MISSING'), false)
+  assert.deepEqual(
+    vault.names(),
+    Object.entries(expected).map(([variable, gated]) => ({ variable, label: variable, gated })),
+  )
+  assert.ok(!JSON.stringify(vault.names()).includes('value-for-'))
+})
+
 test('without a vault a key is refused before anything is stored', async (t) => {
   const app = createRuntime({
     path: ':memory:',
