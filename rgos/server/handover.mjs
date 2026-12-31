@@ -14,7 +14,7 @@ const phrases = (text) => text.split('|').map((phrase) => phrase.split(' ')).sor
 
 const numbers = { two: '2', three: '3', four: '4', five: '5', six: '6' }
 const vague = set('client content media social the team bot agent')
-const small = set('only just both the my our fucking damn goddamn')
+const small = set('only just both the my our your fucking damn goddamn')
 const joins = set(', and & plus')
 const pronouns = set("them him her 'em")
 const crowds = phrases(
@@ -124,6 +124,7 @@ function reader(roster, members) {
       }
       for (let n = 0; n < 3 && small.has(list[i]); n++) i++
       if (['bot', 'agent'].includes(list[i]) && ['named', 'called'].includes(list[i + 1])) i += 2
+      if (['teammate', 'colleague'].includes(list[i]) && person(list, i + 1)) i++
       const someone = person(list, i)
       const crowd = !someone && take(list, i, crowds)
       if (someone) found.ids.add(someone.id)

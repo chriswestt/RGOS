@@ -86,6 +86,7 @@ test('an order opens it for exactly the teammates it names', () => {
     ['Bro, tell Eva to set up all of her routines right now.', ['EVA']],
     ['Fucking tell Eva to do her job', ['EVA']],
     ['Go tell Eva', ['EVA']],
+    ['Ask your teammate Rachel what 17 times 23 is, then tell me their answer.', ['Rachel']],
     ['Okay cool, have Rachel take over the DMs.', ['Rachel']],
     ['Yeah message Sales and tell them to switch over', ['Sales']],
     ['So basically, I want you to tell Eva to do it', ['EVA']],
