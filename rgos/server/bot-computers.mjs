@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, lstatSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { assignmentsSchema } from './bot-computers-schema.mjs'
 import { createComputerControl } from './computer-control.mjs'
 import { relayDisplay } from './live-display.mjs'
 
@@ -61,12 +62,7 @@ function openAssignments(directory, create) {
   const db = new DatabaseSync(path)
   try {
     db.exec('PRAGMA trusted_schema=OFF')
-    if (!file)
-      db.exec(`CREATE TABLE assignments (
-      bot TEXT PRIMARY KEY, computer TEXT UNIQUE COLLATE NOCASE NOT NULL,
-      source TEXT NOT NULL CHECK(source IN ('host','session')),
-      paused INTEGER NOT NULL CHECK(paused IN (0,1)), task TEXT
-    ) STRICT`)
+    if (!file) db.exec(assignmentsSchema)
     // An earlier assignment can be paused without a known task. Never
     // infer which request to resume from a later message in the chat.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('assignments') WHERE name='task'").get())
@@ -99,6 +95,7 @@ export function createBotComputers({
   dialDisplay,
 }) {
   let db,
+    restored,
     broken = false,
     closed = false
   const entries = new Map()
@@ -130,6 +127,8 @@ export function createBotComputers({
   try {
     db = openAssignments(directory, false)
     if (db) {
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='restored_previews'").get())
+        restored = db.prepare('SELECT 1 FROM restored_previews WHERE computer=?')
       for (const { bot, computer, source, paused, task } of db
         .prepare('SELECT bot,computer,source,paused,task FROM assignments')
         .iterate()) {
@@ -358,6 +357,13 @@ export function createBotComputers({
       return bytes
     },
     assignedCount: () => (broken ? undefined : owners.size),
+    previewLocked(id) {
+      return !!restored && !restored.get(id)
+    },
+    allowPreview(id) {
+      if (broken || closed || !restored || !validId(id) || owners.has(id.toLowerCase())) throw stale()
+      db.prepare('INSERT INTO restored_previews(computer) VALUES(?)').run(id.toLowerCase())
+    },
     reserved(id) {
       return broken || (validId(id) && owners.has(id.toLowerCase()))
     },

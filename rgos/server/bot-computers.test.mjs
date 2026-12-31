@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createComputerConnection } from './computer.mjs'
+import { guardRestoredComputers } from './bot-computers-schema.mjs'
 
 const bot = randomUUID(),
   other = randomUUID(),
@@ -75,6 +76,49 @@ function fixture(t) {
   })
   return service
 }
+
+test('restored host keys require a separate explicit shared preview approval for each computer', async (t) => {
+  const f = fixture(t)
+  guardRestoredComputers(f.directory)
+  const allow = { action: 'allowSharedPreview', id, confirmed: true }
+  const first = f.open()
+  assert.equal((await first.status()).state, 'locked')
+  await assert.rejects(first.screenshot())
+  for (const action of [
+    { ...allow, id: second },
+    { ...allow, confirmed: false },
+    { ...allow, key },
+  ])
+    await assert.rejects(first.action(action))
+  assert.equal(f.calls.length, 0)
+  const assignment = await f.act(await f.status(), { action: 'assign', id })
+  assert.deepEqual(await f.screen(assignment), png)
+  await assert.rejects(first.action(allow))
+  const paused = await f.act(assignment, { action: 'pause' })
+  await assert.rejects(first.action(allow))
+  await assert.rejects(first.screenshot())
+  const active = await f.act(paused, { action: 'resume' })
+  await f.act(active, { action: 'unassign' })
+  const shared = f.open()
+  const before = f.calls.length
+  assert.equal((await shared.status()).state, 'locked')
+  assert.equal((await shared.action(allow)).state, 'unchecked')
+  assert.equal(f.calls.length, before)
+  await assert.rejects(shared.action(allow))
+  assert.deepEqual(await f.open().screenshot(), png)
+  const otherHost = createComputerConnection({
+    directory: f.directory,
+    key,
+    id: second,
+    fetchImpl: f.fetchImpl,
+  })
+  try {
+    assert.equal((await otherHost.status()).state, 'locked')
+    await assert.rejects(otherHost.screenshot())
+  } finally {
+    otherHost.close()
+  }
+})
 
 test('an existing computer belongs to one bot across restarts, with no fallback to the shared viewer', async (t) => {
   const f = fixture(t)

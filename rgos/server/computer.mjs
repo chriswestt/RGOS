@@ -341,11 +341,18 @@ export function createComputerConnection({
   let pending,
     closed = false
   let last = env ? { configured: true, state: 'unchecked' } : disconnected()
+  // Restoring a chat archive loses assignment locks, while a host credential
+  // can still exist in Keychain. Only an explicit host review may reuse it.
+  function locked() {
+    return env && client && bots.previewLocked(client.id)
+  }
   function current() {
     return {
       ...(client && bots.reserved(client.id)
         ? { configured: true, state: 'unchecked', assigned: true }
-        : last),
+        : locked()
+          ? { configured: true, state: 'locked' }
+          : last),
       ...(client && { managed: env ? 'env' : 'memory' }),
       ...(legacy && { legacy: true }),
       ...(legacyUnavailable && { legacyUnavailable: true }),
@@ -353,7 +360,7 @@ export function createComputerConnection({
   }
 
   async function status() {
-    if (!client || bots.reserved(client.id)) return current()
+    if (!client || bots.reserved(client.id) || locked()) return current()
     const original = client
     const result = await original.status()
     if (client === original) last = result
@@ -363,7 +370,7 @@ export function createComputerConnection({
   async function screenshot(screen) {
     const original = client
     const gate = viewer
-    if (!original || bots.reserved(original.id)) throw Error('Computer preview unavailable')
+    if (!original || bots.reserved(original.id) || locked()) throw Error('Computer preview unavailable')
     const bytes = await original.preview(screen, gate)
     if (!bytes || original !== client || gate !== viewer || bots.reserved(original.id))
       throw Error('Computer preview unavailable')
@@ -381,6 +388,21 @@ export function createComputerConnection({
 
   async function action(data) {
     if (closed) throw invalid('The computer connection closed. Refresh and try again.')
+    if (data?.action === 'allowSharedPreview') {
+      if (
+        !client ||
+        !env ||
+        bots.reserved(client.id) ||
+        !locked() ||
+        Object.keys(data).length !== 3 ||
+        data.confirmed !== true ||
+        typeof data.id !== 'string' ||
+        data.id.toLowerCase() !== client.id.toLowerCase()
+      )
+        throw invalid('Check the shared Orgo computer ID on this host and confirm the preview again.')
+      bots.allowPreview(client.id)
+      return current()
+    }
     if (data?.action === 'removeLegacy') {
       if (!legacy || Object.keys(data).length !== 1)
         throw invalid('No verified saved Orgo key is available to remove.')

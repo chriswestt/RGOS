@@ -16,6 +16,7 @@ const configured = {}
 const ended = Date.now() - 60_000
 let connected = false
 let managed = false
+let recoveryLocked = false
 let legacy = false
 let legacyUnavailable = false
 const actions = []
@@ -69,6 +70,7 @@ const subscriptions = {
 }
 const captures = []
 function computerStatus() {
+  if (recoveryLocked) return { configured: true, state: 'locked', managed: 'env' }
   const settings = {
     ...(managed ? { managed: 'env' } : connected ? { managed: 'memory' } : {}),
     ...(legacy ? { legacy: true } : {}),
@@ -97,6 +99,12 @@ const computer = {
   },
   action(data) {
     actions.push(data.action)
+    if (data.action === 'allowSharedPreview') {
+      assert.deepEqual(data, { action: 'allowSharedPreview', id: machine, confirmed: true })
+      assert(recoveryLocked)
+      recoveryLocked = false
+      return computerStatus()
+    }
     if (data.action === 'removeLegacy') {
       assert.deepEqual(data, { action: 'removeLegacy' })
       assert(legacy)
@@ -423,6 +431,15 @@ try {
   await expect(btn('Remove saved key')).toHaveCount(0)
   await expect(btn('Show preview')).toBeVisible()
   assert(connected && !legacy)
+  recoveryLocked = true
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto(orgo)
+  await expect(btn('Allow shared previews')).toBeDisabled()
+  await expect(btn('Show preview')).toHaveCount(0)
+  await portrait()
+  await dialog.getByLabel('Shared computer ID').fill(machine)
+  await btn('Allow shared previews').click()
+  await expect(btn('Show preview')).toBeVisible()
   await page.goto(orgo)
   await expect(btn('Show preview')).toBeVisible()
   await expect(btn('Remove saved key')).toHaveCount(0)
@@ -502,6 +519,7 @@ try {
     'connect',
     'disconnect',
     'removeLegacy',
+    'allowSharedPreview',
   ])
   assert.equal(connected || enabled, false)
   assert.deepEqual(errors, [])

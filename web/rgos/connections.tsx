@@ -841,7 +841,9 @@ function ComputerSetup({
             ? undefined
             : action === 'connect'
               ? { action, key: key.trim(), id: id.trim() }
-              : { action },
+              : action === 'allowSharedPreview'
+                ? { action, id: id.trim(), confirmed: true }
+                : { action },
           csrf,
         )
         update(data)
@@ -917,7 +919,45 @@ function ComputerSetup({
           Old saved key removed from this host.
         </p>
       ) : null}
-      {status.configured ? (
+      {status.state === 'locked' ? (
+        <section className="ca-box">
+          <b>Shared previews locked after recovery</b>
+          {remote ? (
+            <p>Open Orgo settings on the RGOS host to review shared access.</p>
+          ) : (
+            <>
+              <p>
+                The backup left out computer assignments. To keep this computer with one bot, open its chat
+                and choose Bot computer.
+              </p>
+              <p>
+                To share this screen with your paired devices, close private pages in Orgo and enter the
+                computer ID saved on this host. Approval stays in effect after restart.
+              </p>
+              <label className="ca-input">
+                Shared computer ID
+                <input
+                  value={id}
+                  onChange={(e) => setId(e.currentTarget.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={!!busy}
+                  placeholder="Orgo computer UUID"
+                />
+              </label>
+              <button
+                className="pill primary"
+                disabled={
+                  !!busy || !!confirm || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id.trim())
+                }
+                onClick={() => run('allowSharedPreview')}
+              >
+                Allow shared previews
+              </button>
+            </>
+          )}
+        </section>
+      ) : status.configured ? (
         <>
           <div className="ca-box">
             <b>{status.state === 'running' ? 'Computer online' : 'Computer ' + status.state}</b>

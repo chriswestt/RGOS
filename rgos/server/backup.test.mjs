@@ -21,6 +21,7 @@ import { setImmediate } from 'node:timers/promises'
 import { scheduleBackup } from '../hosting/scheduled-backup.mjs'
 import { createAttachments } from './attachments.mjs'
 import { runBackup } from './backup.mjs'
+import { createComputerConnection } from './computer.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createWorkService } from './work-service.mjs'
 
@@ -156,11 +157,30 @@ test('a nightly backup verifies and restores in a new worker without enabling sc
     tasks: 1,
     routines: 1,
   })
-  assert.deepEqual(readdirSync(into).sort(), ['attachments', 'chat.sqlite', 'tasks.sqlite'])
+  // Old v1 archives have no Orgo assignments. Even if the Mac still has a
+  // Keychain entry, restoring must not implicitly reopen a private screen.
+  const fetchImpl = t.mock.fn()
+  const computer = createComputerConnection({
+    directory: into,
+    key: 'sk_test-host',
+    id: randomUUID(),
+    fetchImpl,
+  })
+  assert.equal((await computer.status()).state, 'locked')
+  await assert.rejects(computer.screenshot())
+  assert.equal(fetchImpl.mock.callCount(), 0)
+  computer.close()
+  assert.deepEqual(readdirSync(into).sort(), [
+    'attachments',
+    'bot-computers.sqlite',
+    'chat.sqlite',
+    'tasks.sqlite',
+  ])
   assert.deepEqual(readdirSync(join(into, 'attachments')), [id])
   assert.deepEqual(readFileSync(join(into, 'attachments', id)), payload)
   for (const path of [
     into,
+    join(into, 'bot-computers.sqlite'),
     join(into, 'chat.sqlite'),
     join(into, 'tasks.sqlite'),
     join(into, 'attachments', id),

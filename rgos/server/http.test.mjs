@@ -598,6 +598,11 @@ test('owner connection changes require both login and CSRF, and responses contai
   }
   assert.deepEqual(actions, [])
   assert.deepEqual((await send('/api/computer', { headers })).json, info)
+  assert.equal(
+    (await post('computer', { action: 'allowSharedPreview', id: item.id, confirmed: true })).status,
+    403,
+  )
+  assert.deepEqual(actions, [])
   assert.deepEqual((await post('computer', { action: 'list', key: sensitive })).json, { computers: [item] })
   assert.deepEqual((await post('computer', { action: 'connect', id: item.id, key: sensitive })).json, info)
   assert.deepEqual((await post('computer', { action: 'disconnect' })).json, {
@@ -717,6 +722,7 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
   assert(!providers.text.includes(sensitive))
   assert.deepEqual((await send('/api/computer', { headers })).json, { configured: false, managed: 'env' })
   assert.equal((await send('/api/computer', { body: { action: 'removeLegacy' }, headers })).status, 403)
+  assert.equal((await send('/api/computer', { body: { action: 'allowSharedPreview' }, headers })).status, 403)
   for (const path of ['/api/subscriptions', '/api/computer'])
     assert.equal((await send(path, { body: { action: 'connect' }, headers })).status, 403)
   assert.equal(credentials, 0)

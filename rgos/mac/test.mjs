@@ -188,7 +188,12 @@ try {
   assert.equal(created.ok, true)
   assert.deepEqual(backup('verify'), created)
   assert.deepEqual(backup('restore', '--into', recovery), created)
-  assert.deepEqual(readdirSync(recovery).sort(), ['attachments', 'chat.sqlite', 'tasks.sqlite'])
+  assert.deepEqual(readdirSync(recovery).sort(), [
+    'attachments',
+    'bot-computers.sqlite',
+    'chat.sqlite',
+    'tasks.sqlite',
+  ])
   console.log('PASS  Bundled Mac backup, verification and restore with a disposable worker.')
   for (const name of readdirSync(profile, { recursive: true })) {
     const path = join(profile, name)

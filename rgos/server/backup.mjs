@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { snapshotData, verifyData } from './backup-data.mjs'
+import { guardRestoredComputers } from './bot-computers-schema.mjs'
 
 const databases = ['chat.sqlite', 'tasks.sqlite']
 const marker = Buffer.from('RGOS private backup v1\n')
@@ -245,13 +246,14 @@ async function recover(file, password, scratch, into) {
   const { stats, attachments } = await verifyData(scratch, { restore: !!into })
   check(attachments.length === files.size && attachments.every(({ id, size }) => files.get(id) === size))
   if (into) {
+    guardRestoredComputers(scratch)
     // Reserve the destination only after the entire authenticated stream and
     // both SQLite databases have been checked. A concurrent creator wins.
     await mkdir(into, { mode: 0o700 })
     const names = []
     try {
       await rename(join(scratch, 'attachments'), join(into, 'attachments'))
-      for (const name of ['tasks.sqlite', 'chat.sqlite']) {
+      for (const name of ['bot-computers.sqlite', 'tasks.sqlite', 'chat.sqlite']) {
         await link(join(scratch, name), join(into, name))
         names.push(name)
       }

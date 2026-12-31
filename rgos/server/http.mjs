@@ -926,6 +926,8 @@ export function createApp({
       }
       if (pairing && (path === '/api/subscriptions' || path === '/api/computer' || path === botComputer))
         return deny()
+      // Reusing an inherited host key after recovery requires the local host.
+      if (external && path === '/api/computer' && data?.action === 'allowSharedPreview') return deny()
       if (path === botComputer + '/control') {
         if (
           (external && !hostedControls) ||

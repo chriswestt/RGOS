@@ -11,6 +11,12 @@ The running installation stays in place. The app pauses routines and interrupted
 
 Restored [webhook routines](WEBHOOKS.md) keep their history and start paused without working keys. Create a fresh key for each one, update the sender and resume only when ready. Removed webhooks stay removed and are excluded from the routine count.
 
+### Orgo after recovery
+
+Backups omit computer assignments, sign-in pauses, control proofs and Orgo credentials. Use the updated restore helper even for older archives. It creates a new private `bot-computers.sqlite` in the recovered folder that blocks shared previews from saved host keys. Keep this file with the restored data. A copy already restored by an older helper needs a fresh restore to get this protection.
+
+Close private pages in Orgo first. For a dedicated computer, reopen the bot’s direct chat, choose **Bot computer** and assign it again. For shared viewing, open **Connections → Orgo** on the local host, enter the saved computer ID and choose **Allow shared previews**. Choose **Check status** when ready. Each approval persists for that computer in this installation. Paired devices cannot approve access. An active bot assignment always blocks shared previews. A temporary key you enter yourself creates a separate session connection.
+
 ## What travels with the backup
 
 | Included | Keep separately |
