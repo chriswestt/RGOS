@@ -5,7 +5,8 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createVisuals } from './visuals.mjs'
 import { createApp, validateAccess } from './http.mjs'
-import { hostComputer } from './computer.mjs'
+import { hostComputer, hostContext } from './computer.mjs'
+import { createPostiz } from './postiz.mjs'
 import { createComputerLink } from './noca.mjs'
 import { openLibrary } from './library.mjs'
 import { pageReader } from './browse.mjs'
@@ -120,12 +121,17 @@ server.listen(Number(port), '127.0.0.1', () => {
   vaultKey = undefined
   const integrations = workspaceApps({ vault })
   computerLink = createComputerLink({ directory: data, changed: () => onChange({ type: 'computer' }) })
+  const computer = hostComputer({ directory: data, socket: process.env.RGOS_BROWSER_SOCKET })
+  const aboutHost = hostContext(computer)
   const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
   runtime = createRuntime({
     browse,
     library: openLibrary(process.env.RGOS_LIBRARY_FILE),
-    vaultContext: vault && integrations.context,
+    vaultContext: async (job, signal) =>
+      [vault && (await integrations.context(job, signal)), aboutHost(job)].filter(Boolean).join('\n') || undefined,
     containsSecret: vault?.containsSecret,
+    absorb: vault?.absorb,
+    postiz: vault && createPostiz({ vault }),
     work,
     path: join(data, 'chat.sqlite'),
     availability,
@@ -161,7 +167,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     changed: () => onChange({ type: 'phone' }),
     dist,
     runtime: protectedRuntime,
-    computer: hostComputer({ directory: data, socket: process.env.RGOS_BROWSER_SOCKET }),
+    computer,
     subscriptions,
     integrations,
     openComposio: process.listenerCount('rgos:open-composio')

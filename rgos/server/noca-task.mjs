@@ -1,7 +1,7 @@
 // The owner asks a bot to use their computer. The bot's own subscription looks
 // at each screenshot and picks the next move. NVIDIA NOCA's controller on the
 // Mac performs it. No API key, sandbox or model server is involved.
-import { chatSecret } from './secret-text.mjs'
+import { hasSecret } from './secret-text.mjs'
 
 export const MAX_STEPS = 60
 const MAX_MS = 45 * 60 * 1000
@@ -125,7 +125,7 @@ export function parsePlan(raw, { width, height, displays = 1 }, secret) {
       actions.push({ do: kind, x, y, direction: item.direction, amount: item.amount })
     else if (kind === 'type' && typeof item.text === 'string' && item.text && item.text.length <= 4000) {
       // Secrets belong to the owner's own hands or their password manager.
-      if (chatSecret(item.text) || secret?.(item.text))
+      if (hasSecret(item.text) || secret?.(item.text))
         return { error: 'Never type passwords, codes or keys. Use "confirm" to ask the owner to do it.' }
       actions.push({ do: kind, text: item.text })
     } else if (kind === 'key' && key.test(item.key) && whole(item.times ?? 1, 1, 50))

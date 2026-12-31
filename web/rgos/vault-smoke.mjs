@@ -12,6 +12,8 @@ import { createVault } from '../../rgos/server/vault.mjs'
 const directory = mkdtempSync(join(tmpdir(), 'rgos-vault-ui-'))
 const vault = createVault({ directory, key: randomBytes(32) })
 const runtime = createRuntime({
+  absorb: vault.absorb,
+  containsSecret: vault.containsSecret,
   path: ':memory:',
   availability: async () => ({}),
   runWithFallback: async () => {
@@ -59,15 +61,12 @@ try {
   }
   await field.fill('Keep this draft')
   const sample = 'simulated-credential-123'
-  const intercepted = await field.evaluate((el, s) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', 'SERVICE_ACCESS_KEY=' + s)
-    return !el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
-  }, sample)
-  expect(intercepted).toBe(true)
+  await btn('Vault').click()
+  await btn('Add item').click()
+  await page.getByRole('menuitem', { name: 'Env secret', exact: true }).click()
   const secret = page.getByLabel('API key or password')
-  await expect(secret).toHaveValue(sample)
-  await expect(input('Variable')).toHaveValue('SERVICE_ACCESS_KEY')
+  await secret.fill(sample)
+  await input('Variable').fill('SERVICE_ACCESS_KEY')
   await input('Entry name').fill('Demo')
   await page.getByRole('button', { name: 'Save to vault' }).click()
   await expect(page.getByText('Saved for all agents.', { exact: false })).toBeVisible()
@@ -132,23 +131,19 @@ try {
     }, text)
   const key = 'ak_' + 'testProjectOnly123456'
   const task = "Here's my Composio API key. Please list my connections."
-  expect(await paste(key + '\n\n' + task)).toBe(true)
-  await expect(page.getByRole('status').filter({ hasText: 'COMPOSIO_API_KEY saved' })).toBeVisible()
-  await expect(field).toHaveValue(task)
-  await expect(page.locator('body')).not.toContainText(key)
-  await expect(field).toBeEditable()
-  expect(await paste(key)).toBe(true)
-  await expect(page.getByText(/Already saved/)).toBeVisible()
-  await expect(secret).toHaveValue(key)
-  await btn('Cancel').click()
-  await expect(field).toHaveValue(task)
-  await field.fill('ak_mockedSecondToken123')
+  // Paste, press Send, done. No dialog, and the bot gets the rest.
+  await paste(key + '\n\n' + task)
+  await field.fill(key + '\n\n' + task)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await btn('Send').click()
-  await expect(page.getByText(/Already saved/)).toBeVisible()
-  await btn('Cancel').click()
+  await expect(page.getByRole('status').filter({ hasText: 'COMPOSIO_API_KEY saved' })).toBeVisible()
+  await expect(page.getByRole('log')).toContainText('[COMPOSIO_API_KEY saved in Vault]')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(field).toHaveValue('')
+  await expect(page.locator('body')).not.toContainText(key)
   expect(posts.filter(([, body]) => body?.includes(key)).every(([path]) => path === '/api/vault')).toBe(true)
   expect(JSON.stringify(await runtime.snapshot())).not.toContain(sample)
-  expect((await runtime.snapshot()).messages).toHaveLength(0)
+  expect(JSON.stringify(await runtime.snapshot())).not.toContain(key)
   console.log(
     'PASS vault paste, draft isolation, categories, masked edit, search, mobile, default payment, reload and removal',
   )
