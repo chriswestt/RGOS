@@ -1,10 +1,29 @@
 import Foundation
+import Darwin
 
 // The builder passes a freshly packaged app and a private scratch directory.
 // Run against synthetic installations, never against a running copy.
 @main
 struct UpdateTests {
     static func main() throws {
+        let socketFD = socket(AF_INET, SOCK_STREAM, 0)
+        precondition(socketFD >= 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                precondition(bind(socketFD, $0, length) == 0)
+                precondition(listen(socketFD, 1) == 0)
+                precondition(getsockname(socketFD, $0, &length) == 0)
+            }
+        }
+        let port = UInt16(bigEndian: address.sin_port)
+        precondition(!WorkerPort.available(port))
+        close(socketFD)
+        precondition(WorkerPort.available(port))
+        print("PASS updater blocks a live listener and accepts a released port")
         let fm = FileManager.default
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
         let root = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent(UUID().uuidString)

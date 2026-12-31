@@ -75,27 +75,38 @@ struct Update {
     }
 }
 
-#if !UPDATE_TEST
-@main
-@MainActor
-struct UpdateApp {
-    static func idle() -> Bool {
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty { return false }
+enum WorkerPort {
+    static func available(_ port: UInt16) -> Bool {
         // An older standalone worker can remain after the menu bar app closes.
         // Check the port without contacting the worker or reading private state.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
+        // Connections from a clean shutdown can still be in TIME_WAIT.
+        // Reuse only closed connections. An active listener must still block us.
+        var reuse: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse,
+                         socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        addr.sin_port = UInt16(4317).bigEndian
+        addr.sin_port = port.bigEndian
         return withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
             }
         }
+    }
+}
+
+#if !UPDATE_TEST
+@main
+@MainActor
+struct UpdateApp {
+    static func idle() -> Bool {
+        if NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: { !$0.isTerminated }) { return false }
+        return WorkerPort.available(4317)
     }
 
     static func ask(_ title: String, _ detail: String, _ buttons: String...) -> Bool {
@@ -109,7 +120,15 @@ struct UpdateApp {
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        app.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            app.activate(ignoringOtherApps: true)
+            runUpdate()
+            app.terminate(nil)
+        }
+        app.run()
+    }
+
+    static func runUpdate() {
         let installed = manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications/RGOS.app")
         let source = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("RGOS.app")
         let pin = Bundle.main.object(forInfoDictionaryKey: "RGOSBuildHash") as? String ?? ""
@@ -126,7 +145,10 @@ struct UpdateApp {
                     NSWorkspace.shared.activateFileViewerSelecting([backup])
                 }
             } catch UpdateError.running {
-                if ask("Quit RGOS first", "Save drafts and finish active tasks. Choose Quit RGOS in the menu bar, then try again. If you run a separate RGOS server, stop it first.",
+                let open = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains { !$0.isTerminated }
+                if ask(open ? "Quit RGOS first" : "Local port 4317 is busy",
+                       open ? "Finish active work and choose Quit RGOS from the menu bar. Closing the window keeps RGOS running." :
+                           "Wait a moment for shutdown. If you started a separate local server, stop it before retrying.",
                        "Try Again", "Cancel") { continue }
             } catch UpdateError.cancelled {
                 return
