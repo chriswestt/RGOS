@@ -109,9 +109,10 @@ function schema(db, expected, beforeCleanup = false) {
     const marker = expected === chat && name === 'team_requests'
     const hook = expected === chat && Object.hasOwn(hookTables, name)
     const removal = expected === chat && name === 'bot_removals'
+    const social = expected === chat && name === 'postiz_plans'
     const avatar = expected === chat && Object.hasOwn(avatarTables, name)
-    check(marker || hook || removal || avatar || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : hook ? hookTables[name] : avatar ? avatarTables[name] : expected[name]).split(' ')
+    check(marker || hook || removal || social || avatar || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))
@@ -287,6 +288,10 @@ function holdWork(db) {
     UPDATE gmail_drafts SET status='unknown' WHERE status='saving';
     UPDATE call_receipts SET state='unknown' WHERE state IN ('starting','stopping');
     COMMIT;`)
+  // Backups made before Postiz support have no such table.
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='postiz_plans'").get())
+    db.exec(`UPDATE postiz_plans SET status='unknown' WHERE status='running';
+      UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
 }
 
 function inventory(db, board) {
