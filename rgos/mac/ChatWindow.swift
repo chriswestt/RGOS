@@ -192,7 +192,10 @@ final class ChatWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDe
         guard response.isForMainFrame else { return decisionHandler(.cancel) }
         let url = response.response.url
         if origin.page(webView.url), downloads.allows(url) { return decisionHandler(.download) }
-        guard origin.page(url), response.response.mimeType == "text/html",
+        // The service worker can answer an allowed chat navigation with its
+        // precached index.html. WebKit reports the cache entry's response URL.
+        let cachedShell = origin.local(url) && url?.path == "/index.html"
+        guard origin.page(url) || cachedShell, response.response.mimeType == "text/html",
               (response.response as? HTTPURLResponse)?.statusCode == 200 else {
             decisionHandler(.cancel)
             retry("RGOS isn’t ready yet. Choose Open RGOS to try again.")
