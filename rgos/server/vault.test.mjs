@@ -231,9 +231,10 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
   await send('ef56ab78'.repeat(8))
   await send('password: hunter22')
   await send('Is hunter22 ok?')
+  assert.equal(await send('My password is hello'), 'My password is [PASSWORD_2 saved in Vault]')
   const rows = await vault.action({ action: 'list' }, valid)
   assert.deepEqual(rows.map((r) => r.fields.variable).sort(), [
-    'API_KEY', 'OPENAI_API_KEY', 'PASSWORD', 'POSTIZ_API_KEY', 'STRIPE_SECRET',
+    'API_KEY', 'OPENAI_API_KEY', 'PASSWORD', 'PASSWORD_2', 'POSTIZ_API_KEY', 'STRIPE_SECRET',
   ])
   const everything = JSON.stringify([await app.snapshot(), prompts])
   for (const value of [key, newer, 'sk-proj-abc', 'sk_live_abc', 'ef56ab78', 'hunter22'])
@@ -245,6 +246,9 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
     'What is an API key?',
     'My token is expired, why?',
     'the secret is to work hard',
+    'I think the password is wrong.',
+    'Remember my password rotation date',
+    'password manager',
     'export POSTIZ_API_KEY=your_api_key',
     'Commit 8118e8d0417c567649cb6b56b9cc909b64347061 is live',
   ])
