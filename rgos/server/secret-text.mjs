@@ -23,6 +23,9 @@ const cue = /\b(?:key|token|secret|credential|password|api)s?\b/i
 const example = /^(?:\$|<|\{|\[|your[_-]|my[_-]|x{3,}|\.{3}|\*+|placeholder|example$)/i
 const placeholder = /\[[A-Za-z0-9_]{1,96} saved in Vault\]/g
 const privateKey = /-----BEGIN [^-]*PRIVATE KEY-----/
+// "The password is wrong" describes one. "My password is hello" gives it away.
+const describes =
+  /^(?:wrong|incorrect|right|correct|expired|weak|strong|missing|required|invalid|valid|needed|optional|different|same|old|new|changed|reset|unknown|empty|blank|hidden|safe|secure|compromised|working|broken|fine|okay|saved|stored|encrypted|gone|lost|set|there|here|this|that|what|long|short|good|bad|protected|private|public|secret|enough|next|important)$/i
 const mixed = (s) => /\d/.test(s) && /[a-z]/i.test(s)
 
 const filler = new Set(
@@ -88,8 +91,10 @@ export function findSecrets(input) {
     const password = /^pass/i.test(m[1])
     const value = m[3].replace(/[.,;:!?)\]]+$/, '')
     const alone = text.trim() === m[0].trim() && m[2] !== 'is' && value.length >= 4
+    const rest = text.slice(m.index + m[0].length)
+    const told = m[2].toLowerCase() === 'is' && value.length >= 4 && !describes.test(value) && /^["'`]?[ \t]*(?:[.!,;]?[ \t]*(?:\n|$))/.test(rest)
     const strong = password
-      ? value.length >= 6 && /[\d\W_]/.test(value)
+      ? told || (value.length >= 6 && /[\d\W_]/.test(value))
       : value.length >= 12 && mixed(value)
     // "Bearer …" was handled above. A web address is not a secret.
     if ((alone || strong) && !example.test(value) && !/^(?:bearer|https?:)/i.test(value))
