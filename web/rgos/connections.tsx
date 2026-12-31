@@ -76,7 +76,7 @@ const planChecks: Record<Model, { note: string; url: string }> = {
 }
 const catalog: Client[] = ['chatgpt', 'claude', 'gemini', 'grok', 'computer']
 const titles = { ...names, computer: 'Computer' }
-const tabs = ['All', 'Subscriptions', 'Computers', 'Connected']
+const tabs = ['All', 'Subscriptions', 'Computers', 'Connected', 'Apps']
 function Icon({ id }: { id: Client }) {
   return id === 'computer' ? <Monitor size={14} /> : <ProviderLogo id={id} size={14} />
 }
@@ -186,6 +186,7 @@ export function Connections({
   const info = account?.providers.find((p) => p.id === page)
   const results = catalog.filter((id) => {
     if (
+      filter === 4 ||
       (filter === 3 && !linked(id)) ||
       (filter === 1 && id === 'computer') ||
       (filter === 2 && id !== 'computer')
@@ -221,7 +222,7 @@ export function Connections({
     )
   return (
     <Overlay close={close} label="Connect apps" variant="connect">
-      <div className="ca-shell">
+      <div className="ca-shell" data-directory={!page || undefined}>
         <div className="ca-top">
           {page && (
             <button className="ca-back" onClick={() => go(undefined)}>
@@ -243,7 +244,14 @@ export function Connections({
             <>
               <div className="ca-heading">
                 <h2>Connect apps</h2>
-                <button onClick={() => setFilter(3)} className="ca-count">
+                <button
+                  onClick={() => {
+                    search('')
+                    setFilter(3)
+                  }}
+                  className="ca-count"
+                  title="Connected subscriptions and computers"
+                >
                   <span>
                     {connected.slice(0, 4).map((id) => (
                       <i key={id}>
@@ -251,14 +259,14 @@ export function Connections({
                       </i>
                     ))}
                   </span>
-                  Connections <ChevronRight size={15} />
+                  {connected.length} connected <ChevronRight size={15} />
                 </button>
               </div>
               <label className="ca-search">
                 <Search size={16} />
                 <input
                   type="search"
-                  placeholder="Search apps, subscriptions, computers…"
+                  placeholder="Search apps and subscriptions"
                   aria-label="Search apps"
                   maxLength={128}
                   autoComplete="off"
@@ -273,85 +281,77 @@ export function Connections({
                   </button>
                 ))}
               </div>
-              {(filter === 0 || filter === 3) && (
-                <ComposioEntry
-                  total={appCount}
-                  query={appQuery}
-                  connected={filter === 3}
-                  open={() => go('integrations')}
-                />
-              )}
-              {!!results.length && results.some((id) => id !== 'computer') && <h3>Model subscriptions</h3>}
-              {results.map((id) => {
-                const active = linked(id)
-                const item = account?.providers.find((p) => p.id === id)
-                const attempt =
-                  id !== 'computer' && (active || item?.enabled)
-                    ? lastAttempt(state.providers[id])
-                    : undefined
-                const detail =
-                  ticket && account?.signIn?.provider === id
-                    ? 'Finishing sign-in on this Mac…'
-                    : id === 'computer'
-                      ? computer
-                        ? computer.host + ' · ' + computer.name + ' · Online'
-                        : 'Server unavailable'
-                      : state.providers[id].quotaHold
-                        ? 'Usage limit · skipped on new tasks'
-                        : active
-                          ? 'Signed in with ' + clients[id]
-                          : item?.enabled
-                            ? 'Check ' + clients[id] + ' sign-in'
-                            : clients[id] +
-                              ' · ' +
-                              (item ? (item.installed ? 'Installed' : 'Install required') : 'Subscription')
-                return (
-                  <div key={id}>
-                    {id === 'computer' && <h3>Shared computer</h3>}
-                    <button
-                      className="ca-row"
-                      onClick={() => go(id)}
-                      aria-label={(active ? 'Manage ' : 'Connect ') + titles[id]}
-                      aria-description={
-                        attempt ? detail + '. Last attempt · ' + attempt.label + ', ' + attempt.time : detail
-                      }
-                    >
-                      <ProviderTile id={id} />
-                      <span>
-                        <b>{titles[id]}</b>
-                        <small>{detail}</small>
-                        {attempt && (
-                          <small className="ca-activity" title={attempt.time}>
-                            Last attempt · {attempt.label}
-                          </small>
-                        )}
-                      </span>
-                      <span className={'ca-cta' + (active ? ' active' : '')}>
-                        {active ? (
-                          <>
-                            <Check size={14} />
-                            Manage
-                          </>
-                        ) : (
-                          'Connect'
-                        )}
-                      </span>
-                    </button>
-                  </div>
-                )
-              })}
-              {filter === 0 && !!appCount && (
-                <AppMatches
-                  csrf={directory?.csrf ?? state.csrf}
-                  query={appQuery}
-                  open={(app) => {
-                    selectApp(app)
-                    go('integrations')
-                  }}
-                  all={() => go('integrations')}
-                />
-              )}
-              {!results.length && (
+              <div className="ca-grid">
+                {(filter === 0 || filter === 3 || filter === 4) && (
+                  <ComposioEntry
+                    total={appCount}
+                    query={appQuery}
+                    connected={filter === 3}
+                    open={() => go('integrations')}
+                  />
+                )}
+                {!!results.length && results.some((id) => id !== 'computer') && <h3>Subscriptions</h3>}
+                {results.map((id) => {
+                  const active = linked(id)
+                  const item = account?.providers.find((p) => p.id === id)
+                  const attempt =
+                    id !== 'computer' && (active || item?.enabled)
+                      ? lastAttempt(state.providers[id])
+                      : undefined
+                  const detail =
+                    ticket && account?.signIn?.provider === id
+                      ? 'Finishing sign-in on this Mac…'
+                      : id === 'computer'
+                        ? computer
+                          ? computer.name + ' · Online'
+                          : 'Server unavailable'
+                        : state.providers[id].quotaHold
+                          ? 'Usage limit · skipped on new tasks'
+                          : active
+                            ? 'Signed in with ' + clients[id]
+                            : item?.enabled
+                              ? 'Check ' + clients[id] + ' sign-in'
+                              : clients[id] +
+                                ' · ' +
+                                (item ? (item.installed ? 'Installed' : 'Install required') : 'Subscription')
+                  return (
+                    <div key={id} className="ca-item">
+                      {id === 'computer' && <h3>Server</h3>}
+                      <button
+                        className="ca-row"
+                        onClick={() => go(id)}
+                        aria-label={(active ? 'Manage ' : 'Connect ') + titles[id]}
+                        aria-description={
+                          attempt
+                            ? detail + '. Last attempt · ' + attempt.label + ', ' + attempt.time
+                            : detail
+                        }
+                      >
+                        <ProviderTile id={id} />
+                        <span>
+                          <b>{titles[id]}</b>
+                          <small>{detail}</small>
+                        </span>
+                        <span className={'ca-cta' + (active ? ' active' : '')}>
+                          {active ? 'Connected' : 'Connect'}
+                        </span>
+                      </button>
+                    </div>
+                  )
+                })}
+                {(filter === 0 || filter === 4) && !!appCount && (
+                  <AppMatches
+                    csrf={directory?.csrf ?? state.csrf}
+                    query={appQuery}
+                    open={(app) => {
+                      selectApp(app)
+                      go('integrations')
+                    }}
+                    all={() => go('integrations')}
+                  />
+                )}
+              </div>
+              {!results.length && filter !== 4 && (
                 <div className="ca-empty">
                   {query
                     ? appCount && filter === 0
@@ -510,18 +510,17 @@ function Subscription({
         </section>
       )}
       {(info.enabled || ready) && (
-        <div className="ca-attempt">
-          <span>Last {names[id]} attempt across all bots</span>
+        <details className="ca-attempt">
+          <summary>Last {names[id]} attempt across all bots</summary>
           {attempt ? (
             <div>
               <b>{attempt.label}</b>
-              <time dateTime={attempt.iso}>{attempt.time}</time>
             </div>
           ) : (
             <b>No attempts recorded</b>
           )}
           <span>Check usage and billing with {names[id]}.</span>
-        </div>
+        </details>
       )}
       {hold && (
         <section className="ca-box ca-hold" aria-label="Usage limit">

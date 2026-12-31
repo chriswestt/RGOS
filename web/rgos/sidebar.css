@@ -1,0 +1,90 @@
+.roster {
+  position: relative;
+}
+.sidebar-edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 100%;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.sidebar-edge::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 2px;
+  transition: background-color 120ms;
+}
+.sidebar-edge:is(:hover, :focus-visible, [data-dragging])::before {
+  background: var(--blue);
+}
+.workspace:has(.sidebar-edge[data-dragging]) {
+  cursor: col-resize;
+  user-select: none;
+}
+.account-footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 12px 16px max(14px, env(safe-area-inset-bottom));
+}
+.account-footer button {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  border-radius: 24px;
+}
+.account-person {
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  font-size: 14px;
+}
+.account-person bdi {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-person span,
+.account-tools,
+.account-download {
+  flex: none;
+  width: 36px;
+  min-height: 36px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  justify-content: center;
+}
+.account-person span {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 550;
+}
+.account-footer .account-download {
+  background: #1477d9;
+  color: white;
+  border-color: transparent;
+}
+.account-footer :is(.account-person, .account-tools):hover {
+  background: var(--hover);
+}
+.account-footer .account-download:hover {
+  background: #0867c5;
+}
+@media (pointer: coarse) {
+  .account-footer button {
+    min-height: 44px;
+  }
+  .account-tools,
+  .account-download {
+    width: 44px;
+  }
+}

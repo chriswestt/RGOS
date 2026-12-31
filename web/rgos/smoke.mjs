@@ -299,9 +299,9 @@ try {
   await btn('Dismiss').tap()
   await p.getByText('This message is no longer available.').waitFor({ state: 'hidden' })
   // Chat placement stays on this device, independent of the order of new messages.
-  const manage = (name) => sidebar('Chat actions for ' + name)
+  const manage = (name) => sidebar(name).press('Shift+F10')
   await btn('Conversations').tap()
-  await manage('Writer').tap()
+  await manage('Writer')
   await menuItem('Pin chat').tap()
   await p.reload()
   await sidebar('Writer').locator('.pinned').waitFor()
@@ -316,10 +316,10 @@ try {
   online = false
   await runtime.action({ type: 'send', threadId: analyst.id, text: 'Paused test.', requestId: 'pause' })
   await sidebar('Analyst').locator('.paused').waitFor()
-  await sidebar('Analyst').locator('time').waitFor()
+  assert.equal(await sidebar('Analyst').locator('time').count(), 0)
   assert.equal(await firstChat.getAttribute('aria-label'), 'Writer')
   await screenshot('roster-phone')
-  await manage('Analyst').tap()
+  await manage('Analyst')
   await menuItem('Hide from sidebar').waitFor()
   await screenshot('roster-actions')
   await menuItem('Hide from sidebar').tap()
@@ -343,7 +343,7 @@ try {
   await sidebar('Analyst').locator('.paused').waitFor()
   await screenshot('roster-desktop')
   for (const name of ['Writer', 'Friday review', 'Analyst']) {
-    await manage(name).press('Enter')
+    await manage(name)
     await menuItem('Hide from sidebar').click()
   }
   await p.getByText('All chats are hidden').waitFor()

@@ -65,7 +65,7 @@ function Meter({ id, row, now }: { id: Model; row: Window; now: number }) {
   )
 }
 
-function Plan({ id, state, connect }: Props & { id: Model }) {
+export function Plan({ id, state, connect }: Props & { id: Model }) {
   const [data, display] = useState<Reading>()
   const [busy, working] = useState(true)
   const [now, tick] = useState(Date.now)

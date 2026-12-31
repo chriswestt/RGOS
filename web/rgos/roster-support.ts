@@ -63,7 +63,7 @@ export function useRosterUnread(automatic: ReadonlySet<string>, selected?: strin
 
 // Keep scrolling native on touch screens. Some phones dispatch contextmenu,
 // others only deliver pointer events and then a synthetic click on release.
-export function useChatPress(open: (row: HTMLButtonElement) => void) {
+export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) => void) {
   const pending = useRef<{ pointer: number; x: number; y: number; timer: number } | undefined>(undefined)
   const consumed = useRef<HTMLButtonElement | null>(null)
   function cancel() {
@@ -127,7 +127,7 @@ export function useChatPress(open: (row: HTMLButtonElement) => void) {
       if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
         event.preventDefault()
         cancel()
-        open(event.currentTarget)
+        open(event.currentTarget, true)
       }
     },
     onClickCapture(event: MouseEvent<HTMLButtonElement>) {

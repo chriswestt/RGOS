@@ -193,6 +193,7 @@ test('pause and edit survive restart; resuming recomputes the next local date an
   assert.ok(f.calls[0].prompt.endsWith('Current task: Check open requests.'))
   const { routines, messages, runs } = await f.state()
   assert.equal(routines[0].lastAt, due)
+  assert.equal(runs[0].routineId, routines[0].id)
   assert.deepEqual(routines[0].history, [{ at: due, runId: runs[0].id, status: 'done' }])
   assert.deepEqual(
     messages.map((m) => m.text),

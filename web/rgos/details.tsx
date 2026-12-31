@@ -8,22 +8,15 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Activity,
   ArrowUpRight,
   AudioLines,
   CalendarDays,
-  Check,
-  ChevronDown,
   ChevronRight,
-  CircleAlert,
-  CircleStop,
-  Clock3,
   FilePenLine,
   FileText,
   Files,
   Image as ImageIcon,
   Monitor,
-  Pause,
   Pencil,
   Repeat2,
   Users,
@@ -31,18 +24,15 @@ import {
   X,
 } from 'lucide-react'
 import {
-  names,
   type Action,
   type Attachment,
   type Bot,
   type Message,
   type Routine,
-  type Run,
   type Snapshot,
   type Thread,
 } from './client'
-import { Avatar, Portrait, ProviderLogo } from './marks'
-import { taskIndex, taskLabels } from './task-index'
+import { Avatar, Portrait } from './marks'
 import { isPage, pageTitle } from './page-model'
 import { MemberNotifications } from './details-alerts'
 import { BotVoice } from './bot-voice'
@@ -59,7 +49,6 @@ type Props = {
   editGroup: () => void
   initialTab?: 'Overview' | 'Members'
   select: (threadId: string) => void
-  activity: (runId: string) => void
   routines: (id?: string) => void
   files?: (attachmentId?: string) => void
   canvas?: (messageId: string) => void
@@ -67,10 +56,8 @@ type Props = {
   pageSessions: ReadonlyMap<string, unknown>
   canvases: Map<string, { name: string; text: string }>
   botComputer?: () => void
-  computer?: () => void
 }
-type Tab = 'Overview' | 'Activity' | 'Library' | 'Members'
-type Item = { run: Run; label: string }
+type Tab = 'Overview' | 'Library' | 'Members'
 const wide = '(min-width: 1180px)'
 const widthKey = 'rgos.details.width'
 const clamp = (width: number) => Math.min(480, Math.max(312, Math.round(width)))
@@ -83,39 +70,10 @@ function initialWidth() {
   }
   return 356
 }
-const stamp = new Intl.DateTimeFormat(undefined, {
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-})
-const words = {
-  error: 'Incomplete',
-  working: 'Working',
-  done: 'Complete',
-  paused: 'Paused',
-  stopped: 'Stopped',
-}
-const symbols = {
-  error: CircleAlert,
-  working: Activity,
-  done: Check,
-  paused: Pause,
-  stopped: CircleStop,
-}
 const dialogSelector = 'dialog[open], [role="dialog"], [role="alertdialog"]'
 const summarize = (text: string) => text.trim().slice(0, 180).replace(/\s+/g, ' ')
 
 function collect(state: Snapshot, thread: Thread) {
-  // Active delegated steps use the same local markers and anonymized labels
-  // as Current tasks. Never put the originating chat's request in this list.
-  const group = taskIndex(state.runs, state.messages).get(thread.id)
-  const active = [...(group?.paused ?? []), ...(group?.working ?? [])]
-  const labels = taskLabels(active, thread.id, state.threads)
-  const current: Item[] = active.map(({ run }) => {
-    const { text, number } = labels.get(run.id)!
-    return { run, label: text + (number ? ' · #' + number : '') }
-  })
   const requests = new Map<string, Message>()
   const documents: Message[] = []
   const files = new Map<string, Attachment>()
@@ -125,17 +83,7 @@ function collect(state: Snapshot, thread: Thread) {
     if (message.status === 'done' && message.text.trim()) documents.push(message)
     for (const file of message.attachments ?? []) files.set(file.id, file)
   }
-  const past: Item[] = []
-  for (const run of state.runs) {
-    if (run.importedNote || run.threadId !== thread.id || run.status === 'working' || run.status === 'paused')
-      continue
-    const message = requests.get(run.id)
-    if (message) past.push({ run, label: summarize(message.text) })
-  }
-  past.reverse().sort((a, b) => b.run.createdAt - a.run.createdAt)
   return {
-    current,
-    past,
     requests,
     documents: documents.reverse(),
     files: [...files.values()].reverse(),
@@ -148,14 +96,12 @@ function Row({
   note,
   click,
   label,
-  status,
 }: {
   icon: ReactNode
   title: string
   note?: string
   click?: () => void
   label?: string
-  status?: Run['status']
 }) {
   return (
     <button
@@ -167,9 +113,7 @@ function Row({
       aria-description={note}
       title={title}
     >
-      <span className="dt-symbol" data-status={status}>
-        {icon}
-      </span>
+      <span className="dt-symbol">{icon}</span>
       <span className="dt-caption">
         <strong dir="auto">{title}</strong>
         {note && <small dir="auto">{note}</small>}
@@ -211,14 +155,12 @@ export default function Details({
   editGroup,
   initialTab,
   select,
-  activity,
   routines,
   files,
   canvas,
   openPage,
   pageSessions,
   canvases,
-  computer,
   botComputer,
 }: Props) {
   const [desktop, setDesktop] = useState(() => matchMedia(wide).matches)
@@ -233,21 +175,13 @@ export default function Details({
   const body = useRef<HTMLDivElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointer: number; start: number; width: number } | undefined>(undefined)
-  const {
-    current,
-    past,
-    requests,
-    documents,
-    files: attachments,
-  } = useMemo(() => collect(state, thread), [state, thread])
+  const { requests, documents, files: attachments } = useMemo(() => collect(state, thread), [state, thread])
   const members = thread.botIds.flatMap((id) => state.bots.find((bot) => bot.id === id) ?? [])
   const bot = !thread.group ? members[0] : undefined
   const schedules = (state.routines ?? [])
     .filter((item) => item.threadId === thread.id)
     .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity))
-  const pageNames: Tab[] = thread.group
-    ? ['Overview', 'Activity', 'Library', 'Members']
-    : ['Overview', 'Activity', 'Library']
+  const pageNames: Tab[] = thread.group ? ['Overview', 'Library', 'Members'] : ['Overview', 'Library']
   const title = thread.group ? 'Group details' : 'Bot details'
   function exit() {
     close()
@@ -347,21 +281,6 @@ export default function Details({
       /* Keep this width until closed. */
     }
   }
-  function task({ run, label }: Item) {
-    const Icon = run.queued ? Clock3 : symbols[run.status]
-    const status = run.queued ? 'Queued' : words[run.status]
-    return (
-      <Row
-        key={run.id}
-        title={label}
-        label={'Task activity for ' + label}
-        note={status + ' · ' + stamp.format(run.createdAt)}
-        icon={<Icon size={17} />}
-        status={run.status}
-        click={() => launch(() => activity(run.id))}
-      />
-    )
-  }
   function scheduled(item: Routine) {
     const note = item.ended
       ? 'Ended'
@@ -372,7 +291,9 @@ export default function Details({
             ? 'Webhook · ' + item.webhook.event
             : 'Webhook · Needs key'
           : item.nextAt
-            ? 'Next · ' + stamp.format(item.nextAt)
+            ? item.frequency === 'once'
+              ? 'Scheduled'
+              : item.frequency[0].toUpperCase() + item.frequency.slice(1)
             : 'No next run'
     return (
       <Row
@@ -394,7 +315,7 @@ export default function Details({
         icon={<FilePenLine size={17} />}
         title={name}
         label={'Open in canvas · ' + name}
-        note={(draft ? 'Draft in this tab' : author) + ' · ' + stamp.format(message.createdAt)}
+        note={draft ? 'Draft in this tab' : author}
         click={canvas && (() => launch(() => canvas(message.id)))}
       />
     )
@@ -403,7 +324,10 @@ export default function Details({
     (m) => isPage(m, requests.get(m.runId)) || pageSessions.has(thread.id + '.' + m.id),
   )
   const draftDocs = documents.filter((m) => canvases.has(thread.id + '.' + m.id))
-  const textDocs = documents.filter((m) => !canvases.has(thread.id + '.' + m.id))
+  const pagesById = new Set(pages.map((m) => m.id))
+  const textDocs = documents.filter(
+    (m) => m.botId && !pagesById.has(m.id) && !canvases.has(thread.id + '.' + m.id),
+  )
   const content = (
     <>
       <div className="dt-bar">
@@ -460,7 +384,7 @@ export default function Details({
             tabIndex={name === tab ? 0 : -1}
             onClick={() => switchTo(name)}
           >
-            {name}
+            {name === 'Overview' ? 'About' : name}
           </button>
         ))}
       </div>
@@ -474,42 +398,11 @@ export default function Details({
       >
         {tab === 'Overview' && (
           <>
-            {bot && (
-              <section className="dt-profile-details">
-                {bot.instructions && (
-                  <details key={bot.instructions}>
-                    <summary>
-                      Instructions <ChevronDown size={14} />
-                    </summary>
-                    <p dir="auto">{bot.instructions}</p>
-                  </details>
-                )}
-                <div className="dt-models" aria-label="Model order">
-                  {bot.order.map((id, index) => (
-                    <span key={id}>
-                      <ProviderLogo id={id} size={14} />
-                      {names[id]}
-                      {index < bot.order.length - 1 && <ChevronRight size={12} aria-hidden="true" />}
-                    </span>
-                  ))}
-                </div>
-              </section>
+            {bot?.instructions.trim() && (
+              <p className="dt-about" dir="auto">
+                {summarize(bot.instructions)}
+              </p>
             )}
-            {!!current.length && (
-              <Section
-                title="Current tasks"
-                more={
-                  current.length > 3 && (
-                    <button className="dt-link" onClick={() => switchTo('Activity', true)}>
-                      View all
-                    </button>
-                  )
-                }
-              >
-                {current.slice(0, 3).map(task)}
-              </Section>
-            )}
-            {bot && <BotVoice bot={bot.id} sample={sample} />}
             {bot && (
               <Section
                 title="Routines"
@@ -535,54 +428,15 @@ export default function Details({
                 click={() => switchTo('Members', true)}
               />
             )}
-            <Section
-              title="Recent activity"
-              more={
-                past.length > 3 && (
-                  <button className="dt-link" onClick={() => switchTo('Activity', true)}>
-                    View all
-                  </button>
-                )
-              }
-            >
-              {past.length ? (
-                past.slice(0, 3).map(task)
-              ) : (
-                <p className="dt-empty">Finished tasks will appear here.</p>
-              )}
-            </Section>
-            {bot && computer && (
-              <Section title="Connections">
-                {botComputer && (
-                  <Row
-                    icon={<Monitor size={17} />}
-                    title="Bot computer"
-                    note="Shared RGOS server"
-                    click={() => launch(botComputer)}
-                  />
-                )}
-                <Row
-                  icon={<Monitor size={17} />}
-                  title="Shared computer"
-                  note="View server status"
-                  click={() => launch(computer)}
-                />
-              </Section>
+            {bot && botComputer && (
+              <Row
+                icon={<Monitor size={17} />}
+                title="Computer"
+                note="Shared RGOS server"
+                click={() => launch(botComputer)}
+              />
             )}
-          </>
-        )}
-        {tab === 'Activity' && (
-          <>
-            {!!current.length && <Section title="Current tasks">{current.map(task)}</Section>}
-            <Section title="Recent activity">
-              {past.slice(0, limit).map(task)}
-              {!past.length && <p className="dt-empty">Finished tasks will appear here.</p>}
-              {limit < past.length && (
-                <button className="dt-more" onClick={() => show(limit + 12)}>
-                  Show older tasks
-                </button>
-              )}
-            </Section>
+            {bot && <BotVoice bot={bot.id} sample={sample} />}
           </>
         )}
         {tab === 'Library' && (
@@ -632,7 +486,6 @@ export default function Details({
                     icon={<FileText size={17} />}
                     title={pageTitle(message.text)}
                     label={'Open page · ' + pageTitle(message.text)}
-                    note={stamp.format(message.createdAt)}
                     click={() => launch(() => openPage(message.id))}
                   />
                 ))}
@@ -644,12 +497,8 @@ export default function Details({
               </Section>
             )}
             {!!draftDocs.length && <Section title="Canvas drafts">{draftDocs.map(documentRow)}</Section>}
-            <Section title="Open in canvas">
-              <p className="dt-empty">
-                {textDocs.length
-                  ? 'Choose a message to edit a separate copy.'
-                  : 'Finished messages will appear here.'}
-              </p>
+            <Section title="Bot replies">
+              {!textDocs.length && <p className="dt-empty">No completed replies yet.</p>}
               {textDocs.slice(0, limit).map(documentRow)}
               {limit < textDocs.length && (
                 <button className="dt-more" onClick={() => show(limit + 12)}>

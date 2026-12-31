@@ -22,8 +22,7 @@ function paint(mode: Mode) {
 // Show the saved scheme during startup, including a slow sign-in or pairing.
 paint(resolve(preferredTheme(), lightMode()))
 
-// Compute contrast in linear sRGB. Keep the chosen swatch itself unchanged
-// and choose the higher-contrast foreground for the bubble and its controls.
+// Compute contrast in linear sRGB. Controls retain the chosen swatch.
 function channels(hex: string) {
   return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16))
 }
@@ -39,11 +38,10 @@ function ink(color: string) {
   return 1.05 / y >= y / 0.05 ? '#ffffff' : '#000000'
 }
 
-// Fine details and focus outlines sit against the surrounding UI instead
-// of the chosen swatch. Lift dark colors or deepen light ones as necessary.
-function outline(color: string, mode: Mode) {
-  const light = mode === 'light'
-  const surface = luminance(light ? '#eceef1' : '#26282c') + 0.05
+// Move toward black on light surfaces or white on dark surfaces until
+// the text or focus outline reaches a 4.5:1 contrast ratio.
+function contrastColor(color: string, light: boolean, background: string) {
+  const surface = luminance(background) + 0.05
   const rgb = channels(color)
   for (let i = 0; i <= 20; i++) {
     const next =
@@ -61,6 +59,10 @@ function outline(color: string, mode: Mode) {
   return light ? '#000000' : '#ffffff'
 }
 
+function outline(color: string, mode: Mode) {
+  return contrastColor(color, mode === 'light', mode === 'light' ? '#eceef1' : '#26282c')
+}
+
 export function useTheme(bot?: Bot, thread?: Thread) {
   const { theme, accent, groupColors } = usePreferences()
   const mode = resolve(theme, useSyncExternalStore(subscribe, lightMode))
@@ -76,6 +78,7 @@ export function useTheme(bot?: Bot, thread?: Thread) {
     style.setProperty('--blue', detail)
     style.setProperty('--on-blue', ink(detail))
     style.setProperty('--sender', sender)
+    style.setProperty('--message-fill', contrastColor(sender, true, '#ffffff'))
     style.setProperty('--sender-focus', outline(sender, mode))
     style.setProperty('--sender-text', foreground)
     style.setProperty('--sender-inset', foreground === '#ffffff' ? '#00000026' : '#ffffff40')

@@ -398,7 +398,7 @@ svg.lucide {
   grid-template-columns: 68px minmax(0, 1fr);
 }
 .workspace.expanded {
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: min(var(--rail-width, 320px), 100vw - 400px) minmax(0, 1fr);
 }
 .roster {
   background: var(--rail);
@@ -415,6 +415,9 @@ svg.lucide {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.rail-top .app-mark {
+  margin-right: auto;
 }
 .rail-list {
   flex: 1;
@@ -470,30 +473,6 @@ svg.lucide {
   opacity: 0;
   background: var(--surface);
   pointer-events: none;
-}
-.roster-row:is(:hover, :focus-within) .roster-more,
-.roster-more[data-popup-open] {
-  opacity: 1;
-  pointer-events: auto;
-}
-.expanded .roster-more {
-  top: 27px;
-  right: 2px;
-  width: 34px;
-  height: 34px;
-  opacity: 1;
-  pointer-events: auto;
-  background: transparent;
-}
-.expanded .roster-more:is(:hover, :focus-visible, [data-popup-open]) {
-  color: var(--text);
-  background: var(--hover);
-}
-@media (hover: none) {
-  .roster-more {
-    opacity: 1;
-    pointer-events: auto;
-  }
 }
 .show-hidden {
   display: flex;
@@ -563,15 +542,6 @@ svg.lucide {
   border-radius: 50%;
   background: #27c76f;
 }
-.chat-back {
-  position: relative;
-}
-.chat-back .dot {
-  position: absolute;
-  right: 0;
-  top: 0;
-  box-shadow: 0 0 0 2px var(--surface);
-}
 .portrait .dot {
   bottom: 0;
   right: 2px;
@@ -631,33 +601,41 @@ svg.lucide {
   box-shadow: 0 3px 10px #0001;
   pointer-events: none;
 }
-.expanded .rail-tool:after {
-  content: none;
-}
 .expanded .rail-top {
   height: 61px;
   padding: 0 15px 0 21px;
 }
 .expanded .rail-list {
-  padding: 12px 10px;
+  padding: 12px 6px;
 }
 .expanded .chat-link {
   width: 100%;
-  height: 64px;
-  gap: 12px;
+  height: 61px;
+  gap: 10px;
   justify-content: flex-start;
-  padding: 7px 10px;
-  margin-bottom: 3px;
+  padding: 0 10px;
+  margin-bottom: 0;
   border-radius: 15px;
 }
 .rail-text {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: baseline;
   min-width: 0;
   flex: 1;
-  gap: 3px;
+  gap: 2px;
   font-size: 14px;
+  line-height: 18px;
+  letter-spacing: 0;
+}
+.rail-text strong {
+  font-weight: 450;
+}
+.expanded .chat-link > .dot {
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  background: #70afff;
 }
 .rail-text > * {
   white-space: nowrap;
@@ -666,14 +644,8 @@ svg.lucide {
 }
 .rail-text small {
   grid-column: 1/-1;
-  padding-right: 28px;
   color: var(--muted);
   font-size: 13px;
-}
-.rail-text time {
-  font-size: 11px;
-  color: var(--muted);
-  margin-left: 5px;
 }
 .rail-search {
   color: var(--muted);
@@ -694,17 +666,6 @@ svg.lucide {
   background: var(--hover);
   padding: 1px 5px;
   border-radius: 4px;
-}
-.expanded .rail-tools {
-  border-top: 1px solid var(--border);
-  padding-inline: 10px;
-}
-.expanded .rail-tool {
-  width: 100%;
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 0 12px;
-  font-size: 14px;
 }
 .app-mark {
   gap: 9px;
@@ -1086,10 +1047,30 @@ article.mine {
   border-radius: 20px;
   max-width: 78%;
   overflow-wrap: anywhere;
-  padding: 10px 15px;
+  padding: 6px 13px;
   min-width: 0;
   border: 1px solid #88888816;
   letter-spacing: -0.1px;
+}
+:root[data-theme='dark'] .roster,
+:root[data-theme='dark'] .rail-peek {
+  --rail: #0e0e0e;
+  --muted: #aaa;
+  color: #fff;
+}
+:root[data-theme='dark'] .transcript {
+  --text: #fff;
+  --muted: #fff;
+  --faint: #fff;
+  color: #fff;
+}
+:root[data-theme='dark'] .transcript .answer-link {
+  color: inherit;
+}
+:root[data-theme='dark'] .mine .bubble {
+  --sender: var(--message-fill);
+  --sender-text: #fff;
+  --sender-inset: #00000026;
 }
 .mine .bubble {
   background: var(--sender);
@@ -1477,9 +1458,6 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
   text-align: center;
   margin: 0 auto 8px;
 }
-.mobile-only {
-  display: none;
-}
 @media (max-width: 760px) {
   .jump {
     position: static;
@@ -1496,7 +1474,7 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
   }
   .bubble {
     max-width: 84%;
-    padding: 9px 13px;
+    padding: 6px 13px;
   }
   .chip {
     gap: 4px;
@@ -1522,49 +1500,81 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
     height: 36px;
   }
 }
-@media (max-width: 479px) {
-  .workspace,
+@media (max-width: 627px) {
+  /* Keep the chat and its own scrolling list side by side. The full
+     conversation list remains available from the bottom of the rail. */
   .workspace.expanded {
     display: block;
   }
-  .mobile-only {
-    display: inline-flex;
-  }
-  .roster {
+  .expanded .roster {
     height: 100%;
     background: var(--bg);
     border: none;
   }
-  .viewing .roster {
+  .workspace.viewing {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+  .viewing .rail-top {
     display: none;
   }
-  .rail-tools {
-    flex-direction: row;
-    justify-content: space-around;
-    gap: 0;
-    padding-top: 11px;
+  .viewing .rail-list {
+    padding-block: 7px;
   }
-  .expanded .rail-tool {
-    flex-direction: column;
-    font-size: 11px;
+  .viewing .chat-link {
+    width: 44px;
     height: 44px;
-    gap: 5px;
-    justify-content: center;
-    padding: 0;
-    width: 33%;
+    margin-bottom: 3px;
+    border-radius: 14px;
+  }
+  .viewing .rs-toggle {
+    max-width: 44px;
+  }
+  .viewing .rs-hidden .rs-head {
+    flex-direction: column;
+  }
+  .phone-rail-tools {
+    flex: none;
+    border-top: 1px solid var(--line);
+    padding: 4px 0 max(6px, env(safe-area-inset-bottom));
+  }
+  .workspace .phone-rail-tools .rail-tool {
+    width: 44px;
+    height: 44px;
+    margin: auto;
+  }
+  .phone-rail-tools .rail-tool::after {
+    display: none;
+  }
+  .phone-rail-tools .dot {
+    position: absolute;
+    right: 6px;
+    top: 7px;
   }
   .rail-search kbd {
     display: none;
   }
+}
+@media (max-width: 479px) {
+  .viewing .chat {
+    --inset: 9px;
+  }
   .chat-head {
     height: calc(59px + env(safe-area-inset-top));
+    padding-inline: 9px;
+    gap: 4px;
+  }
+  .chat-head .quick-files {
+    margin-left: 0;
+    flex: none;
   }
   .head-end {
     gap: 4px;
   }
   .who {
-    max-width: calc(100% - 176px);
-    gap: 6px;
+    position: static;
+    transform: none;
+    min-width: 0;
+    max-width: 100%;
   }
   .who strong {
     font-size: 14px;
@@ -1618,17 +1628,6 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
   }
   .rail-tool:after {
     display: none;
-  }
-  .expanded .rail-tools {
-    display: flex;
-    flex-direction: row;
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-  .expanded .rail-tool {
-    width: auto;
-    font-size: 0;
-    gap: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Tooltip } from '@base-ui/react/tooltip'
 import { Menu } from '@base-ui/react/menu'
 import {
   ChevronRight,
@@ -113,8 +114,6 @@ function useOngoing({ runs, messages }: Snapshot) {
   }, [runs, messages])
 }
 
-const time = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' })
-const date = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' })
 function Preview({
   message,
   thread,
@@ -157,6 +156,7 @@ export function RosterList({
   openHidden: () => void
   expanded: boolean
 }) {
+  const [peek] = useState(() => Tooltip.createHandle<Thread>())
   const [menu] = useState(() => Menu.createHandle<Thread>())
   const { list, hidden, placement, change, pinned: pins, groups, rest, sections, update } = roster
   const [dialog, open] = useState<SectionDialog>()
@@ -165,12 +165,15 @@ export function RosterList({
   const [copyFallback, setCopyFallback] = useState('')
   const [copied, confirmCopy] = useState(0)
   const returnTo = useRef('')
-  const press = useChatPress((button) => {
+  const chatMenu = useRef<HTMLDivElement>(null)
+  const keyboardMenu = useRef(false)
+  const press = useChatPress((button, keyboard = false) => {
+    keyboardMenu.current = keyboard
+    peek.close()
     returnTo.current = button.id
     menu.open(button.dataset.trigger!)
   })
   const ongoing = useOngoing(state)
-  const today = new Date().toDateString()
   const hiddenUnread = hidden.filter((t) => unread.has(t.id)).length
   const hiddenPaused = hidden.some((t) => ongoing(t.id).waiting)
   const hiddenCurrent = hidden.some((t) => t.id === current)
@@ -232,12 +235,15 @@ export function RosterList({
       .filter(Boolean)
       .join(' · ')
     const trigger = 'chat-actions-' + t.id
-    const when = m && new Date(m.createdAt)
     return (
       <div key={t.id}>
         {split && <div className="rail-sep" />}
         <div className="roster-row">
-          <button
+          <Tooltip.Trigger
+            handle={peek}
+            payload={t}
+            disabled={expanded}
+            delay={180}
             {...press}
             id={'roster-chat-' + t.id}
             data-trigger={trigger}
@@ -246,31 +252,27 @@ export function RosterList({
             data-unread={unread.has(t.id) || undefined}
             aria-label={t.title}
             aria-description={description || undefined}
-            title={[t.title, description].filter(Boolean).join(' · ')}
+            title={expanded ? [t.title, description].filter(Boolean).join(' · ') : undefined}
             aria-current={t.id === current ? 'page' : undefined}
             onClick={() => visit(t.id)}
           >
             <span className="portrait">
-              <Portrait thread={t} bots={state.bots} size={expanded ? 32 : 30} />
+              <Portrait thread={t} bots={state.bots} size={expanded ? 36 : 30} />
               {pinned && <Pin className="pinned" size={15} />}
               {running && <i aria-label="Working" className="busy-ring" />}
               {!running && !!queued && <Clock3 size={16} className="queued" aria-hidden />}
               {paused && <Pause size={16} className="paused" />}
               {failed && <CircleAlert size={16} className="failed" />}
-              {unread.has(t.id) && <i aria-label="Unread" className="dot" />}
+              {!expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
             </span>
             {expanded && (
               <span className="rail-text">
                 <strong>{t.title}</strong>
-                {when && (
-                  <time dateTime={when.toISOString()} title={when.toLocaleString()}>
-                    {(when.toDateString() === today ? time : date).format(when)}
-                  </time>
-                )}
                 <Preview message={m} thread={t} running={running} status={status} />
               </span>
             )}
-          </button>
+            {expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
+          </Tooltip.Trigger>
           {concealed && expanded && (
             <button
               className="icon rs-unhide"
@@ -281,22 +283,15 @@ export function RosterList({
               <Eye size={16} />
             </button>
           )}
+          {/* Invisible positioning anchor for right-click, long-press and Shift+F10. */}
           <Menu.Trigger
-            className="icon roster-more"
+            className="roster-more"
+            tabIndex={-1}
+            aria-hidden="true"
             id={trigger}
             handle={menu}
             payload={t}
-            onPointerDownCapture={() => {
-              returnTo.current = ''
-            }}
-            onKeyDownCapture={() => {
-              returnTo.current = ''
-            }}
-            aria-label={'Chat actions for ' + t.title}
-            title="Chat actions"
-          >
-            <MoreHorizontal size={16} />
-          </Menu.Trigger>
+          />
         </div>
       </div>
     )
@@ -473,12 +468,41 @@ export function RosterList({
           placement={placement}
         />
       )}
-      <Menu.Root handle={menu} modal={false}>
+      <Tooltip.Root handle={peek} disabled={expanded} disableHoverablePopup>
+        {({ payload: t }) =>
+          t &&
+          !expanded && (
+            <Tooltip.Portal>
+              <Tooltip.Positioner side="right" sideOffset={8} collisionPadding={6} className="rail-peek-pos">
+                <Tooltip.Popup role="tooltip" className="rail-peek">
+                  <div>
+                    <Portrait thread={t} bots={state.bots} size={15} />
+                    <strong dir="auto">{t.title}</strong>
+                  </div>
+                  <Preview message={last.get(t.id)} thread={t} running={false} status="" />
+                </Tooltip.Popup>
+              </Tooltip.Positioner>
+            </Tooltip.Portal>
+          )
+        }
+      </Tooltip.Root>
+      <Menu.Root
+        handle={menu}
+        modal={false}
+        onOpenChangeComplete={(open) => {
+          if (open && keyboardMenu.current)
+            chatMenu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+        }}
+        onOpenChange={(open) => {
+          if (open) peek.close()
+        }}
+      >
         {({ payload: t }) =>
           t && (
             <Menu.Portal>
               <Menu.Positioner side="bottom" sideOffset={5} collisionPadding={10} className="menu-pos">
                 <Menu.Popup
+                  ref={chatMenu}
                   className="menu rs-chat-menu"
                   finalFocus={() => {
                     const target = returnTo.current

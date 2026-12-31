@@ -42,6 +42,7 @@ import { lastAttempt } from './provider-outcome'
 import { setGroupColor, setPreferences, swatches, usePreferences } from './preferences'
 import { Frame, Switch } from './panels'
 import { AlertControls } from './alert-controls'
+import { defaultName } from './sidebar'
 import { PhoneSettings } from './phone'
 import { Team } from './team'
 import Readiness from './readiness'
@@ -54,7 +55,7 @@ import {
   type RecordingInput,
 } from './microphone'
 import type { DraftBook } from './draft-book'
-import { TaskUsage } from './usage'
+import { Usage } from './usage'
 import { PlanUsage } from './plan-usage'
 import { FindSettings, type SettingsTab } from './settings-find'
 import { SignedInDevices } from './sessions'
@@ -428,6 +429,8 @@ const tabs = [
 ] as const
 type Tab = SettingsTab | 'Find settings'
 type SettingsProps = {
+  install?: boolean
+  vault: () => void
   importMemory: () => void
   thread?: Thread
   action: Action
@@ -439,24 +442,6 @@ type SettingsProps = {
   close: () => void
   connect: (id?: Model | 'computer') => void
   edit: (bot?: Bot) => void
-}
-
-function Usage({ state, select }: Pick<SettingsProps, 'state' | 'select'>) {
-  const free = state.storage?.freeBytes
-  return (
-    <>
-      <TaskUsage state={state} select={select} />
-      <Section title="Chat server">
-        <div className="rp-row">
-          <span className="rp-grow">Free storage</span>
-          {free == null ? 'Unavailable' : (free / 2 ** 30).toFixed(1) + ' GiB'}
-        </div>
-      </Section>
-      <p className="rp-tip">
-        Task counts come from this workspace. Open General for subscription limits.
-      </p>
-    </>
-  )
 }
 
 // A paired phone can retain an expired PushSubscription after a 404/410,
@@ -476,6 +461,8 @@ async function releaseStaleSubscription() {
 }
 
 export default function Settings({
+  install,
+  vault,
   importMemory,
   thread,
   action,
@@ -490,6 +477,16 @@ export default function Settings({
 }: SettingsProps) {
   const [tab, setTab] = useState<Tab>('General')
   const page = useRef<HTMLDivElement>(null)
+  const { displayName } = usePreferences()
+  useEffect(() => {
+    if (!install) return
+    const frame = requestAnimationFrame(() => {
+      const target = page.current?.querySelector<HTMLElement>('[data-phone] h3')
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [install])
   const [checks, showChecks] = useState(false)
   useEffect(() => {
     function find(event: KeyboardEvent) {
@@ -739,7 +736,24 @@ export default function Settings({
           <>
             {state.planUsage && <PlanUsage state={state} connect={connect} />}
             <Section title="Setup">
-              <button type="button" className="rp-row" aria-label="Launch checks" onClick={() => showChecks(true)}>
+              {state.vaultEnabled && (
+                <button className="rp-row" onClick={vault}>
+                  <Vault size={17} />
+                  <span className="rp-grow">Vault</span>
+                  <ChevronRight size={15} />
+                </button>
+              )}
+              <button className="rp-row" onClick={() => connect('computer')}>
+                <Monitor size={17} />
+                <span className="rp-grow">Computer</span>
+                <ChevronRight size={15} />
+              </button>
+              <button
+                type="button"
+                className="rp-row"
+                aria-label="Launch checks"
+                onClick={() => showChecks(true)}
+              >
                 <ShieldCheck size={17} />
                 <span className="rp-grow">
                   Launch checks
@@ -774,6 +788,18 @@ export default function Settings({
         {tab === 'Account' && (
           <>
             <Section title="Workspace">
+              <label className="rp-row">
+                <span className="rp-grow">Sidebar name</span>
+                <input
+                  className="rp-input"
+                  style={{ width: '52%' }}
+                  maxLength={40}
+                  autoComplete="off"
+                  value={displayName}
+                  placeholder={defaultName}
+                  onChange={(e) => setPreferences({ displayName: e.target.value })}
+                />
+              </label>
               <div className="rp-row">
                 <span className="rp-grow">Session</span>
                 {state.remote ? 'Signed in' : 'Local access'}
@@ -806,7 +832,7 @@ export default function Settings({
             </p>
           </>
         )}
-        {tab === 'Usage' && <Usage state={state} select={select} />}
+        {tab === 'Usage' && <Usage state={state} connect={connect} />}
         {tab === 'Bots' && (
           <>
             <Section title="Memory">

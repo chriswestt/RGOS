@@ -200,7 +200,7 @@ export function AppMatches({
   if (!result || result.term !== query || !result.data.items.length) return null
   return (
     <>
-      <h3>{query ? 'Matching apps' : 'Apps via Composio'}</h3>
+      <h3>{query ? 'Matching apps' : 'Explore apps'}</h3>
       {result.data.items.slice(0, 6).map((app) => (
         <button key={app.slug} className="ca-row" onClick={() => open(app)}>
           <AppTile slug={app.slug} />

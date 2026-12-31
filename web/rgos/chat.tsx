@@ -25,7 +25,6 @@ import {
   UsersRound,
   Files,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   AudioLines,
   Blocks,
@@ -265,7 +264,6 @@ export function Chat({
   drafts,
   canvases,
   pageSessions,
-  hasUnread,
   connectionsOpen,
   connect,
   edit,
@@ -282,7 +280,6 @@ export function Chat({
   focus?: MessageFocus
   action: Action
   select: (id: string, focus?: MessageFocus) => void
-  hasUnread: boolean
   importMemory: () => void
   connectionsOpen: boolean
   drafts: DraftBook
@@ -1892,15 +1889,6 @@ export function Chat({
           />
         )}
         <header className="chat-head">
-          <button
-            className="icon mobile-only frost chat-back"
-            aria-label="Conversations"
-            aria-description={hasUnread ? 'Unread activity in another chat' : undefined}
-            onClick={() => select('')}
-          >
-            <ArrowLeft size={18} />
-            {hasUnread && <i className="dot" aria-hidden="true" />}
-          </button>
           {!connected && (
             <button className="apps-link frost" onClick={() => connect()}>
               <span className="small-logos">
@@ -2210,8 +2198,9 @@ export function Chat({
                   <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
                     {separate && (
                       <div className="day">
-                        {labelDate(m.createdAt)}
-                        <span>{clock(m.createdAt)}</span>
+                        <time title={labelDate(m.createdAt)} dateTime={new Date(m.createdAt).toISOString()}>
+                          {clock(m.createdAt)}
+                        </time>
                       </div>
                     )}
                     {showRoute && (
@@ -3552,13 +3541,11 @@ export function Chat({
             close={() => changeDetails(false)}
             edit={edit}
             select={select}
-            activity={(id) => inspect({ id })}
             routines={routines}
             files={listening || voicePrompt ? undefined : openFiles}
             canvas={pending || listening || voicePrompt ? undefined : editAnswer}
             canvases={canvases}
             botComputer={thread.group ? undefined : () => openComputer()}
-            computer={() => connect('computer')}
           />
         </Suspense>
       )}
