@@ -11,7 +11,7 @@ import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createAvatar } from './avatar.mjs'
-import { createIntegrations } from './integrations.mjs'
+import { workspaceApps } from './composio-project.mjs'
 import { createWorkService } from './work-service.mjs'
 import { createSubscriptions } from './subscriptions.mjs'
 import { sweepVision } from './vision.mjs'
@@ -116,11 +116,13 @@ server.listen(Number(port), '127.0.0.1', () => {
       : undefined
   const vault = createVault({ directory: data, key })
   vaultKey = undefined
+  const integrations = workspaceApps({ vault })
   const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
   runtime = createRuntime({
     browse,
     library: openLibrary(process.env.RGOS_LIBRARY_FILE),
-    vaultContext: vault?.context,
+    vaultContext: vault && integrations.context,
+    containsSecret: vault?.containsSecret,
     work,
     path: join(data, 'chat.sqlite'),
     availability,
@@ -156,7 +158,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     runtime: protectedRuntime,
     computer: hostComputer({ directory: data, socket: process.env.RGOS_BROWSER_SOCKET }),
     subscriptions,
-    integrations: createIntegrations(),
+    integrations,
     openComposio: process.listenerCount('rgos:open-composio')
       ? () => process.emit('rgos:open-composio')
       : undefined,

@@ -244,14 +244,15 @@ test('invalid, cross-chat and excluded answers stay out of the provider queue', 
   await assert.rejects(f.action(answer), /excluded/)
   assert.equal((await f.state()).messages[1].clarification.answeredBy, null)
   assert.equal(f.prompts.length, 1)
-  // Once recall is restored, an answer is sent whatever words the owner used.
+  // An answer cannot bypass the chat credential guard.
   await f.action({ type: 'setRecall', runId: message.runId, excluded: false })
-  const accepted = await f.action({ ...answer, answers: [0, { custom: 'password is fake' }] })
+  await assert.rejects(f.action({ ...answer, answers: [0, { custom: 'password is fake' }] }), /credential/)
+  const accepted = await f.action({ ...answer, answers: [0, { custom: 'password manager' }] })
   const state = await f.wait((s) => s.runs.at(-1).status === 'done')
   assert.equal(state.messages[1].clarification.answeredBy, accepted.runId)
-  assert.equal(state.messages.at(-2).text, 'My answers\n1. A film\n2. password is fake')
+  assert.equal(state.messages.at(-2).text, 'My answers\n1. A film\n2. password manager')
   assert.deepEqual(state.messages.at(-2).context, [message.id])
-  assert.ok(f.prompts[1].prompt.endsWith('Current task: My answers\n1. A film\n2. password is fake'))
+  assert.ok(f.prompts[1].prompt.endsWith('Current task: My answers\n1. A film\n2. password manager'))
   assert.equal(f.prompts.length, 2)
 })
 test('two devices race to answer and only one reply starts', async (t) => {

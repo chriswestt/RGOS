@@ -54,21 +54,42 @@ export function updateWaiting(): boolean {
   return waiting !== null;
 }
 
-/** The person tapped Reload: let the waiting worker take over, then reload once. */
-export function applyUpdate(): void {
-  const w = waiting ?? registration?.waiting ?? null;
-  if (!w) {
-    location.reload();
-    return;
+/** Wait for the selected update, even in WebViews that omit controllerchange.
+ * Detach listeners on timeout or unmount so late events cannot reload a new draft.
+ */
+export function applyUpdate(failed: () => void): () => void {
+  const w = registration?.waiting ?? waiting;
+  let settled = false;
+  const timeout = setTimeout(fail, 12000);
+  function cancel() {
+    settled = true;
+    clearTimeout(timeout);
+    navigator.serviceWorker?.removeEventListener('controllerchange', reload);
+    w?.removeEventListener('statechange', changed);
   }
-  let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloaded) return;
-    reloaded = true;
-    location.reload();
-  });
+  function fail() {
+    if (settled) return;
+    cancel();
+    failed();
+  }
+  function reload() {
+    if (settled) return;
+    cancel();
+    try { location.reload(); } catch { failed(); }
+  }
+  function changed() {
+    if (w?.state === 'activated') reload();
+    else if (w?.state === 'redundant') fail();
+  }
+  if (!w || w.state === 'activated' || w.state === 'redundant') {
+    reload();
+    return cancel;
+  }
+  navigator.serviceWorker.addEventListener('controllerchange', reload);
+  w.addEventListener('statechange', changed);
   const msg: PageToSw = { kind: 'skip-waiting' };
-  w.postMessage(msg);
+  try { w.postMessage(msg); } catch { fail(); }
+  return cancel;
 }
 
 /** The registration once it exists (push opt-in uses it). */
@@ -94,7 +115,7 @@ export async function registerServiceWorker(env: SwEnv = swEnv()): Promise<Servi
       });
     });
     navigator.serviceWorker.addEventListener('message', (e: MessageEvent<SwToPage>) => {
-      if (e.data?.kind === 'update-ready') announce(reg.waiting ?? reg.installing);
+      if (e.data?.kind === 'update-ready') announce(reg.waiting);
     });
     // Look for a new build when the app comes back to the front.
     document.addEventListener('visibilitychange', () => {

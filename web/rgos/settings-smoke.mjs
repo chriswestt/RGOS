@@ -27,7 +27,16 @@ const server = createApp({
   },
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
   push: { publicKey: null },
-  computer: () => ({configured:true,host:'Hetzner',name:'Test',memory:1000,available:500,cores:1,os:'Linux',uptime:60}),
+  computer: () => ({
+    configured: true,
+    host: 'Hetzner',
+    name: 'Test',
+    memory: 1000,
+    available: 500,
+    cores: 1,
+    os: 'Linux',
+    uptime: 60,
+  }),
   subscriptions: {
     status: () => ({
       canLaunch: false,
@@ -367,9 +376,9 @@ try {
   await btn('Dictate message').click()
   await btn('Start').click()
   await btn('Chat tools').click()
-  for (const name of ['Create visuals', 'Video studio', 'Video exports']) await expect(item(name)).toHaveCount(0)
-  for (const name of ['Record voice note', 'Draw'])
-    await expect(item(name)).toBeDisabled()
+  for (const name of ['Create visuals', 'Video studio', 'Video exports'])
+    await expect(item(name)).toHaveCount(0)
+  for (const name of ['Record voice note', 'Draw']) await expect(item(name)).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(btn('Stop dictation')).toBeVisible()
   await open()
@@ -609,6 +618,11 @@ try {
       if (window.checks === 1) throw Error('Fixture offline')
       if (window.checks !== 3) return
       const incoming = new EventTarget()
+      window.applied = 0
+      incoming.postMessage = () => {
+        window.applied++
+      }
+      window.lateUpdate = () => service.dispatchEvent(new Event('controllerchange'))
       registered.installing = incoming
       registered.dispatchEvent(new Event('updatefound'))
       setTimeout(() => {
@@ -639,6 +653,16 @@ try {
   await btn('Keep working', dialog).click()
   await expect(field).toHaveValue('Draft while checking for updates')
   assert.equal(await page.evaluate(() => window.checks), 3)
+  await btn('Update available').click()
+  await btn('Reload and update', dialog).click()
+  await expect(btn('Updating…', dialog)).toBeDisabled()
+  await expect(btn('Keep working', dialog)).toBeDisabled()
+  await expect(btn('Try again', dialog)).toBeEnabled({ timeout: 16000 })
+  assert.equal(await page.evaluate(() => window.applied), 1)
+  await btn('Keep working', dialog).click()
+  await page.evaluate(() => window.lateUpdate())
+  await expect(field).toHaveValue('Draft while checking for updates')
+  assert.equal(await page.evaluate(() => window.applied), 1)
   assert.deepEqual(errors, [])
   console.log(
     'PASS  Settings, exact microphone choice, version copy and fallback, guarded app checks, preferences, keyboard, offline retry, dictation stub, export, bot and group limits in ' +

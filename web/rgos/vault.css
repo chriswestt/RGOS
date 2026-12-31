@@ -446,3 +446,18 @@
     height: 100%;
   }
 }
+.vault-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.vault-receipt svg {
+  flex: none;
+}
+.vault-receipt button {
+  margin-left: auto;
+}

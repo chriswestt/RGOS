@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { chromium, expect } from '@playwright/test'
+import { chromium, webkit, expect } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createVault } from '../../rgos/server/vault.mjs'
@@ -31,7 +31,7 @@ try {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const origin = 'http://127.0.0.1:' + server.address().port
-  browser = await chromium.launch({ headless: true })
+  browser = await (process.env.RGOS_WEBKIT === '1' ? webkit : chromium).launch({ headless: true })
   const page = await browser.newPage({ colorScheme: 'dark', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   const posts = []
@@ -120,6 +120,33 @@ try {
     '/api/vault',
     '/api/vault',
   ])
+  await page.keyboard.press('Escape')
+  await field.fill('')
+  const paste = async (text) =>
+    field.evaluate((el, s) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', s)
+      return !el.dispatchEvent(
+        new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }),
+      )
+    }, text)
+  const key = 'ak_' + 'testProjectOnly123456'
+  const task = "Here's my Composio API key. Please list my connections."
+  expect(await paste(key + '\n\n' + task)).toBe(true)
+  await expect(page.getByRole('status').filter({ hasText: 'COMPOSIO_API_KEY saved' })).toBeVisible()
+  await expect(field).toHaveValue(task)
+  await expect(page.locator('body')).not.toContainText(key)
+  await expect(field).toBeEditable()
+  expect(await paste(key)).toBe(true)
+  await expect(page.getByText(/Already saved/)).toBeVisible()
+  await expect(secret).toHaveValue(key)
+  await btn('Cancel').click()
+  await expect(field).toHaveValue(task)
+  await field.fill('ak_mockedSecondToken123')
+  await btn('Send').click()
+  await expect(page.getByText(/Already saved/)).toBeVisible()
+  await btn('Cancel').click()
+  expect(posts.filter(([, body]) => body?.includes(key)).every(([path]) => path === '/api/vault')).toBe(true)
   expect(JSON.stringify(await runtime.snapshot())).not.toContain(sample)
   expect((await runtime.snapshot()).messages).toHaveLength(0)
   console.log(

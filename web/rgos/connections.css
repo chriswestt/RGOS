@@ -530,3 +530,25 @@
   width: 18px;
   height: 18px;
 }
+.ca-profiles {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--hover);
+  font-size: 14px;
+}
+.ca-profiles summary {
+  cursor: pointer;
+}
+.ca-profiles section div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 5px;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.ca-profiles small {
+  color: var(--muted);
+  text-transform: capitalize;
+}

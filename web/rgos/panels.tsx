@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import {
   ArrowDown,
@@ -25,6 +25,62 @@ import type { BotSetup } from './bot-template-file'
 import './panels.css'
 
 // A tab can outlive a deploy. Missing chunks should leave the chat and drafts usable.
+export function UpdatePanel({
+  close,
+  unfinished,
+  fallbackTitle,
+}: {
+  close: () => void
+  unfinished?: boolean
+  fallbackTitle?: string
+}) {
+  const [status, setStatus] = useState<'idle' | 'busy' | 'failed'>('idle')
+  const busy = status === 'busy'
+  useEffect(() => {
+    if (!busy) return
+    return applyUpdate(() => setStatus('failed'))
+  }, [busy])
+  return (
+    <Panel
+      title={fallbackTitle ?? 'Update RGOS?'}
+      close={close}
+      locked={busy}
+      description={
+        fallbackTitle
+          ? 'This screen couldn’t load. Save your drafts before reloading.'
+          : 'This reloads your current window. Sent messages and tasks stay on the host.'
+      }
+    >
+      <div className="qa-update">
+        <p role={status === 'failed' ? 'alert' : 'status'}>
+          {busy
+            ? 'Applying the update. This window will reload automatically.'
+            : status === 'failed'
+              ? 'RGOS couldn’t finish updating. Try again or keep working and update later.'
+              : unfinished
+                ? 'You have unfinished work in this window. Send or save it first. Unsent messages, attachments and canvas changes may be lost.'
+                : 'Save any unfinished edits or answers before updating.'}
+        </p>
+        <div>
+          <button className="pill" disabled={busy} onClick={close}>
+            Keep working
+          </button>
+          <button className="pill primary" disabled={busy} aria-busy={busy} onClick={() => setStatus('busy')}>
+            {busy && <RefreshCw size={15} aria-hidden className="spin" />}
+            {busy
+              ? 'Updating…'
+              : status === 'failed'
+                ? 'Try again'
+                : fallbackTitle
+                  ? 'Reload RGOS'
+                  : 'Reload and update'}
+          </button>
+        </div>
+      </div>
+    </Panel>
+  )
+}
+
 export function lazyPanel<Props extends { close: () => void }>(
   title: string,
   load: () => Promise<{ default: ComponentType<Props> }>,
@@ -34,18 +90,7 @@ export function lazyPanel<Props extends { close: () => void }>(
       return await load()
     } catch {
       return {
-        default: ({ close }: Props) => (
-          <Panel
-            title={title}
-            close={close}
-            description="This screen couldn’t load. Save your drafts, then reload RGOS to try again."
-          >
-            <button className="pill primary" onClick={applyUpdate}>
-              <RefreshCw size={15} />
-              Reload RGOS
-            </button>
-          </Panel>
-        ),
+        default: ({ close }: Props) => <UpdatePanel close={close} fallbackTitle={title} />,
       }
     }
   })
@@ -174,7 +219,10 @@ async function profileGuard({ instructions, ...fields }: Omit<Bot, 'appearance' 
 type BotTarget = Pick<Bot, 'id' | 'name'>
 
 export function DeleteBotDialog({
-  bot, action, close, removed,
+  bot,
+  action,
+  close,
+  removed,
 }: {
   bot: BotTarget
   action: Action
@@ -198,12 +246,14 @@ export function DeleteBotDialog({
   return (
     <Panel title={'Delete ' + bot.name + '?'} close={close} locked={busy}>
       <p className="rp-delete-summary">
-        This removes <strong dir="auto">{bot.name}</strong> and its direct chat from all devices,
-        stops its routines and removes it from groups. Earlier group messages stay.
+        This removes <strong dir="auto">{bot.name}</strong> and its direct chat from all devices, stops its
+        routines and removes it from groups. Earlier group messages stay.
       </p>
       {error && <div role="alert">{error}</div>}
       <div className="rp-delete-actions">
-        <button type="button" className="pill" disabled={busy} onClick={close}>Cancel</button>
+        <button type="button" className="pill" disabled={busy} onClick={close}>
+          Cancel
+        </button>
         <button type="button" className="pill danger" disabled={busy} onClick={confirm}>
           <Trash2 size={15} /> {busy ? 'Deleting…' : 'Delete bot'}
         </button>
@@ -220,7 +270,8 @@ export function BotEditor({
   select,
   csrf,
   providers,
-}: { bot?: Bot; initialAvatar?: boolean; deleteBot: (bot: BotTarget) => void } & Submit & Pick<Snapshot, 'csrf' | 'providers'>) {
+}: { bot?: Bot; initialAvatar?: boolean; deleteBot: (bot: BotTarget) => void } & Submit &
+  Pick<Snapshot, 'csrf' | 'providers'>) {
   // Live snapshots can change while this form is open. Keep the exact base
   // the owner saw, even when saving just a photo or a color.
   const [base] = useState(() =>

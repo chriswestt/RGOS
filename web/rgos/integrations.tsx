@@ -49,7 +49,33 @@ type Directory = {
   csrf?: string
   catalog?: { total: number; updated: string }
 }
+type Connection = { profile: number; slug: string; state: string }
+function Profiles({ rows }: { rows: Connection[] }) {
+  const ids = [...new Set(rows.map((row) => row.profile))]
+  return (
+    <details className="ca-profiles">
+      <summary>
+        {ids.length} profiles · {rows.filter((row) => row.state === 'connected').length} of {rows.length}{' '}
+        connections active
+      </summary>
+      {ids.map((id) => (
+        <section key={id}>
+          <h3>Profile {id}</h3>
+          {rows
+            .filter((row) => row.profile === id)
+            .map((row, i) => (
+              <div key={i}>
+                <span>{row.slug}</span>
+                <small>{row.state}</small>
+              </div>
+            ))}
+        </section>
+      ))}
+    </details>
+  )
+}
 type Page = {
+  connections?: Connection[]
   items: Toolkit[]
   nextCursor: string | null
   source?: 'catalog'
@@ -558,6 +584,7 @@ export function Integrations({
                 </button>
               )}
             </div>
+            {page?.connections && !reader && <Profiles rows={page.connections} />}
             {configured === false && (reader || !catalog || connected) && (
               <Setup
                 native={directory?.nativeSetup}

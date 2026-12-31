@@ -72,6 +72,7 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
+import { chatSecret } from '../../rgos/server/secret-text.mjs'
 import { SharedVault, vaultPaste, type VaultSeed } from './vault'
 import { Avatar, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
@@ -369,7 +370,30 @@ export function Chat({
   const [documentFiles, readDocuments] = useState<File[]>()
   const uploader = useRef<HTMLInputElement>(null)
   const [sending, setSending] = useState(draft?.sending)
-  const pending = !!sending
+  const [savingSecret, saving] = useState(false)
+  const [vaultNotice, receipt] = useState('')
+  const pending = !!sending || savingSecret
+  async function captureSecret(seed: NonNullable<ReturnType<typeof chatSecret>>, safe: string) {
+    setText(safe)
+    receipt('')
+    if (!seed.automatic || !state.vaultEnabled) {
+      setVault(seed)
+      return
+    }
+    saving(true)
+    try {
+      const result = await request<{ variable: string }>(
+        '/api/vault',
+        { action: 'capture', value: seed.value },
+        state.csrf,
+      )
+      receipt(result.variable + ' saved in Vault for all bots. The key stayed out of chat.')
+    } catch {
+      setVault(seed)
+    } finally {
+      saving(false)
+    }
+  }
   const [uploaded, setUploaded] = useState(0)
   const [dragging, setDragging] = useState(false)
   useEffect(() => {
@@ -395,7 +419,7 @@ export function Chat({
   const focusedMessage = useRef<HTMLElement>(null)
   const outgoing = useRef(draft?.outgoing)
   useEffect(() => {
-    if (pending) return
+    if (pending || chatSecret(text)) return
     const draft: Draft = { skipSkills, files, text, replyTo, quoteRange, target, model, comparison }
     if (outgoing.current?.payload !== submission(thread.id, draft).key) outgoing.current = undefined
     if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
@@ -1047,6 +1071,11 @@ export function Chat({
     (thread.group || !rows.some((m) => m.clarification && !m.clarification.answeredBy && canReply(m)))
   async function send(image?: ImageQuestion) {
     if (!canSend) return
+    const secret = chatSecret(text)
+    if (secret) {
+      await captureSecret(secret, secret.remainder ?? '')
+      return
+    }
     if (!image && stopCommand) {
       setError('')
       setText('')
@@ -2900,6 +2929,22 @@ export function Chat({
                 </span>
               </div>
             )}
+            {(savingSecret || vaultNotice) && (
+              <div className="vault-receipt" role="status">
+                <LockKeyhole size={14} />
+                <span>{savingSecret ? 'Saving privately to Vault…' : vaultNotice}</span>
+                {!savingSecret && (
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-label="Dismiss vault receipt"
+                    onClick={() => receipt('')}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+            )}
             <DraftNotice
               book={drafts}
               thread={thread}
@@ -3190,6 +3235,17 @@ export function Chat({
               placeholder={listening ? 'Listening…' : 'Message ' + thread.title}
               aria-label="Message"
               onPaste={(e) => {
+                const pasted = e.clipboardData.getData('text/plain')
+                const secret = chatSecret(pasted)
+                if (secret) {
+                  e.preventDefault()
+                  const field = e.currentTarget
+                  const safe = secret.remainder
+                    ? text.slice(0, field.selectionStart) + secret.remainder + text.slice(field.selectionEnd)
+                    : text
+                  void captureSecret(secret, safe)
+                  return
+                }
                 const value = vaultPaste(
                   e.clipboardData.getData('text/plain'),
                   text.slice(0, e.currentTarget.selectionStart),
@@ -3205,6 +3261,7 @@ export function Chat({
                 }
               }}
               onChange={(e) => {
+                receipt('')
                 setText(e.target.value)
                 if (!e.target.value) skipAutomaticSkills(false)
               }}

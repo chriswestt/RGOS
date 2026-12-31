@@ -31,10 +31,11 @@ type Entry = {
   label: string
   fields: Record<string, string>
   server: string
+  project?: boolean
   preferred: boolean
   revision: number
 }
-export type VaultSeed = { value?: string; variable?: string; login?: boolean }
+export type VaultSeed = { multiple?: boolean; value?: string; variable?: string; login?: boolean }
 type Page = { mode: 'list' } | { mode: 'detail'; item: Entry } | { mode: 'form'; kind: Kind; item?: Entry }
 type Props = {
   csrf: string
@@ -137,9 +138,10 @@ function Editor({
   cancel: () => void
   busy: boolean
 }) {
+  const [variable, setVariable] = useState(item?.fields.variable ?? initial?.variable ?? '')
   const [hetzner, connect] = useState(!!item?.server)
   const credential = kind === 'env' || kind === 'login'
-  const multiple = /[\r\n]/.test(initial?.value || '')
+  const multiple = initial?.multiple || /[\r\n]/.test(initial?.value || '')
   return (
     <form
       className="vt-form"
@@ -158,6 +160,7 @@ function Editor({
           kind,
           label,
           ...(item && { id: item.id, revision: item.revision }),
+          project: form.has('project'),
           server: hetzner ? read('server') : '',
           fields: Object.fromEntries(fields[kind].map(([k]) => [k, read(k)])),
           ...(credential && value ? { value } : {}),
@@ -187,6 +190,7 @@ function Editor({
               <span>{title}</span>
               <input
                 name={key}
+                onChange={key === 'variable' ? (e) => setVariable(e.target.value) : undefined}
                 aria-label={title}
                 placeholder={hint}
                 maxLength={max}
@@ -225,10 +229,17 @@ function Editor({
         {multiple && <p role="alert">Paste one value at a time. The original text stayed out of chat.</p>}
         {kind === 'env' && (
           <>
-            <label className="vt-check">
-              <input type="checkbox" checked={hetzner} onChange={(e) => connect(e.target.checked)} /> Connect
-              Hetzner server status
-            </label>
+            {variable === 'COMPOSIO_API_KEY' ? (
+              <label className="vt-check">
+                <input type="checkbox" name="project" defaultChecked={!!item?.project} /> Connect all Composio
+                profiles. All bots can check account status.
+              </label>
+            ) : (
+              <label className="vt-check">
+                <input type="checkbox" checked={hetzner} onChange={(e) => connect(e.target.checked)} />{' '}
+                Connect Hetzner server status
+              </label>
+            )}
             {hetzner && (
               <label className="vt-box vt-server">
                 <span>Hetzner server ID</span>
@@ -290,7 +301,14 @@ export function SharedVault({ csrf, initial, clearPaste, close, enabled }: Props
     active.current = controller
     request<Entry[]>('/api/vault', { action: 'list' }, csrf, controller.signal)
       .then((entries) => {
-        if (!controller.signal.aborted) setRows(entries)
+        if (controller.signal.aborted) return
+        setRows(entries)
+        const existing =
+          initial?.variable && entries.find((e) => e.kind === 'env' && e.fields.variable === initial.variable)
+        if (existing && initial?.value && !initial.multiple) {
+          setPage({ mode: 'form', kind: 'env', item: existing })
+          warn('Already saved. Review before replacing the existing value.')
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) warn('Could not open the vault. Check access and reopen it.')
@@ -317,8 +335,8 @@ export function SharedVault({ csrf, initial, clearPaste, close, enabled }: Props
     remove(false)
   }
   function back() {
+    if (initial?.value) return close()
     if (page.mode === 'form' && page.item) navigate({ mode: 'detail', item: page.item })
-    else if (initial?.value) close()
     else navigate({ mode: 'list' })
   }
   async function change(input: object, message: string, category?: Kind) {
@@ -521,6 +539,7 @@ export function SharedVault({ csrf, initial, clearPaste, close, enabled }: Props
               )}
               {page.mode === 'form' && (
                 <Editor
+                  key={page.item?.id ?? 'new'}
                   busy={busy || loading}
                   initial={initial}
                   kind={page.kind}

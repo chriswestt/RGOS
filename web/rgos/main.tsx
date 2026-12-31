@@ -18,7 +18,7 @@ import {
   X,
   RefreshCw,
 } from 'lucide-react'
-import { applyUpdate, onUpdateReady, registerServiceWorker } from '@/pwa/register'
+import { onUpdateReady, registerServiceWorker } from '@/pwa/register'
 import './styles.css'
 import './navigation.css'
 import { binding, Shortcuts, mod } from './shortcuts'
@@ -37,7 +37,7 @@ import {
   type Routine,
 } from './client'
 import { Avatar, Portrait, Overlay, ProviderLogo } from './marks'
-import { Panel, GroupEditor, BotEditor, DeleteBotDialog, lazyPanel } from './panels'
+import { UpdatePanel, Panel, GroupEditor, BotEditor, DeleteBotDialog, lazyPanel } from './panels'
 import { connectAnswers } from './live-answer'
 import { useTheme } from './theme'
 import { useTaskAlerts } from './notifications'
@@ -940,27 +940,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
         </div>
       )}
       {modal === 'update' && (
-        <Panel
-          title="Update RGOS?"
-          close={close}
-          description="This reloads your current window. Sent messages and tasks stay on the host."
-        >
-          <div className="qa-update">
-            <p>
-              {drafts.size || canvases.size
-                ? 'You have unfinished work in this window. Send or save it first. Unsent messages, attachments and canvas changes may be lost.'
-                : 'Save any unfinished edits or answers before updating.'}
-            </p>
-            <div>
-              <button className="pill" onClick={close}>
-                Keep working
-              </button>
-              <button className="pill primary" onClick={applyUpdate}>
-                Reload and update
-              </button>
-            </div>
-          </div>
-        </Panel>
+        <UpdatePanel close={close} unfinished={!!(drafts.size || canvases.size)} />
       )}
       {update && !alertChat && !modal && (
         <button className="update" onClick={() => show('update')}>

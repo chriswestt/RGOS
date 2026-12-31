@@ -162,6 +162,10 @@ function About() {
       else if (installing?.state === 'redundant') setUpdate('failed')
       else if (!installing || installing.state === 'activated') setUpdate('current')
     }
+    const timeout = setTimeout(() => {
+      active = false
+      setUpdate('failed')
+    }, 12000)
     void registration.update().then(() => {
       if (!active) return
       installing = registration.installing
@@ -172,6 +176,7 @@ function About() {
     })
     return () => {
       active = false
+      clearTimeout(timeout)
       installing?.removeEventListener('statechange', changed)
     }
   }, [registration, update])
@@ -197,7 +202,9 @@ function About() {
         <div className="rp-row rg-about">
           <div className="rp-grow">
             <button type="button" disabled={update === 'checking' || update === 'ready'}
-              onClick={() => setUpdate('checking')}>Check for updates</button>
+              onClick={() => setUpdate('checking')} aria-busy={update==='checking'}>
+              {update==='checking' ? 'Checking…' : 'Check for updates'}
+            </button>
             <span className="rp-detail" role="status">
               {update === 'ready' ? 'Close Settings and choose Update available.'
                 : update === 'checking' ? 'Checking this host…'

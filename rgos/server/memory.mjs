@@ -120,7 +120,7 @@ export const credential = (s) =>
   /(?:\b|_)(?:token|cookie|secret)["']?\s*(?:[:=]|\bis\s+\S)|_(?:token|secret|cookie)\b|\bbearer\s+\S/i.test(
     s,
   ) ||
-  /(?:\b|_)(?:sk|ghp|oe|github_pat)[-_][a-z0-9_-]{10,}/i.test(s)
+  /(?:\b|_)(?:ak|sk|ghp|oe|github_pat)[-_][a-z0-9_-]{10,}/i.test(s)
 const explicitlySave = /^\s*\/?remember\b[,:]?\s+\S/i
 
 // The owner message is already visible while its request is paused, working

@@ -14,6 +14,7 @@ import { PROVIDERS as models } from './providers.mjs'
 import { createWorkRuns } from './work-runs.mjs'
 import { createQuestions, normalizeQuestions, questionGuide } from './questions.mjs'
 import { createMemoryImport } from './memory-import.mjs'
+import { chatSecret } from './secret-text.mjs'
 import { createMemory, credential } from './memory.mjs'
 import { createRoutines } from './routines.mjs'
 import { createChatAvatar } from './chat-avatar.mjs'
@@ -110,6 +111,7 @@ export function createRuntime({
   attachments,
   routineOptions,
   vaultContext,
+  containsSecret,
   browse,
   library,
 }) {
@@ -1149,6 +1151,10 @@ export function createRuntime({
       return { type: 'thread', threadId: newThread(p.title, p.botIds, true) }
     }
     if (p.type === 'send' || p.type === 'compare' || p.type === 'editPage') {
+      requireInput(
+        !chatSecret(p.text) && !containsSecret?.(p.text),
+        'This looks like a credential. Paste it into the updated chat or save it in Vault. Nothing was sent.',
+      )
       const pageEdit = p.type === 'editPage'
       const t = getThread(p.threadId)
       const comparison = comparisonFor(p, t)

@@ -1,12 +1,15 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { openSync, closeSync, fsyncSync, writeFileSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { chatSecret } from './secret-text.mjs'
 
 const validLabel = (s) =>
   typeof s === 'string' &&
   s === s.trim() &&
   /^[\p{L}\d_][\p{L}\p{M}\d ._()'’@+&-]{0,79}$/u.test(s) &&
-  !/(?:\d[ -]?){13,}|[A-Za-z0-9-]{48,}|^(?:sk[-_]|ghp_|github_pat_|xox[baprs]-)[\w.-]{10,}/i.test(s)
+  !/(?:\d[ -]?){13,}|[A-Za-z0-9-]{48,}|(?:^|\s)(?:ak_|sk[-_]|ghp_|github_pat_|xox[baprs]-)[\w.-]{10,}/i.test(
+    s,
+  )
 const variableName = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/
 const fields = {
   env: { variable: 96 },
@@ -63,7 +66,7 @@ function details(kind, data) {
     kind === 'env' &&
     clean.variable &&
     (!variableName.test(clean.variable) ||
-      /^(?:ghp_|github_pat_|sk_|xox[baprs]_)[a-zA-Z0-9_]{12,}$/i.test(clean.variable))
+      /^(?:ak_|ghp_|github_pat_|sk_|xox[baprs]_)[a-zA-Z0-9_]{12,}$/i.test(clean.variable))
   )
     fail('Variable names use letters, numbers and underscores and cannot start with a number.')
   if (kind === 'login' && clean.site && /[@?#]/.test(clean.site))
@@ -137,7 +140,8 @@ export function createVault({ directory, key, fetcher = fetch }) {
   }
   // Only the owner-facing endpoint sees contact and account details.
   const list = (rows) =>
-    rows.map(({ id, kind, label, server, fields, revision, preferred }) => ({
+    rows.map(({ id, kind, label, server, fields, revision, preferred, project }) => ({
+      ...(project && { project: true }),
       id,
       kind,
       label,
@@ -166,6 +170,18 @@ export function createVault({ directory, key, fetcher = fetch }) {
   }
   async function action(input, valid) {
     if (input.action === 'list') return list(load())
+    if (input.action === 'capture') {
+      const secret = chatSecret(input.value)
+      if (!secret?.automatic || secret.value !== input.value || !valid()) throw Error()
+      // Capture can only add. Replacing any existing key needs a separate
+      // owner review with the current entry ID and revision.
+      const variable = secret.variable
+      await action(
+        { action: 'save', kind: 'env', label: variable, fields: { variable }, value: secret.value },
+        valid,
+      )
+      return { variable }
+    }
     if (!valid()) throw Error()
     const before = load()
     if (input.action === 'remove') {
@@ -196,6 +212,12 @@ export function createVault({ directory, key, fetcher = fetch }) {
     if (!validLabel(label)) fail('Choose a short display name without private numbers or keys.')
     const metadata = details(kind, input.fields === undefined ? {} : input.fields)
     if (kind === 'env' && !metadata.variable && variableName.test(label)) metadata.variable = label
+    const project = input.project ?? previous?.project ?? false
+    if (
+      typeof project !== 'boolean' ||
+      (project && (kind !== 'env' || metadata.variable !== 'COMPOSIO_API_KEY' || server))
+    )
+      throw Error()
     const credential = kind === 'env' || kind === 'login'
     const value = input.value === undefined ? previous?.value : input.value
     if (
@@ -220,6 +242,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
       server,
       revision: (previous?.revision ?? 0) + 1,
       ...(credential ? { value } : {}),
+      ...(project && { project: true }),
       ...(previous?.preferred ? { preferred: true } : {}),
     }
     if (server && (server !== previous?.server || input.value !== undefined)) {
@@ -269,7 +292,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
         kind: row.kind,
         ...(row.kind === 'env' && row.fields.variable ? { variable: row.fields.variable } : {}),
         ...(row.preferred ? { preferred: true } : {}),
-        use: row.server ? 'Hetzner status' : 'stored only',
+        use: row.server ? 'Hetzner status' : row.project ? 'Composio connection status' : 'stored only',
       }))
       const targets = matched.filter((r) => r.server)
       if (targets.length === 1) {
@@ -290,5 +313,10 @@ export function createVault({ directory, key, fetcher = fetch }) {
       return 'Shared vault unavailable.'
     }
   }
-  return { action, context }
+  // Private server capability. Never returned by the owner API or context().
+  const composioProject = () =>
+    load().find((r) => r.project && r.kind === 'env' && r.fields.variable === 'COMPOSIO_API_KEY')
+  const containsSecret = (text) =>
+    typeof text === 'string' && load().some((row) => row.value?.length >= 8 && text.includes(row.value))
+  return { action, context, composioProject, containsSecret }
 }

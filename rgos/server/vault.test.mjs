@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
@@ -184,4 +184,98 @@ test('legacy secret remains available after an upgrade, rename and restart', asy
   )
   assert.match(await createVault(options).context({ task: 'Check EXAMPLE_TOKEN' }), /running/)
   assert.equal(used, true)
+})
+
+test('mixed key and instructions never become chat history or a connected memory write', async (t) => {
+  const { chatSecret } = await import('./secret-text.mjs')
+  const key = 'ak_' + 'exampleSecretOnly123'
+  const task = "Here's my Composio API key. Please list my connections."
+  assert.deepEqual(chatSecret(key + '\n\n' + task), {
+    value: key,
+    variable: 'COMPOSIO_API_KEY',
+    remainder: task,
+    automatic: true,
+  })
+  assert.equal(chatSecret(task), undefined)
+  assert.equal(chatSecret(key + '\n' + key).multiple, true)
+  assert.equal(chatSecret('password: demo-only').value, 'demo-only')
+  const vault = createVault(setup(t))
+  await vault.action(
+    { action: 'save', kind: 'env', label: 'EXAMPLE_TOKEN', value: 'RandomFixture123' },
+    valid,
+  )
+  const app = createRuntime({
+    containsSecret: vault.containsSecret,
+    path: ':memory:',
+    memoryOptions: { env: {} },
+    availability: async () => ({}),
+    runWithFallback: async () => assert.fail('No model call'),
+  })
+  t.after(() => app.close())
+  const { threadId } = await app.action({ type: 'createBot', name: 'Harbor', order: ['claude'] })
+  for (const text of [
+    key + '\n' + task,
+    'Remember example API_KEY=sampleValue',
+    'password: example',
+    'The password is TestOnly_123',
+    'Bearer ' + key,
+    'Use RandomFixture123',
+  ]) {
+    await assert.rejects(app.action({ type: 'send', threadId, text, requestId: randomUUID() }), /credential/)
+  }
+  const state = await app.snapshot()
+  assert.equal(state.runs.length, 0)
+  assert.equal(state.messages.length, 0)
+})
+
+test('project mode is opt-in, paginated, masked and revocable across profiles', async (t) => {
+  const { workspaceApps } = await import('./composio-project.mjs')
+  const vault = createVault(setup(t))
+  const key = 'ak_' + 'mockCredentialForTests'
+  const result = await vault.action({ action: 'capture', value: key }, valid)
+  assert.deepEqual(result, { variable: 'COMPOSIO_API_KEY' })
+  await assert.rejects(vault.action({ action: 'capture', value: key + '2' }, valid), /already/)
+  const [row] = await vault.action({ action: 'list' }, valid)
+  assert.ok(!JSON.stringify(row).includes(key))
+  const fetcher = async (url, init) => {
+    const parsed = new URL(url)
+    assert.equal(parsed.origin, 'https://backend.composio.dev')
+    assert.equal(parsed.pathname, '/api/v3.1/connected_accounts')
+    assert.equal(init.headers['x-api-key'], key)
+    assert.equal(init.redirect, 'error')
+    const next = parsed.searchParams.get('cursor')
+    const data = (id, user_id, slug, status = 'ACTIVE') => ({
+      id,
+      user_id,
+      toolkit: { slug },
+      status,
+      auth_config: { value: key },
+    })
+    return Response.json(
+      next
+        ? { items: [data('ca_three', 'user-B', 'gmail')] }
+        : {
+            items: [data('ca_one', 'user-A', 'gmail'), data('ca_two', 'user-A', 'github', 'EXPIRED')],
+            next_cursor: 'p2',
+          },
+    )
+  }
+  const apps = workspaceApps({ vault, env: {}, fetcher })
+  assert.equal(apps.configured, false)
+  const [saved] = await vault.action({ ...row, action: 'save', project: true }, valid)
+  assert.ok(apps.configured)
+  const listed = await apps.action({ action: 'list', connected: true })
+  assert.deepEqual(
+    listed.items.map((i) => i.slug),
+    ['gmail'],
+  )
+  assert.equal(listed.connections.length, 3)
+  assert.equal(listed.connections[1].state, 'expired')
+  const context = await apps.context({ task: 'List my Composio connections' })
+  assert.match(context, /"profiles":2/)
+  assert.match(context, /"active":2/)
+  assert.doesNotMatch(JSON.stringify([listed, context]), /mockCredential|user-A|user-B|ca_three|auth_config/)
+  await assert.rejects(apps.action({ action: 'read', slug: 'gmail' }), /single profile/)
+  await vault.action({ action: 'remove', id: saved.id, revision: saved.revision }, valid)
+  assert.ok(!apps.configured)
 })

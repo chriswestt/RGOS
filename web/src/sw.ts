@@ -84,7 +84,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('message', (e) => {
   const m = e.data as PageToSw | null;
-  if (m && m.kind === 'skip-waiting') void self.skipWaiting();
+  if (m && m.kind === 'skip-waiting') e.waitUntil(self.skipWaiting());
 });
 
 function payloadOf(e: PushEvent): PushPayload {
