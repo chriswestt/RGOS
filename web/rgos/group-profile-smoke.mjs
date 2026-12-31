@@ -61,7 +61,10 @@ try {
       serviceWorkers: 'block',
     })
     page.setDefaultTimeout(8000)
-    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('pageerror', (e) => {
+      // WebKit reports a state read that a reload cut short. The app catches it.
+      if (!e.message.endsWith('/api/state due to access control checks.')) errors.push(e.message)
+    })
     await page.addInitScript(
       (prefs) => {
         localStorage.setItem('rgos.preferences.v1', JSON.stringify(prefs))

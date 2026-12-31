@@ -68,7 +68,10 @@ try {
       serviceWorkers: 'block',
     })
     page.setDefaultTimeout(7000)
-    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('pageerror', (e) => {
+      // WebKit reports a state read that a reload cut short. The app catches it.
+      if (!e.message.endsWith('/api/state due to access control checks.')) errors.push(e.message)
+    })
     await page.route('**/*', (r) => {
       const url = new URL(r.request().url())
       if (url.origin !== origin) return r.abort()

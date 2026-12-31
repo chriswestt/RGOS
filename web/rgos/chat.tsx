@@ -91,6 +91,17 @@ import './drop-files.css'
 import { fileIssue, maxFiles } from './attachment-limits'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
+import { submission, type Outbox } from './outbox'
+import {
+  clock,
+  labelDate,
+  OutboundTurn,
+  Quote,
+  repliable,
+  spacing,
+  Turn,
+  type TurnHandlers,
+} from './turn'
 import type { DraftBook } from './draft-book'
 import { DraftNotice } from './draft-recovery'
 import { SmilePlus } from 'lucide-react'
@@ -133,29 +144,6 @@ const FromApps = lazyPanel('Add from apps', () => import('./from-apps'))
 export type MessageFocus = { id: string; page?: boolean; pattern?: RegExp; fromPanel?: boolean }
 export function chatPath(threadId: string, messageId?: string, page = false) {
   return threadId ? '/n/' + threadId + (messageId ? (page ? '#p-' : '#m-') + messageId : '') : '/'
-}
-function highlight(text: string, pattern?: RegExp) {
-  const match = pattern?.exec(text)
-  if (!match) return text
-  return (
-    <>
-      {text.slice(0, match.index)}
-      <mark>{match[0]}</mark>
-      {text.slice(match.index + match[0].length)}
-    </>
-  )
-}
-function labelDate(time: number) {
-  const date = new Date(time),
-    today = new Date()
-  if (date.toDateString() === today.toDateString()) return 'Today'
-  today.setDate(today.getDate() - 1)
-  return date.toDateString() === today.toDateString()
-    ? 'Yesterday'
-    : date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
-}
-function clock(time: number) {
-  return new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 function download(thread: Thread, rows: Message[], bots: Bot[]) {
   const content = rows
@@ -216,19 +204,6 @@ export type Draft = {
   sending?: Promise<string | undefined>
   error?: string
 }
-function submission(threadId: string, draft: Draft) {
-  const payload = {
-    type: draft.comparison ? 'compare' : 'send',
-    threadId,
-    text: draft.text.trim(),
-    replyTo: draft.replyTo,
-    quoteRange: draft.quoteRange,
-    model: draft.model || undefined,
-    comparison: draft.comparison,
-    botId: draft.target || undefined,
-  }
-  return { payload, key: JSON.stringify([payload, (draft.files ?? []).map((item) => item.key)]) }
-}
 // The part of a task record that says how its request was addressed.
 type SentRequest = {
   requested: Model | null
@@ -254,6 +229,25 @@ function mentioned(message: string, members: Bot[]) {
   const found = members.filter(({ id }) => ids.has(id)).map(({ id }) => id)
   return found.length ? found : members.slice(0, 1).map(({ id }) => id)
 }
+// One set of functions for the life of the chat, each running the latest
+// version. Turns can hold them without redrawing on every keystroke.
+function useStableHandlers<T extends object>(latest: T): T {
+  const current = useRef(latest)
+  useLayoutEffect(() => {
+    current.current = latest
+  })
+  const [stable] = useState(
+    () =>
+      Object.fromEntries(
+        Object.keys(latest).map((key) => [
+          key,
+          (...args: unknown[]) =>
+            (current.current as Record<string, (...args: unknown[]) => unknown>)[key](...args),
+        ]),
+      ) as T,
+  )
+  return stable
+}
 export function Chat({
   importMemory,
   state,
@@ -262,6 +256,7 @@ export function Chat({
   action,
   select,
   drafts,
+  outbox,
   canvases,
   pageSessions,
   connectionsOpen,
@@ -283,6 +278,7 @@ export function Chat({
   importMemory: () => void
   connectionsOpen: boolean
   drafts: DraftBook
+  outbox: Outbox
   canvases: Map<string, { name: string; text: string }>
   pageSessions: Map<string, PageSession>
   connect: (to?: Destination) => void
@@ -372,7 +368,11 @@ export function Chat({
   const [sending, setSending] = useState(draft?.sending)
   const [savingSecret, saving] = useState(false)
   const [vaultNotice, receipt] = useState('')
+  // Only a reviewed image waits in the composer. Everything else has already
+  // moved to the outbox by the time it is on its way.
   const pending = !!sending || savingSecret
+  const outbound = useSyncExternalStore(outbox.subscribe, outbox.snapshot)
+  const leaving = outbound.filter((row) => row.thread === thread.id && !row.arrived)
   async function captureSecret(seed: NonNullable<ReturnType<typeof chatSecret>>, safe: string) {
     setText(safe)
     receipt('')
@@ -456,7 +456,13 @@ export function Chat({
   const targetIndex = focus && !range ? rows.findIndex((row) => row.id === focus.id) : -1
   const end = Math.min(rows.length, range?.end ?? (targetIndex >= 0 ? targetIndex + batch / 2 : rows.length))
   const first = Math.max(0, Math.min(end - batch, range?.first ?? end - batch))
-  const visibleRows = rows.slice(first, end)
+  const visibleRows = useMemo(() => rows.slice(first, end), [rows, first, end])
+  const today = new Date().toDateString()
+  // Day labels follow the calendar, so work them out again after midnight.
+  const turns = useMemo(
+    () => visibleRows.map((m, i) => ({ m, before: visibleRows[i - 1], ...spacing(m, visibleRows[i - 1]) })),
+    [visibleRows, today],
+  )
   // An alert may arrive before the snapshot that contains its message.
   const focusReady = !!focus && visibleRows.some((m) => m.id === focus.id)
   function earlier() {
@@ -475,17 +481,7 @@ export function Chat({
   const prefs = usePreferences()
   const field = useRef<HTMLTextAreaElement>(null)
   const extras = useRef<HTMLDivElement>(null)
-  function canReply(source?: Message) {
-    const run = source && runs.get(source.runId)
-    return (
-      source?.status === 'done' &&
-      !!source.text.trim() &&
-      run?.status === 'done' &&
-      !run.retiredSource &&
-      !run.excluded &&
-      !run.recallBlocked
-    )
-  }
+  const canReply = (source?: Message) => repliable(source, source && runs.get(source.runId))
   const unavailable = !!replyTo && !canReply(byId.get(replyTo))
   if (picker && !canReply(byId.get(picker.id))) pick(undefined)
   const needsText = (!!replyTo || !!comparison) && !text.trim() && !!files.length
@@ -509,48 +505,6 @@ export function Chat({
     !wrongRecipient &&
     !wrongModel &&
     (!!text.trim() || !!files.length)
-  function quote(id: string, composing = false, range?: QuoteRange, answerRun?: string) {
-    const source = byId.get(id)
-    if (!source || !canReply(source))
-      return (
-        <span className="reply-missing" role="status">
-          {composing
-            ? 'Message unavailable for reply. Remove it or choose another.'
-            : 'Original message unavailable'}
-        </span>
-      )
-    const author = source.botId ? (state.bots.find((bot) => bot.id === source.botId)?.name ?? 'Bot') : 'You'
-    return (
-      <button
-        type="button"
-        className="reply-quote"
-        title="Jump to quoted message"
-        aria-label={'Jump to quoted message from ' + author}
-        onClick={() => select(thread.id, { id })}
-      >
-        <strong>{composing ? 'Replying to ' + (source.botId ? author : 'yourself') : author}</strong>
-        {answerRun && source.clarification?.answeredBy === answerRun ? (
-          <span className="question-summary">
-            {source.clarification.questions.map((item, i) => (
-              <span key={i} className="question-summary">
-                {i + 1}. {item.question}
-              </span>
-            ))}
-          </span>
-        ) : (
-          <span>
-            {range
-              ? '“' +
-                normalizedText(source.text)
-                  .slice(...range)
-                  .slice(0, 200) +
-                '”'
-              : source.text.slice(0, 200)}
-          </span>
-        )}
-      </button>
-    )
-  }
   function changeReply(id?: string, range?: QuoteRange) {
     setQuoteRange(range)
     setReplyTo(id)
@@ -732,6 +686,10 @@ export function Chat({
       quickMenu.open('quick-' + m.id)
     }
   }
+  // Reading the selection forces layout. Press only happens under a pointer.
+  function keepSelection(control: HTMLElement, m: Message) {
+    selectedText.current = { id: m.id, initial: selectedPassage(control, m) }
+  }
   async function quickReact(m: Message, emoji: string) {
     try {
       const active = !m.reactions?.some((r) => !r.botId && r.emoji === emoji)
@@ -778,7 +736,7 @@ export function Chat({
     setQuestionId(latest.id)
   })
   const candidate =
-    !pending && latest?.clarification && !latest.clarification.answeredBy && canReply(latest)
+    !pending && !leaving.length && latest?.clarification && !latest.clarification.answeredBy && canReply(latest)
       ? latest.id
       : undefined
   useEffect(() => {
@@ -883,7 +841,7 @@ export function Chat({
       observer.disconnect()
     }
   }, [])
-  const hasMessages = !!rows.length
+  const hasMessages = !!rows.length || !!leaving.length
   useLayoutEffect(() => {
     const stream = list.current
     const transcript = stream?.querySelector('.transcript')
@@ -898,6 +856,11 @@ export function Chat({
     if (atLatest() && follow.current) bottom()
     else promptJump('New messages')
   }, [latest?.id, latest?.text, latest?.botId, rows.length])
+  // A message that was just sent is always brought into view.
+  const newest = leaving.at(-1)?.key
+  useLayoutEffect(() => {
+    if (newest) bottom()
+  }, [newest])
   // Navigate once per selection, including repeated hits in this chat. A fresh
   // server snapshot must not move someone who's reading an earlier exchange.
   useLayoutEffect(() => {
@@ -1084,6 +1047,41 @@ export function Chat({
     !openQuestion &&
     !reminder &&
     (thread.group || !rows.some((m) => m.clarification && !m.clarification.answeredBy && canReply(m)))
+  // A sent message leaves an empty composer, ready for the next one.
+  function resetComposer() {
+    outgoing.current = undefined
+    setFiles([])
+    setReviewModel(undefined)
+    setText('')
+    skipAutomaticSkills(false)
+    setReplyTo(undefined)
+    setQuoteRange(undefined)
+    setModel('')
+    setComparison(undefined)
+    if (list.current) {
+      if (focus) select(thread.id)
+      showPage(undefined)
+      bottom()
+    }
+  }
+  function place(saved: Draft) {
+    skipAutomaticSkills(!!saved.skipSkills)
+    setText(saved.text)
+    setFiles(saved.files || [])
+    setReplyTo(saved.replyTo)
+    setQuoteRange(saved.quoteRange)
+    choose(saved.target)
+    setModel(saved.model)
+    setComparison(saved.comparison)
+    outgoing.current = saved.outgoing
+    setError('')
+  }
+  function editUnsent(key: string) {
+    const saved = !text && !files.length && !replyTo && !pending ? outbox.recall(key) : undefined
+    if (!saved) return setError('Send or clear your current message, then choose Edit.')
+    place(saved)
+    requestAnimationFrame(() => field.current?.focus())
+  }
   async function send(image?: ImageQuestion) {
     if (!canSend) return
     const secret = chatSecret(text)
@@ -1125,9 +1123,8 @@ export function Chat({
         )
         return
       }
-      // Freeze the exact instructions in the outgoing draft, including
+      // The outgoing draft now holds the exact instructions, including for
       // lost-response retries and edited or archived skills on other tabs.
-      setText(current.text)
     }
     const { payload, key } = submission(thread.id, current)
     const legacy = image?.provider === 'chatgpt' && image.items.length === 1
@@ -1143,17 +1140,21 @@ export function Chat({
       JSON.stringify(outgoing.current.imageDigests) !== JSON.stringify(approval.imageDigests)
     )
       outgoing.current = { payload: key, id: crypto.randomUUID(), ...approval }
-    setUploaded(0)
-    if (image) {
-      rememberQuestion(undefined)
-      setText(image.question)
-      setFiles(image.items)
-      setModel(image.provider)
-      setTool(undefined)
+    const outgoingMessage = outgoing.current
+    if (!image) {
+      outbox.send(thread.id, { ...current, outgoing: outgoingMessage }, state.csrf, action)
+      setError('')
+      resetComposer()
+      return
     }
+    setUploaded(0)
+    rememberQuestion(undefined)
+    setText(image.question)
+    setFiles(image.items)
+    setModel(image.provider)
+    setTool(undefined)
     // The request belongs to the draft, even when this chat unmounts for a
     // navigation. A returning composer must observe the same eventual result.
-    const outgoingMessage = outgoing.current
     const attempt = Promise.resolve().then(async () => {
       try {
         await drafts.beforeSend(thread.id, { ...current, outgoing: outgoingMessage })
@@ -1164,13 +1165,9 @@ export function Chat({
           ...payload,
           attachmentIds,
           requestId: outgoingMessage.id,
-          ...(image
-            ? {
-                vision: legacy
-                  ? { confirmed: true, digest: image.digest }
-                  : { confirmed: true, provider: image.provider, digests: image.digests },
-              }
-            : {}),
+          vision: legacy
+            ? { confirmed: true, digest: image.digest }
+            : { confirmed: true, provider: image.provider, digests: image.digests },
         })
         if (drafts.get(thread.id)?.outgoing === outgoingMessage) drafts.update(thread.id)
         return ''
@@ -1190,9 +1187,7 @@ export function Chat({
     setSending(attempt)
     setError('')
   }
-  const clearFocus = useEffectEvent(() => {
-    if (focus) select(thread.id)
-  })
+  const sent = useEffectEvent(resetComposer)
   useEffect(() => {
     if (!sending) return
     let current = true
@@ -1207,20 +1202,7 @@ export function Chat({
         setError(message)
         return
       }
-      outgoing.current = undefined
-      setFiles([])
-      setReviewModel(undefined)
-      setText('')
-      skipAutomaticSkills(false)
-      setReplyTo(undefined)
-      setQuoteRange(undefined)
-      setModel('')
-      setComparison(undefined)
-      if (list.current) {
-        clearFocus()
-        showPage(undefined)
-        bottom()
-      }
+      sent()
     })
     return () => {
       current = false
@@ -1333,8 +1315,46 @@ export function Chat({
     }
   }
 
+  const turnHandlers = useStableHandlers<TurnHandlers>({
+    action,
+    act,
+    select,
+    press(bubble, m) {
+      selecting.current = window.getSelection()?.isCollapsed === false
+      keepSelection(bubble, m)
+    },
+    keepSelection,
+    showActions,
+    confirmRemoval: (m) => void confirmRemoval(m),
+    reviewAnswers,
+    inspect: (id) => inspect({ id }),
+    openBoard: () => setTool('tasks'),
+    openFiles,
+    openPage,
+    expandPage: (id, open) =>
+      setInlinePages((old) => {
+        const next = new Set(old)
+        if (open) next.add(id)
+        else next.delete(id)
+        return next
+      }),
+    closeReactions: () => reactTo(''),
+    openApps,
+    openQuestion(m) {
+      const answered = m.clarification?.answeredBy
+      if (!answered) return setQuestionId(m.id)
+      const request = requests.get(answered)
+      if (request) select(thread.id, { id: request.id })
+    },
+    reviewMail,
+    connect,
+    sendAgain: (id) => void sendAgain(id),
+    showTasks: () => showTasks(true),
+    reply: (id) => changeReply(id),
+  })
+
   return (
-    <MentionLinks bots={state.bots} threads={state.threads} select={select}>
+    <MentionLinks bots={state.bots} threads={state.threads} select={turnHandlers.select}>
       <main
         className="chat"
         onDragOver={(e) => {
@@ -2129,7 +2149,7 @@ export function Chat({
             promptJump((old) => (follow.current ? '' : old || 'Jump to latest'))
           }}
         >
-          {!rows.length ? (
+          {!rows.length && !leaving.length ? (
             <div className="intro">
               <Portrait thread={thread} bots={members} size={60} />
               <h1>{thread.title}</h1>
@@ -2158,462 +2178,57 @@ export function Chat({
                   Earlier messages
                 </button>
               )}
-              {visibleRows.map((m, i) => {
-                const own = !m.botId
-                const bot = state.bots.find((b) => b.id === m.botId)
-                const before = visibleRows[i - 1]
-                const separate =
-                  !before ||
-                  labelDate(before.createdAt) !== labelDate(m.createdAt) ||
-                  m.createdAt - before.createdAt > 60 * 60 * 1000
+              {turns.map(({ m, before, day, cont }) => {
                 const run = runs.get(m.runId)
-                const excludedSource = run?.blockedBy ? requests.get(run.blockedBy) : undefined
-                const plan = run?.comparison
-                const summary = plan?.final === m.id
-                const recipient = run?.imageProvider ?? 'chatgpt'
-                const available = run?.visual ? state.providers[recipient].ready : connected
-                const provider = run?.visual
-                  ? recipient
-                  : (m.provider ?? (summary ? plan?.writer : plan?.answers.find((a) => a.id === m.id)?.model))
-                const cont = before?.botId === m.botId && !separate && m.createdAt - before.createdAt < 180000
-                const detail = plan || (m.route && m.route.length > 1)
-                const typing = m.status === 'working'
-                const peer = state.bots.find((b) => b.id === (m.handoffTo ?? m.handoffFrom))
-                const routed = !!(
-                  peer ||
-                  (bot && (thread.group || !thread.botIds.includes(bot.id))) ||
-                  m.formerBotName ||
-                  (bot && before?.handoffFrom)
-                )
-                const showRoute = !typing && !own && routed && (!cont || !!peer || !!before?.handoffTo)
-                const original = own && run?.revisionOf ? requests.get(run.revisionOf) : undefined
-                const pause = m.status === 'paused' && run?.status === 'paused'
+                const last = lastInRun.get(m.runId) === m.id
                 const selected = focus?.id === m.id
-                const document = isPage(m, requests.get(m.runId))
-                const inline = inlinePages.has(m.id) || !!(selected && focus?.pattern)
-                const compact = document && !inline
-                const quoted = own && m.context?.length === 1 ? m.context[0] : undefined
-                const evidence = m.context?.map((id) => byId.get(id)).filter((row) => !!row)
+                const again = !!m.botId && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId)
+                const source = !m.botId && m.context?.length === 1 ? byId.get(m.context[0]) : undefined
                 return (
-                  <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
-                    {separate && (
-                      <div className="day">
-                        <time title={labelDate(m.createdAt)} dateTime={new Date(m.createdAt).toISOString()}>
-                          {clock(m.createdAt)}
-                        </time>
-                      </div>
-                    )}
-                    {showRoute && (
-                      <div className="message-route">
-                        Message from
-                        {bot && <Avatar bot={bot} size={16} />}
-                        <bdi>{bot?.name ?? m.formerBotName ?? 'Bot'}</bdi>
-                        {peer && (
-                          <>
-                            to
-                            <Avatar bot={peer} size={16} />
-                            <bdi>{peer.name}</bdi>
-                          </>
-                        )}
-                      </div>
-                    )}
-                    <article
-                      className={
-                        own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'
-                      }
-                      title={clock(m.createdAt)}
-                      ref={selected ? focusedMessage : undefined}
-                      aria-current={selected ? 'location' : undefined}
-                      tabIndex={selected ? -1 : undefined}
-                    >
-                      <div
-                        className="bubble"
-                        onPointerDown={(e) => {
-                          selecting.current = window.getSelection()?.isCollapsed === false
-                          selectedText.current = { id: m.id, initial: selectedPassage(e.currentTarget, m) }
-                        }}
-                        onClick={(e) => showActions(e, m)}
-                        onContextMenu={(e) => showActions(e, m)}
-                      >
-                        {m.botRemoval && (
-                          <button type="button" className="pill" onClick={() => void confirmRemoval(m)}>
-                            Delete {m.botRemoval.name}
-                          </button>
-                        )}
-                        {original && (
-                          <button
-                            className="receipt original-request"
-                            onClick={() => select(original.threadId, { id: original.id })}
-                          >
-                            <History size={13} />
-                            View previous request
-                          </button>
-                        )}
-                        {own && plan && (
-                          <button
-                            className="receipt original-request compare-open"
-                            aria-label="Compare answers"
-                            onClick={() => reviewAnswers(m.runId)}
-                          >
-                            <Columns2 size={14} /> Compare {plan.models.length} answers{' '}
-                            <ChevronRight size={13} />
-                          </button>
-                        )}
-                        {provider && !typing && detail && (
-                          <button
-                            className="receipt"
-                            onClick={() => inspect({ id: m.runId })}
-                            title={names[provider] + ' · Task activity'}
-                            aria-label={
-                              m.route && m.route.length > 1
-                                ? 'Models used'
-                                : 'Task activity · ' + names[provider]
-                            }
-                          >
-                            {m.route && m.route.length > 1 ? (
-                              m.route.map((id) => names[id]).join(' → ')
-                            ) : (
-                              <>
-                                <ProviderLogo id={provider} size={13} />
-                                {summary && 'Synthesis · '}
-                                {names[provider]}
-                              </>
-                            )}
-                            <ChevronRight size={12} />
-                          </button>
-                        )}
-                        {quoted && quote(quoted, false, m.quoteRange, m.runId)}
-                        {own && run?.boardTask && (
-                          <div className="recall-status project-receipt">
-                            <ListChecks size={14} />
-                            <button onClick={() => setTool('tasks')}>Team tasks</button>
-                            <span>
-                              {run.boardTask.sync === 'synced'
-                                ? run.status === 'done'
-                                  ? 'Sent for review'
-                                  : 'Marked blocked'
-                                : run.boardTask.sync === 'check' ||
-                                    ['done', 'stopped', 'error'].includes(run.status)
-                                  ? 'Check task status'
-                                  : run.status === 'paused'
-                                    ? 'Paused'
-                                    : run.boardTask.started
-                                      ? 'Working'
-                                      : 'Checking assignment'}
-                            </span>
-                          </div>
-                        )}
-                        {run?.visual && m.attachments?.length ? (
-                          <div className="recall-status">
-                            <ScanEye size={14} />
-                            Image request · {names[recipient]} only
-                          </div>
-                        ) : null}
-                        {!!m.attachments?.length && (
-                          <SharedFiles
-                            items={m.attachments}
-                            preview={listening || voicePrompt ? undefined : openFiles}
-                          />
-                        )}
-                        {document && (
-                          <div className="page-tile">
-                            <button
-                              type="button"
-                              className="chat-page-card"
-                              aria-label={'Open page · ' + pageTitle(m.text)}
-                              title={pageTitle(m.text)}
-                              onClick={() => openPage(m.id)}
-                            >
-                              <span className="page-glyph" aria-hidden="true" />
-                              <span>
-                                <strong dir="auto">{pageTitle(m.text)}</strong>
-                                <small>Page · {fileSize(new Blob([m.text]).size)}</small>
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="icon"
-                              aria-label={inline ? 'Collapse page in chat' : 'Read page in chat'}
-                              title={inline ? 'Collapse page in chat' : 'Read page in chat'}
-                              aria-expanded={inline}
-                              disabled={!!(selected && focus?.pattern)}
-                              onClick={() =>
-                                setInlinePages((old) => {
-                                  const next = new Set(old)
-                                  if (inline) next.delete(m.id)
-                                  else next.add(m.id)
-                                  return next
-                                })
-                              }
-                            >
-                              <ChevronDown size={15} />
-                            </button>
-                          </div>
-                        )}
-                        {typing && m.progress?.phase === 'computer' ? (
-                          <UsingComputer
-                            message={m}
-                            name={bot?.name ?? 'A bot'}
-                            stop={() => void act('stop', m.runId)}
-                            resume={() => action({ type: 'continueComputer', runId: m.runId })}
-                          />
-                        ) : typing ? (
-                          <Working message={m} bot={bot} inspect={() => inspect({ id: m.runId })} />
-                        ) : compact ? null : (
-                          <div className="msg">
-                            {pause && run.retiredSource ? (
-                              'This task used an earlier shared source. Stop it and start a new request.'
-                            ) : pause &&
-                              m.text === 'No subscription available. Check your accounts or resume later.' ? (
-                              (plan || run?.visual) && provider ? (
-                                state.providers[provider].ready ? (
-                                  'Resume to retry ' + names[provider] + '.'
-                                ) : (
-                                  'Connect ' + names[provider] + ' and resume for this answer.'
-                                )
-                              ) : connected ? (
-                                'Subscription connected. Resume to get a reply.'
-                              ) : (
-                                'Connect a subscription so ' + (bot?.name || 'your bot') + ' can reply.'
-                              )
-                            ) : !own && m.status === 'done' ? (
-                              <Answer
-                                sender={m.botId ?? undefined}
-                                text={
-                                  m.handoffTo && peer && m.text.startsWith('@' + peer.name + ' ') && !selected
-                                    ? m.text.slice(peer.name.length + 2)
-                                    : m.text
-                                }
-                                pattern={selected ? focus?.pattern : undefined}
-                              />
-                            ) : selected ? (
-                              highlight(m.text, focus.pattern)
-                            ) : own ? (
-                              <Mentions text={m.text} />
-                            ) : (
-                              m.text
-                            )}
-                          </div>
-                        )}
-                        {m.avatarReview && (
-                          <ChatAvatar plan={m.avatarReview} id={m.id} action={action} bots={state.bots} />
-                        )}
-                        {m.status === 'done' && (
-                          <MessageReactions
-                            message={m}
-                            bots={state.bots}
-                            action={action}
-                            open={reactionId === m.id}
-                            close={() => reactTo('')}
-                          />
-                        )}
-                        {!thread.group && !own && m.appRequest && canReply(m) && (
-                          <AppRequest
-                            slug={m.appRequest}
-                            messageId={m.id}
-                            disabled={appsBusy}
-                            open={openApps}
-                          />
-                        )}
-                        {m.clarification && canReply(m) && (
-                          <QuestionButton
-                            answer={
-                              m.clarification.answeredBy
-                                ? requests.get(m.clarification.answeredBy)?.text
-                                : undefined
-                            }
-                            message={m}
-                            open={() => {
-                              const answered = m.clarification?.answeredBy
-                              if (answered) {
-                                const request = requests.get(answered)
-                                if (request) select(thread.id, { id: request.id })
-                              } else setQuestionId(m.id)
-                            }}
-                          />
-                        )}
-                        {m.draftState && mailEligible(m) && (
-                          <button className="recall-link" onClick={() => reviewMail(m.id)}>
-                            <Mail size={14} />
-                            {m.draftState === 'saved'
-                              ? 'Gmail draft saved'
-                              : m.draftState === 'saving'
-                                ? 'Saving draft…'
-                                : 'Check Gmail draft'}
-                            <ChevronRight size={13} />
-                          </button>
-                        )}
-                        {!quoted && m.status === 'done' && !!evidence?.length && (
-                          <Popup
-                            className="recall-link"
-                            variant="recall-sources"
-                            label="Earlier messages in context"
-                            align="start"
-                            button={
-                              <>
-                                <History size={14} />
-                                {evidence.length} earlier {evidence.length === 1 ? 'message' : 'messages'}
-                                <ChevronDown size={13} />
-                              </>
-                            }
-                          >
-                            <div className="recall-title">Earlier messages shared with the bot</div>
-                            {evidence.map((source) => (
-                              <Menu.Item key={source.id} onClick={() => select(thread.id, { id: source.id })}>
-                                <span>
-                                  <small>
-                                    {labelDate(source.createdAt)} · {clock(source.createdAt)}
-                                  </small>
-                                  <span>{source.text}</span>
-                                </span>
-                                <ChevronRight size={14} />
-                              </Menu.Item>
-                            ))}
-                          </Popup>
-                        )}
-                        {pause && (
-                          <div className="ops">
-                            {!run.retiredSource && !available && (
-                              <button
-                                className="pill primary"
-                                onClick={() => connect(run.visual ? recipient : undefined)}
-                              >
-                                {run.visual ? 'Connect ' + names[recipient] : 'Connect subscription'}
-                              </button>
-                            )}
-                            {!run.retiredSource && (
-                              <button
-                                className={'pill' + (available ? ' primary' : '')}
-                                disabled={run.visual && !available}
-                                onClick={() => act('resume', run.id)}
-                              >
-                                {run.visual ? 'Resume image with ' + names[recipient] : 'Resume'}
-                              </button>
-                            )}
-                            <button className="pill" onClick={() => act('stop', run.id)}>
-                              Stop
-                            </button>
-                          </div>
-                        )}
-                        {!own && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId) && (
-                          <div className="ops">
-                            <button
-                              className="pill"
-                              disabled={resendBusy}
-                              onClick={() => void sendAgain(m.runId)}
-                            >
-                              <RotateCw size={15} />
-                              Send again
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {inlineTask?.id === m.id && (
-                        <div className="typing-tools">
-                          {singleTask && (
-                            <button
-                              type="button"
-                              className="icon"
-                              aria-label="Stop task"
-                              title="Stop task"
-                              onClick={() => act('stop', singleTask.run.id)}
-                            >
-                              <Square size={11} fill="currentColor" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon"
-                            aria-label="Current tasks"
-                            title="Current tasks"
-                            aria-haspopup="dialog"
-                            onClick={() => showTasks(true)}
-                          >
-                            <ListChecks size={15} />
-                          </button>
-                        </div>
-                      )}
-                      {!typing && (m.text || m.attachments?.length) && (
-                        <>
-                          <div className="message-controls">
-                            <Menu.Trigger
-                              handle={quickMenu}
-                              payload={{ message: m, compact: false }}
-                              id={'quick-' + m.id}
-                              className="icon"
-                              title="React"
-                              aria-label="React"
-                            >
-                              <SmilePlus size={15} />
-                            </Menu.Trigger>
-                            <button
-                              className="icon"
-                              disabled={!canReply(m) || pending}
-                              title="Reply"
-                              aria-label="Reply"
-                              onClick={() => changeReply(m.id)}
-                            >
-                              <Reply size={15} />
-                            </button>
-                            <Menu.Trigger
-                              handle={quickMenu}
-                              payload={{ message: m, compact: true }}
-                              className="icon"
-                              title="More"
-                              aria-label="More message options"
-                            >
-                              {copyId === m.id ? <Check size={15} /> : <MoreHorizontal size={15} />}
-                            </Menu.Trigger>
-                          </div>
-                          <Menu.Trigger
-                            handle={messageMenu}
-                            payload={m}
-                            onPointerDownCapture={(e) => {
-                              selectedText.current = {
-                                id: m.id,
-                                initial: selectedPassage(e.currentTarget, m),
-                              }
-                            }}
-                            className="icon message-tools"
-                            id={'tools-' + m.id}
-                            title="Message actions"
-                            aria-label={copyId === m.id ? 'Copied' : 'Message actions'}
-                          >
-                            {copyId === m.id ? <Check size={16} /> : <Settings2 size={16} />}
-                          </Menu.Trigger>
-                        </>
-                      )}
-                    </article>
-                    {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (
-                      <div className="recall-status">
-                        <EyeOff size={13} />
-                        {run.retiredSource
-                          ? 'Earlier shared content stays out of recall'
-                          : 'A source exchange is excluded from recall'}
-                        {excludedSource && excludedSource.threadId === thread.id && (
-                          <button onClick={() => select(thread.id, { id: excludedSource.id })}>
-                            Show source
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {lastInRun.get(m.runId) === m.id && run?.excluded && (
-                      <div className="recall-status" role="status">
-                        <EyeOff size={13} /> Exchange excluded from recall
-                        {!run.retiredSource && ['done', 'stopped', 'error'].includes(run.status) && (
-                          <button onClick={() => act('setRecall', m.runId, false)}>Restore</button>
-                        )}
-                      </div>
-                    )}
-                    {lastInRun.get(m.runId) === m.id &&
-                      [...(related.get(m.runId) ?? [])].map((id) => (
-                        <button className="handoff" key={id} onClick={() => select(id)}>
-                          <Users size={14} />
-                          Open {state.threads.find((t) => t.id === id)?.title}
-                          <ChevronRight size={14} />
-                        </button>
-                      ))}
-                  </div>
+                  <Turn
+                    key={m.id}
+                    message={m}
+                    before={before}
+                    day={day}
+                    cont={cont}
+                    run={run}
+                    bots={state.bots}
+                    providers={state.providers}
+                    group={thread.group}
+                    threadId={thread.id}
+                    outsider={!!m.botId && !thread.botIds.includes(m.botId)}
+                    connected={connected}
+                    request={requests.get(m.runId)}
+                    excludedSource={run?.blockedBy ? requests.get(run.blockedBy) : undefined}
+                    original={!m.botId && run?.revisionOf ? requests.get(run.revisionOf) : undefined}
+                    quotedSource={canReply(source) ? source : undefined}
+                    evidence={m.context?.map((id) => byId.get(id)).filter((row) => !!row)}
+                    answer={
+                      m.clarification?.answeredBy ? requests.get(m.clarification.answeredBy)?.text : undefined
+                    }
+                    related={
+                      last
+                        ? [...(related.get(m.runId) ?? [])]
+                            .map((id) => state.threads.find((t) => t.id === id))
+                            .filter((t) => !!t)
+                        : undefined
+                    }
+                    last={last}
+                    again={again}
+                    resendBusy={again && resendBusy}
+                    focus={selected ? focus : undefined}
+                    anchor={selected ? focusedMessage : undefined}
+                    expanded={inlinePages.has(m.id)}
+                    reacting={reactionId === m.id}
+                    copied={copyId === m.id}
+                    tools={inlineTask?.id === m.id ? (singleTask?.run.id ?? '') : undefined}
+                    pending={pending}
+                    quiet={!listening && !voicePrompt}
+                    appsBusy={!!m.appRequest && appsBusy}
+                    quickMenu={quickMenu}
+                    messageMenu={messageMenu}
+                    on={turnHandlers}
+                  />
                 )
               })}
               {end < rows.length && (
@@ -2626,6 +2241,24 @@ export function Chat({
                   Later messages
                 </button>
               )}
+              {end === rows.length &&
+                leaving.map((row, i) => (
+                  <OutboundTurn
+                    key={row.key}
+                    row={row}
+                    before={i ? undefined : latest}
+                    follows={!!i}
+                    bots={state.bots}
+                    quoted={
+                      row.draft.replyTo && canReply(byId.get(row.draft.replyTo))
+                        ? byId.get(row.draft.replyTo)
+                        : undefined
+                    }
+                    open={(id) => select(thread.id, { id })}
+                    retry={() => outbox.retry(row.key, state.csrf, action)}
+                    edit={() => editUnsent(row.key)}
+                  />
+                ))}
             </div>
           )}
         </div>
@@ -2895,7 +2528,7 @@ export function Chat({
               <button
                 className="rg-reminder"
                 type="button"
-                disabled={pending || listening || voicePrompt}
+                disabled={pending || !!leaving.length || listening || voicePrompt}
                 onClick={() => setQuestionId(reminder.id)}
               >
                 <span>Still needs an answer</span>
@@ -2975,16 +2608,7 @@ export function Chat({
               thread={thread}
               occupied={!!text || !!files.length || !!replyTo || pending || listening || voicePrompt}
               apply={(saved, quiet) => {
-                skipAutomaticSkills(!!saved.skipSkills)
-                setText(saved.text)
-                setFiles(saved.files || [])
-                setReplyTo(saved.replyTo)
-                setQuoteRange(saved.quoteRange)
-                choose(saved.target)
-                setModel(saved.model)
-                setComparison(saved.comparison)
-                outgoing.current = saved.outgoing
-                setError('')
+                place(saved)
                 // A draft put back on arrival must not pull focus or a keyboard.
                 if (!quiet) requestAnimationFrame(() => field.current?.focus())
               }}
@@ -3093,7 +2717,13 @@ export function Chat({
             {replyTo && (
               <div className="reply-draft" role="group" aria-label="Reply reference">
                 <Reply size={16} />
-                {quote(replyTo, true, quoteRange)}
+                <Quote
+                  source={unavailable ? undefined : byId.get(replyTo)}
+                  composing
+                  range={quoteRange}
+                  bots={state.bots}
+                  open={(id) => select(thread.id, { id })}
+                />
                 {quoteRange && !unavailable && (
                   <button
                     type="button"

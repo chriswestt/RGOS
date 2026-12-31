@@ -146,7 +146,10 @@ try {
     if (request.method() === 'POST') posts.push(new URL(request.url()).pathname)
     return route.continue()
   })
-  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('pageerror', (e) => {
+    // WebKit reports a state read that a reload cut short. The app catches it.
+    if (!e.message.endsWith('/api/state due to access control checks.')) errors.push(e.message)
+  })
   p.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text().slice(0, 200))
   })

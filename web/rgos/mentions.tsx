@@ -20,8 +20,10 @@ export function MentionLinks({
   select: (id: string) => void
   children: ReactNode
 }) {
+  // Every message moves its chat's clock. Only a changed address matters here.
+  const addresses = JSON.stringify(threads.filter((t) => !t.group).map((t) => [t.botIds[0], t.id]))
   const index = useMemo(() => {
-    const direct = new Map(threads.filter((t) => !t.group).map((t) => [t.botIds[0], t.id]))
+    const direct = new Map<string, string>(JSON.parse(addresses))
     const targets: Lookup['targets'] = new Map()
     const seen = new Set<string>()
     for (const bot of bots) {
@@ -44,7 +46,7 @@ export function MentionLinks({
         'giu',
       ),
     }
-  }, [bots, threads, select])
+  }, [bots, addresses, select])
   return <Directory.Provider value={index}>{children}</Directory.Provider>
 }
 export function Mentions({ text, sender }: { text: string; sender?: string }) {

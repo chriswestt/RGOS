@@ -131,7 +131,9 @@ export function DraftNotice({
     return () => clearTimeout(timeout)
   }, [note])
   const active = state.active.get(id)
-  const copies = state.copies.filter((s) => s.thread === id && active?.id !== s.id)
+  // Leave out this tab's own copies, including a message that is being sent.
+  const mine = new Set([...state.active.values()].map((slot) => slot.id))
+  const copies = state.copies.filter((s) => s.thread === id && !mine.has(s.id))
   const saving = state.saving.has(id)
   // Persist every edit immediately. Only replace the last saved status if
   // storage is actually slow, so typing doesn't flash or announce a spinner.

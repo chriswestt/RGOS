@@ -139,6 +139,7 @@ export function RosterList({
   current,
   last,
   unread,
+  unsent,
   select,
   editBot,
   deleteBot,
@@ -150,6 +151,7 @@ export function RosterList({
   current?: string
   last: Map<string, Message>
   unread: ReadonlySet<string>
+  unsent: ReadonlySet<string>
   select: (id: string) => void
   editBot: (id: string) => void
   deleteBot: (bot: { id: string; name: string }) => void
@@ -220,7 +222,9 @@ export function RosterList({
     const m = last.get(t.id)
     const { running, queued, waiting, description: activity } = ongoing(t.id)
     const paused = !running && !queued && !!waiting
-    const failed = !activity && m?.status === 'error'
+    // A message that never left matters more than the state of earlier work.
+    const stuck = unsent.has(t.id)
+    const failed = stuck || (!activity && m?.status === 'error')
     const pinned = placement[t.id] === 'pinned'
     const concealed = placement[t.id] === 'hidden'
     const previous = rows[i - 1]
@@ -230,7 +234,7 @@ export function RosterList({
       previous &&
       !pinned &&
       (placement[previous.id] === 'pinned' || (!expanded && previous.group !== t.group))
-    const status = failed ? 'Failed' : activity
+    const status = stuck ? 'Message not sent' : failed ? 'Failed' : activity
     const description = [concealed && 'Hidden', pinned && 'Pinned', status, unread.has(t.id) && 'Unread']
       .filter(Boolean)
       .join(' · ')
@@ -243,7 +247,7 @@ export function RosterList({
             handle={peek}
             payload={t}
             disabled={expanded}
-            delay={180}
+            delay={0}
             {...press}
             id={'roster-chat-' + t.id}
             data-trigger={trigger}
@@ -259,16 +263,16 @@ export function RosterList({
             <span className="portrait">
               <Portrait thread={t} bots={state.bots} size={expanded ? 36 : 30} />
               {pinned && <Pin className="pinned" size={15} />}
-              {running && <i aria-label="Working" className="busy-ring" />}
-              {!running && !!queued && <Clock3 size={16} className="queued" aria-hidden />}
-              {paused && <Pause size={16} className="paused" />}
+              {running && !stuck && <i aria-label="Working" className="busy-ring" />}
+              {!running && !!queued && !stuck && <Clock3 size={16} className="queued" aria-hidden />}
+              {paused && !stuck && <Pause size={16} className="paused" />}
               {failed && <CircleAlert size={16} className="failed" />}
               {!expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
             </span>
             {expanded && (
               <span className="rail-text">
                 <strong>{t.title}</strong>
-                <Preview message={m} thread={t} running={running} status={status} />
+                <Preview message={m} thread={t} running={running && !stuck} status={status} />
               </span>
             )}
             {expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}

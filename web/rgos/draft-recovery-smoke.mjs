@@ -247,9 +247,15 @@ try {
     },
     { times: 1 },
   )
+  // Keep the window from settling this itself, as if it lost its connection.
+  const receipts = (r) => (r.request().postDataJSON().action === 'check' ? r.abort() : r.continue())
+  await page.route('**/api/draft-recovery', receipts)
   await button('Send').click()
-  await expect(page.locator('.compose-error')).toBeVisible()
-  await saved()
+  await expect(page.locator('.out-failed')).toBeVisible()
+  await expect(field).toHaveValue('')
+  await count(1)
+  await page.unroute('**/api/draft-recovery', receipts)
+  checks.length = 0
   // The worker has the message. The receipt check keeps it out of the composer.
   await page.reload()
   await expect(page.getByText('Already sent. Check this chat for the original message.')).toBeVisible()
@@ -261,8 +267,8 @@ try {
   await field.fill(retry)
   await page.route('**/api/action', (r) => r.abort(), { times: 1 })
   await button('Send').click()
-  await expect(page.locator('.compose-error')).toBeVisible()
-  await saved()
+  await expect(page.locator('.out-failed')).toBeVisible()
+  await count(1)
   await page.reload()
   await expect(field).toHaveValue(retry)
   assert.equal(sends.length, 3)

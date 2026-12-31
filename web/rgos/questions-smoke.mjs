@@ -178,6 +178,8 @@ try {
   await page.goto(origin + '/n/' + threadId)
   await expect(button('View answers')).toBeVisible()
   await expect(dialog).toHaveCount(0)
+  // The saved draft is put back after a reload. Type only once it is there.
+  await expect(composer).toHaveValue('Keep this draft')
   await send('Make a second cut')
   await composer.fill('Working in the composer')
   gates[2].resolve(fixture)
