@@ -1,6 +1,7 @@
 import { Clock3 } from 'lucide-react'
 import { names, type Bot, type Message } from './client'
 import { useLiveAnswer } from './live-answer'
+import { Avatar } from './marks'
 import './progress.css'
 
 export function progressCopy(progress: Message['progress']) {
@@ -46,6 +47,7 @@ export function Working({ message, bot, inspect }: { message: Message; bot?: Bot
       aria-label="View task activity"
       aria-description={[bot?.name, label, model].filter(Boolean).join(' · ')}
     >
+      {!queued && bot && <Avatar bot={bot} size={26} />}
       {queued ? (
         <Clock3 size={14} aria-hidden="true" />
       ) : (
