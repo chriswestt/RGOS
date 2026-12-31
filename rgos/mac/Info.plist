@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>RGOS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>RGOS.icns</string>
-  <key>CFBundleShortVersionString</key><string>1.54</string>
-  <key>CFBundleVersion</key><string>55</string>
+  <key>CFBundleShortVersionString</key><string>1.55</string>
+  <key>CFBundleVersion</key><string>56</string>
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>RGOS uses your microphone for voice messages and calls you start.</string>
