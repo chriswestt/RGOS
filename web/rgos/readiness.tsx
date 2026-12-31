@@ -146,7 +146,11 @@ function Report({ state, go }: { state: Snapshot; go: Props['go'] }) {
   const holds = models.some((id) => state.providers[id]?.quotaHold)
   const orgo = results['computer/setup']
   const board = results['team-tasks']
-  const inputs = typeof Recognition === 'function' && window.isSecureContext
+  const speech = typeof Recognition === 'function' && window.isSecureContext
+  const recording =
+    window.isSecureContext &&
+    typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+    typeof window.MediaRecorder === 'function'
   return (
     <div className="rd-report">
       <div className="rd-owner">
@@ -285,8 +289,15 @@ function Report({ state, go }: { state: Snapshot; go: Props['go'] }) {
         >
           {results.ocr?.available === false ? 'Use the Mac app with the Vision text reader.' : null}
         </Item>
-        <Item title="Voice input" present={inputs} on="Browser support" off="Unavailable">
-          Voice mode also needs a local voice and microphone permission. No microphone test runs here.
+        <Item title="Voice notes" present={recording} on="Browser support" off="Unavailable">
+          Recording needs microphone permission. This check leaves the microphone off.
+        </Item>
+        <Item title="Dictation and calls" present={speech} on="Browser support" off="Unavailable">
+          {speech
+            ? 'Speech recognition needs permission. Choose text replies if no local voice is available.'
+            : recording
+              ? 'You can still record a voice note and type a transcript.'
+              : 'Use a browser with speech recognition over HTTPS or localhost.'}
         </Item>
       </Group>
       <Group name="Phone and alerts">

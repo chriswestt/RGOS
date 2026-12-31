@@ -53,6 +53,25 @@ const suggested = {
 const handback =
   'I’ve handed the computer back. Continue the original task from my update. Ask to review a screen if you need visual evidence.'
 
+// Keep the proof from a confirmed pause in this page only. A panel dismissal
+// should not force handback to regain control. Never put it in browser storage,
+// a URL or a GET response. The worker still checks the session and revision.
+const privateControls = new Map<string, { csrf: string; id: string; revision: string; proof: string }>()
+function retainControl(desktop: Desktop, csrf: string): Desktop {
+  const { botId, id, revision, takeover } = desktop
+  const saved = privateControls.get(botId)
+  if (desktop.paused && desktop.connected && id) {
+    if (takeover) {
+      privateControls.set(botId, { csrf, id, revision, proof: takeover })
+      return desktop
+    }
+    if (saved && saved.csrf === csrf && saved.id === id && saved.revision === revision)
+      return { ...desktop, takeover: saved.proof }
+  }
+  privateControls.delete(botId)
+  return desktop
+}
+
 // Catch common accidental pastes locally, before the hand-back or chat POST.
 // This isn't a guarantee that arbitrary text contains no private information.
 function resemblesLogin(text: string) {
@@ -191,13 +210,13 @@ export default function BotComputer({
     const controller = new AbortController()
     request<Desktop>(endpoint, undefined, undefined, controller.signal)
       .then((d) => {
-        if (!controller.signal.aborted) setDesktop(d)
+        if (!controller.signal.aborted) setDesktop(retainControl(d, state.csrf))
       })
       .catch((e) => {
         if (!controller.signal.aborted) report(failure(e))
       })
     return () => controller.abort()
-  }, [endpoint, refresh])
+  }, [endpoint, refresh, state.csrf])
   useEffect(() => {
     if (operation || (notice && !desktop?.paused) || problem) detail.current?.focus()
   }, [operation, notice, problem, desktop?.paused])
@@ -237,7 +256,7 @@ export default function BotComputer({
     let applied = false
     try {
       const next = await request<Desktop>(api, payload, state.csrf)
-      setDesktop(next)
+      setDesktop(retainControl(next, state.csrf))
       if (operation === 'pause' || operation === 'resume') showLogin(false)
       applied = true
       begin()

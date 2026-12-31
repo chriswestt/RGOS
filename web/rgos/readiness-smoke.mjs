@@ -97,18 +97,26 @@ try {
   page.setDefaultTimeout(6500)
   page.on('pageerror', (e) => errors.push(e.message))
   await page.addInitScript(() => {
+    // Recording and speech recognition can be available independently.
+    const speechOnly = sessionStorage.getItem('test-speech-only') === '1'
+    Object.defineProperties(window, {
+      SpeechRecognition: { configurable: true, value: undefined },
+      webkitSpeechRecognition: { configurable: true, value: speechOnly ? class {} : undefined },
+      MediaRecorder: { configurable: true, value: speechOnly ? undefined : class {} },
+    })
     if (typeof Notification === 'function')
       Object.defineProperty(Notification, 'requestPermission', {
         value: () => {
           throw Error('Unexpected notification prompt')
         },
       })
-    if (navigator.mediaDevices)
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
-        value: () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia() {
           throw Error('Unexpected microphone prompt')
         },
-      })
+      },
+    })
   })
   await page.context().route('**/*', async (route) => {
     const req = route.request(),
@@ -193,6 +201,8 @@ try {
   await expect(row('Video from scenes')).toHaveCount(0)
   await expect(row('Image Playground')).toContainText('Styles detected')
   await expect(row('Document scan')).toContainText('Reader installed')
+  await expect(row('Voice notes')).toContainText('Browser support')
+  await expect(row('Dictation and calls')).toContainText('Unavailable')
   await expect(row('iPhone sharing')).toContainText('Sharing active')
   await expect(row('Mac alert support')).toContainText('Available')
   await capture('desktop')
@@ -225,12 +235,15 @@ try {
   await button('Close', panel('Permissions')).tap()
   remote = true
   await page.emulateMedia({ colorScheme: 'light' })
+  await page.evaluate(() => sessionStorage.setItem('test-speech-only', '1'))
   await page.evaluate(() => localStorage.setItem('rgos.preferences.v1', JSON.stringify({ theme: 'light' })))
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await settings()
   await check()
   await expect(row('Access')).toContainText('Paired device')
+  await expect(row('Voice notes')).toContainText('Unavailable')
+  await expect(row('Dictation and calls')).toContainText('Browser support')
   await expect(row('Host storage')).toContainText('32.0 GiB free')
   await expect(row('iPhone sharing')).toContainText('Paired')
   await expect(row('Mac alert support')).toHaveCount(0)

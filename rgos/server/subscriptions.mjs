@@ -66,6 +66,7 @@ function readSelections(directory, path) {
       const entry = data?.[id]
       if (entry?.enabled === true && validModelId(id, entry.model))
         saved[id] = { enabled: true, model: needsModel(id) ? entry.model : '' }
+      else if (entry?.enabled === false && Object.hasOwn(browserClients, id)) saved[id] = { enabled: false }
     }
   } catch {
     return {}
@@ -166,9 +167,6 @@ export function createSubscriptions({
   const root = join(directory, 'profiles')
   const canLaunch = platform === 'darwin' && !remote
   let saved = readSelections(directory, file)
-  // Keep account switching intact when the owner closes the card, reopens
-  // it in another tab or cancels and comes back during this worker session.
-  const disconnected = new Set()
   let changing = false
   let flow
   let closed = false
@@ -232,11 +230,12 @@ export function createSubscriptions({
       (saved[id]?.enabled ?? false) !== (selection?.enabled ?? false) || saved[id]?.model !== selection?.model
     const next = { ...saved }
     if (selection) next[id] = selection
+    // The official client retains its old login after disconnect. Keep a
+    // disabled marker until a replacement is verified, even across restarts.
+    else if (saved[id] && Object.hasOwn(browserClients, id)) next[id] = { enabled: false }
     else delete next[id]
     saveSelections(directory, file, next)
     saved = next
-    if (selection) disconnected.delete(id)
-    else if (changed) disconnected.add(id)
     plans.clear(id)
     if (changed) onAccountChange(id)
   }
@@ -348,7 +347,7 @@ export function createSubscriptions({
     if (action === 'connect') {
       if (!canLaunch || !['chatgpt', 'claude'].includes(id))
         throw issue('Start sign-in on the Mac running RGOS.')
-      if (saved[id])
+      if (saved[id]?.enabled)
         throw issue('This subscription is already enabled. Check the connection before signing in again.')
       if (busyPhase(flow) && flow.provider === id) return {}
     }
@@ -386,7 +385,7 @@ export function createSubscriptions({
     if (profile.env.CODEX_HOME) privateDirectory(profile.env.CODEX_HOME, true)
     if (action === 'connect') {
       if (closed) throw issue('The RGOS host is restarting.')
-      void browserSignIn(id, profile, request.fresh === true || disconnected.has(id))
+      void browserSignIn(id, profile, request.fresh === true || saved[id]?.enabled === false)
       return {}
     }
     if (action === 'enable') {
@@ -405,7 +404,7 @@ export function createSubscriptions({
         message: 'Sign-in verified. This provider is enabled for future tasks.',
       }
     }
-    if (saved[id]) throw issue('Disable this connection before signing in with another account.')
+    if (saved[id]?.enabled) throw issue('Disable this connection before signing in with another account.')
     const command = signInCommand(profile, method)
     if (action === 'prepare')
       return {

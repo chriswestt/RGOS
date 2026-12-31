@@ -267,6 +267,14 @@ try {
   const paused = await computer.botStatus(botId)
   assert(paused.paused && paused.taskId && !paused.takeover)
   await snap('computer-live-paused')
+  // Closing a panel must not strand the owner during login. Reopening in
+  // this page still requires a click, with no screen or chat request before it.
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+  await click('Bot computer')
+  await expect(button('Open private control')).toBeVisible()
+  assert.equal(host.clients.size, 0)
+  assert.equal(screens.length, 1)
+  assert.equal((await computer.botStatus(botId)).revision, paused.revision)
   await click('Open private control')
   await expect(page.getByText('You have control', { exact: true })).toBeVisible()
   await firstFrame()

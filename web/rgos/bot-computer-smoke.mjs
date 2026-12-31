@@ -372,6 +372,8 @@ try {
   await page.setViewportSize({ width: 360, height: 740 })
   await btn('Review Google Drive visit').click()
   await expect(btn('Hand back')).toBeVisible()
+  // A new document has no proof from the old confirmation.
+  await expect(btn('Open private control')).toHaveCount(0)
   await check('private-phone')
   await btn('Hand back').click()
   await dialog.getByLabel('Continue this task with Arlo').check()

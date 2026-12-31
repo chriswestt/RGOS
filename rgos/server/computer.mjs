@@ -69,6 +69,18 @@ async function readOrgo(fetchImpl, key, path, image = false, launch) {
   return bytes
 }
 
+// Check the entire label before truncating. Otherwise a credential near the
+// end of a long label can still disclose its prefix in the desktop picker.
+function computerLabel(record, key, limit) {
+  if (typeof record.name !== 'string') return
+  const label = record.name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+  if (!label || /sk_|bearer|https?:|password|token/i.test(label)) return
+  for (const secret of [key, record.vnc_password, record.desktop_api_token]) {
+    if (typeof secret === 'string' && secret && label.includes(secret)) return
+  }
+  return label.slice(0, limit)
+}
+
 function summary(record) {
   if (
     typeof record?.id !== 'string' ||
@@ -78,7 +90,7 @@ function summary(record) {
     record.lock
   )
     return null
-  const info = { state: record.status }
+  const info = { state: record.asleep && record.status === 'running' ? 'suspended' : record.status }
   const disk = record.disk_size_gb ?? record.instance_details?.disk_size_gb
   if (size(disk)) info.diskGB = disk
   if (size(record.ram)) info.ramGB = record.ram
@@ -98,24 +110,10 @@ export function createComputer({ key, id, fetchImpl = globalThis.fetch }) {
     const record = await read('')
     const info = summary(record)
     if (!info || record.id.toLowerCase() !== id.toLowerCase()) throw Error('Computer unavailable')
-    if (record.asleep && info.state === 'running') info.state = 'suspended'
     if (bot) {
       if (['linux', 'windows', 'android', 'macos', 'ios'].includes(record.os)) info.os = record.os
-      const label =
-        typeof record.name === 'string'
-          ? record.name
-              .replace(/[\p{Cc}\p{Cf}]/gu, '')
-              .trim()
-              .slice(0, 80)
-          : ''
-      if (
-        label &&
-        !/sk_|bearer|https?:|password|token/i.test(label) &&
-        ![key, record.vnc_password, record.desktop_api_token].some(
-          (secret) => secret && label.includes(secret),
-        )
-      )
-        info.name = label
+      const label = computerLabel(record, key, 80)
+      if (label) info.name = label
       info.canVisit =
         info.os === 'linux' && info.state === 'running' && record.permissions?.canWrite !== false
     }
@@ -207,13 +205,7 @@ async function listComputers(fetchImpl, key) {
     for (const record of workspace.desktops) {
       const info = summary(record)
       if (!info || info.state === 'deleted') continue
-      const name =
-        typeof record.name === 'string' && !record.name.includes(key)
-          ? record.name
-              .replace(/[\p{Cc}\p{Cf}]/gu, '')
-              .trim()
-              .slice(0, 100)
-          : ''
+      const name = computerLabel(record, key, 100)
       computers.push({ id: record.id, name: name || 'Orgo computer', ...info })
     }
   }

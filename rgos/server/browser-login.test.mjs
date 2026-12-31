@@ -64,7 +64,7 @@ async function setup(t, options = {}) {
     // Simulate an external client that can return late even after cancellation.
     await request.promise
   }
-  const service = createSubscriptions({
+  const settings = {
     directory,
     platform: 'darwin',
     onAccountChange: (id) => changes.push(id),
@@ -72,7 +72,8 @@ async function setup(t, options = {}) {
     open: async (url) => opened.push(url),
     ...options,
     host,
-  })
+  }
+  let service = createSubscriptions(settings)
   t.after(() => service.close())
   const action = async (request) => safe(await service.action(request))
   const status = async () => safe(await service.status())
@@ -95,7 +96,13 @@ async function setup(t, options = {}) {
     home,
     mark,
     attempts,
-    service,
+    get service() {
+      return service
+    },
+    restart() {
+      service.close()
+      service = createSubscriptions(settings)
+    },
     action,
     status,
     until,
@@ -104,6 +111,34 @@ async function setup(t, options = {}) {
 }
 
 for (const id of ['chatgpt', 'claude']) {
+  test(
+    id + ' keeps a requested account switch across worker restarts without reusing the old login',
+    async (t) => {
+      const f = await setup(t)
+      await f.mark(id, 'ok')
+      await f.action(connect(id))
+      await f.until('connected')
+      await f.action({ action: 'disable', provider: id })
+      f.restart()
+      assert.equal(enabled(await f.status(), id), false)
+      await f.action(connect(id))
+      assert.equal(f.logins.length, 1, 'must open fresh sign-in even if the old profile is still valid')
+      await f.action(cancel((await f.until('browser')).signIn))
+      f.restart()
+      await f.action(connect(id))
+      assert.equal(enabled(await f.until('browser'), id), false)
+      assert.equal((await f.attempts(id)).length, 1)
+      assert.deepEqual(JSON.parse(await readFile(f.saved, 'utf8')), { [id]: { enabled: false } })
+      assert.equal((await stat(f.saved)).mode & 0o777, 0o600)
+      f.logins[1].resolve()
+      await f.until('connected')
+      f.restart()
+      assert.equal(enabled(await f.status(), id), true)
+      assert.equal((await f.attempts(id)).length, 2)
+      assert.deepEqual(f.changes, [id, id, id])
+    },
+  )
+
   test(id + ' host sign-in checks, waits, verifies and persists only once', async (t) => {
     const f = await setup(t)
     const start = await f.action(connect(id))

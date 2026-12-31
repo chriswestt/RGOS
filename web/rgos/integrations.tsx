@@ -449,9 +449,14 @@ export function Integrations({
       }
     }
   }
+  // Opening a local match or refreshing Directory must not silently send
+  // the search to Composio. The owner can explicitly switch to All apps.
   const openDirectory = useEffectEvent((signal: AbortSignal) =>
-    load(initialSearch, initialConnected, undefined, signal),
+    load(initialSearch, initialConnected, undefined, signal, initialApp?.status === 'catalog'),
   )
+  function reload(search: string) {
+    return load(search, connected, undefined, undefined, offline && !connected)
+  }
   useEffect(() => {
     const controller = new AbortController()
     queueMicrotask(() => {
@@ -512,7 +517,7 @@ export function Integrations({
                 busy={busy}
                 retry={() => {
                   setSelected(undefined)
-                  void load(term, false)
+                  void load(term, false, undefined, undefined, !!term)
                 }}
               />
             )}
@@ -547,7 +552,7 @@ export function Integrations({
                   aria-label="Refresh apps"
                   title="Refresh apps"
                   disabled={busy}
-                  onClick={() => load(term, connected)}
+                  onClick={() => reload(term)}
                 >
                   <RefreshCw size={16} />
                 </button>
@@ -567,7 +572,7 @@ export function Integrations({
                   className="ca-search"
                   onSubmit={(e) => {
                     e.preventDefault()
-                    if (!busy) void load(query.trim(), connected, undefined, undefined, offline && !connected)
+                    if (!busy) void reload(query.trim())
                   }}
                 >
                   <Search size={16} />
@@ -618,7 +623,7 @@ export function Integrations({
                         native={directory?.nativeSetup}
                         csrf={csrf}
                         busy={busy}
-                        retry={() => void load(term, connected)}
+                        retry={() => void load(term, connected, undefined, undefined, !!term)}
                       />
                     )}
                   </>
@@ -665,7 +670,7 @@ export function Integrations({
                       className="pill"
                       onClick={() => {
                         setQuery('')
-                        void load('', false)
+                        void load('', false, undefined, undefined, offline && !connected)
                       }}
                     >
                       Show all apps

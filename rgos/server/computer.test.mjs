@@ -246,6 +246,32 @@ test('explicit list reads only Orgo workspaces, hides private records and never 
   assert.deepEqual(await app.status(), noMachine)
 })
 
+test('the Orgo picker and bot details hide credentials before shortening computer names', async (t) => {
+  const desktop = { ...record, asleep: true, desktop_api_token: 'synthetic-desktop-credential' }
+  const names = [
+    'Desk ' + desktop.vnc_password,
+    'x'.repeat(74) + desktop.desktop_api_token,
+    'x'.repeat(96) + desktop.vnc_password,
+    'Desk ' + localKey,
+    'Desk https://example.invalid/',
+    'Desk pri\u200bvate',
+    'Desk sk_example',
+  ]
+  const { open } = localConnection(t, () =>
+    Response.json({ workspaces: [{ desktops: names.map((name) => ({ ...desktop, name })) }] }),
+  )
+  const result = await open().action({ action: 'list', key: localKey })
+  assert(result.computers.every((row) => row.state === 'suspended'))
+  assert.deepEqual(
+    result.computers.map((row) => row.name),
+    names.map(() => 'Orgo computer'),
+  )
+  for (const name of names) {
+    const c = fixture(() => Response.json({ ...desktop, name }), { key: localKey })
+    assert.equal((await c.details(true)).name, undefined)
+  }
+})
+
 test('verified web connections live in memory and expire on worker restart without any disk writes', async (t) => {
   const { open, calls, directory } = localConnection(t, (_url, init) => {
     if (init.headers.Authorization !== 'Bearer ' + localKey) throw Error('private provider response')

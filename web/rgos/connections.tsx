@@ -112,7 +112,8 @@ export function Connections({
     start === 'bland_ai' || start === 'recallai' ? 'integrations' : start,
   )
   const [selectedApp, selectApp] = useState<Toolkit>()
-  const [appCount, setAppCount] = useState<number>()
+  const [directory, setDirectory] = useState<{ catalog?: { total: number }; csrf?: string }>()
+  const appCount = directory?.catalog?.total
   const [filter, setFilter] = useState(0)
   const [query, search] = useState(
     start === 'bland_ai' ? 'Bland AI' : start === 'recallai' ? 'Recall.ai' : '',
@@ -129,9 +130,6 @@ export function Connections({
     load()
   }
   function load() {
-    void request<{ catalog?: { total: number } }>('/api/integrations')
-      .then((data) => setAppCount(data.catalog?.total))
-      .catch(() => {})
     void Promise.all([
       request<Accounts>('/api/subscriptions')
         .then(setAccounts)
@@ -142,6 +140,23 @@ export function Connections({
     ]).finally(() => check(false))
   }
   useEffect(load, [])
+  // Saving a Mac connection restarts the worker. Refresh the local catalog
+  // token when returning to search, even before the next state update.
+  useEffect(() => {
+    if (page) return
+    const controller = new AbortController()
+    void request<{ catalog?: { total: number }; csrf?: string }>(
+      '/api/integrations',
+      undefined,
+      undefined,
+      controller.signal,
+    )
+      .then((data) => {
+        if (!controller.signal.aborted) setDirectory(data)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [page, state.csrf])
   const ticket = pending(account?.signIn) ? account?.signIn?.ticket : undefined
   const [delayed, setDelayed] = useState(false)
   useEffect(() => {
@@ -336,7 +351,7 @@ export function Connections({
               })}
               {filter === 0 && !!appCount && (
                 <AppMatches
-                  csrf={state.csrf}
+                  csrf={directory?.csrf ?? state.csrf}
                   query={appQuery}
                   open={(app) => {
                     selectApp(app)
