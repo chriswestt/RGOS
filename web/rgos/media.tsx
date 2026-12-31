@@ -423,8 +423,9 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
   const [open, set] = useState(false)
   const url = '/api/attachments/' + item.id
   const photo = item.type.startsWith('image/')
+  const document = !/^(image|audio|video)\//.test(item.type)
   return (
-    <div className="shared-file">
+    <div className={document ? 'shared-file shared-document' : 'shared-file'}>
       {photo && (
         <button
           className="shared-photo"
@@ -449,7 +450,7 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
           aria-label={'Open ' + item.name + ' in chat files'}
           title="Open in chat files"
         >
-          <Files size={15} />
+          {document ? <span className="page-glyph" aria-hidden="true" /> : <Files size={15} />}
           <b>{item.name}</b>
           <small>{fileSize(item.size)}</small>
         </button>

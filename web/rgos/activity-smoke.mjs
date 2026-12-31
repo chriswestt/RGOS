@@ -76,9 +76,7 @@ try {
   const first = await send('Polish the launch video')
   await expect.poll(() => runtime.taskDetails(first.runId).status).toBe('done')
   const url = origin + '/n/' + a.threadId
-  browser = useWebKit
-    ? await webkit.launch({ headless: true })
-    : await chromium.launch({ headless: true })
+  browser = useWebKit ? await webkit.launch({ headless: true }) : await chromium.launch({ headless: true })
   const page = await browser.newPage({
     viewport: { width: 1260, height: 800 },
     serviceWorkers: 'block',
@@ -124,7 +122,12 @@ try {
   }
   await page.goto(url)
   await field.fill('Keep this draft')
-  await article.last().locator('button.receipt').click()
+  const routes = page.locator('.message-route')
+  await expect(routes.filter({ hasText: 'Nova' }).first()).toContainText('Message from')
+  await expect(routes.filter({ hasText: 'Nova' }).first()).toContainText('to')
+  if (process.env.RGOS_SCREENSHOTS)
+    await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/private-handoff.png' })
+  await menu(article.last(), 'Task activity')
   await expect(dialog).toContainText('Temporarily unavailable.')
   await btn('Retry', dialog).click()
   await expect(dialog).toContainText('Usage limit')

@@ -84,7 +84,7 @@ import { Mentions, MentionLinks } from './mentions'
 import { scheduleSuggestion, type Suggestion } from './schedule'
 import { PassagePicker, normalizedText, selectedPassage } from './passage'
 import { CompareSetup, CompareAnswers, CompareDraft } from './compare'
-import { PendingFiles, SharedFiles, uploadFiles, Recorder, type PendingFile } from './media'
+import { fileSize, PendingFiles, SharedFiles, uploadFiles, Recorder, type PendingFile } from './media'
 import { Sketch } from './sketch'
 import { isPhoto } from './sketch-image'
 import './drop-files.css'
@@ -425,6 +425,7 @@ export function Chat({
   // Mount a small window around the selected message. Search and export still
   // have the complete transcript. Keep the reader's place when prepending.
   const batch = 80
+  const [inlinePages, setInlinePages] = useState(() => new Set<string>())
   const [page, showPage] = useState<{ focus?: MessageFocus; first: number; end?: number }>()
   const anchor = useRef<{ row: Element; top: number } | undefined>(undefined)
   const range = page?.focus === focus ? page : undefined
@@ -494,7 +495,7 @@ export function Chat({
             : 'Original message unavailable'}
         </span>
       )
-    const author = source.botId ? (members.find((bot) => bot.id === source.botId)?.name ?? 'Bot') : 'You'
+    const author = source.botId ? (state.bots.find((bot) => bot.id === source.botId)?.name ?? 'Bot') : 'You'
     return (
       <button
         type="button"
@@ -978,6 +979,14 @@ export function Chat({
     quickStop(currentTasks.working[0], thread.id)
       ? currentTasks.working[0]
       : undefined
+  const inlineTask =
+    !jump &&
+    currentTasks?.working.length === 1 &&
+    !currentTasks.paused.length &&
+    !currentTasks.working[0].run.queued &&
+    visibleRows.at(-1)?.status === 'working'
+      ? visibleRows.at(-1)
+      : undefined
   // Treat an unqualified Stop as a local command only while work is running
   // here. Never redirect a reply, attachment, choice, targeted send or retry.
   const stopCommand =
@@ -1145,8 +1154,11 @@ export function Chat({
     try {
       setError('')
       await action({
-        type: 'confirmBotRemoval', messageId: message.id,
-        botId: target.id, name: target.name, confirmed: true,
+        type: 'confirmBotRemoval',
+        messageId: message.id,
+        botId: target.id,
+        name: target.name,
+        confirmed: true,
       })
     } catch (e) {
       setError(failure(e))
@@ -1916,7 +1928,7 @@ export function Chat({
               )}
               {visibleRows.map((m, i) => {
                 const own = !m.botId
-                const bot = members.find((b) => b.id === m.botId)
+                const bot = state.bots.find((b) => b.id === m.botId)
                 const before = visibleRows[i - 1]
                 const separate =
                   !before ||
@@ -1932,33 +1944,56 @@ export function Chat({
                   ? recipient
                   : (m.provider ?? (summary ? plan?.writer : plan?.answers.find((a) => a.id === m.id)?.model))
                 const cont = before?.botId === m.botId && !separate && m.createdAt - before.createdAt < 180000
+                const detail = plan || (m.route && m.route.length > 1)
+                const typing = m.status === 'working'
+                const peer = state.bots.find((b) => b.id === (m.handoffTo ?? m.handoffFrom))
+                const routed = !!(
+                  peer ||
+                  (bot && (thread.group || !thread.botIds.includes(bot.id))) ||
+                  m.formerBotName ||
+                  (bot && before?.handoffFrom)
+                )
+                const showRoute = !typing && !own && routed && (!cont || !!peer || !!before?.handoffTo)
                 const original = own && run?.revisionOf ? requests.get(run.revisionOf) : undefined
                 const pause = m.status === 'paused' && run?.status === 'paused'
                 const selected = focus?.id === m.id
+                const document = isPage(m) && !m.handoffTo && !m.computer && !m.appRequest
+                const inline = inlinePages.has(m.id) || !!(selected && focus?.pattern)
+                const compact = document && !inline
                 const quoted = own && m.context?.length === 1 ? m.context[0] : undefined
                 const evidence = m.context?.map((id) => byId.get(id)).filter((row) => !!row)
                 return (
-                  <div className={'turn' + (cont ? ' continuation' : '')} key={m.id}>
+                  <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
                     {separate && (
                       <div className="day">
                         {labelDate(m.createdAt)}
                         <span>{clock(m.createdAt)}</span>
                       </div>
                     )}
+                    {showRoute && (
+                      <div className="message-route">
+                        Message from
+                        {bot && <Avatar bot={bot} size={16} />}
+                        <bdi>{bot?.name ?? m.formerBotName ?? 'Bot'}</bdi>
+                        {peer && (
+                          <>
+                            to
+                            <Avatar bot={peer} size={16} />
+                            <bdi>{peer.name}</bdi>
+                          </>
+                        )}
+                      </div>
+                    )}
                     <article
-                      className={own ? 'mine' : 'theirs'}
+                      className={
+                        own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'
+                      }
                       title={clock(m.createdAt)}
                       ref={selected ? focusedMessage : undefined}
                       aria-current={selected ? 'location' : undefined}
                       tabIndex={selected ? -1 : undefined}
                     >
-                      {thread.group && !own && bot && (
-                        <div className="sender">{!cont && <Avatar bot={bot} size={25} />}</div>
-                      )}
                       <div className="bubble">
-                        {(bot || m.formerBotName) && !cont && thread.group && (
-                          <strong className="sender-label">{bot?.name ?? m.formerBotName}</strong>
-                        )}
                         {m.botRemoval && (
                           <button type="button" className="pill" onClick={() => void confirmRemoval(m)}>
                             Delete {m.botRemoval.name}
@@ -1983,11 +2018,11 @@ export function Chat({
                             <ChevronRight size={13} />
                           </button>
                         )}
-                        {provider && (
+                        {provider && !typing && detail && (
                           <button
                             className="receipt"
                             onClick={() => inspect({ id: m.runId })}
-                            title="Task activity"
+                            title={names[provider] + ' · Task activity'}
                             aria-label={
                               m.route && m.route.length > 1
                                 ? 'Models used'
@@ -2039,9 +2074,44 @@ export function Chat({
                             preview={listening || voicePrompt ? undefined : openFiles}
                           />
                         )}
-                        {m.status === 'working' ? (
-                          <Working message={m} bot={bot?.name} inspect={() => inspect({ id: m.runId })} />
-                        ) : (
+                        {document && (
+                          <div className="page-tile">
+                            <button
+                              type="button"
+                              className="chat-page-card"
+                              aria-label={'Open page · ' + pageTitle(m.text)}
+                              title={pageTitle(m.text)}
+                              onClick={() => openPage(m.id)}
+                            >
+                              <span className="page-glyph" aria-hidden="true" />
+                              <span>
+                                <strong dir="auto">{pageTitle(m.text)}</strong>
+                                <small>Page · {fileSize(new Blob([m.text]).size)}</small>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon"
+                              aria-label={inline ? 'Collapse page in chat' : 'Read page in chat'}
+                              title={inline ? 'Collapse page in chat' : 'Read page in chat'}
+                              aria-expanded={inline}
+                              disabled={!!(selected && focus?.pattern)}
+                              onClick={() =>
+                                setInlinePages((old) => {
+                                  const next = new Set(old)
+                                  if (inline) next.delete(m.id)
+                                  else next.add(m.id)
+                                  return next
+                                })
+                              }
+                            >
+                              <ChevronDown size={15} />
+                            </button>
+                          </div>
+                        )}
+                        {typing ? (
+                          <Working message={m} bot={bot} inspect={() => inspect({ id: m.runId })} />
+                        ) : compact ? null : (
                           <div className="msg">
                             {pause && run.retiredSource ? (
                               'This task used an earlier shared source. Stop it and start a new request.'
@@ -2061,7 +2131,11 @@ export function Chat({
                             ) : !own && m.status === 'done' ? (
                               <Answer
                                 sender={m.botId ?? undefined}
-                                text={m.text}
+                                text={
+                                  m.handoffTo && peer && m.text.startsWith('@' + peer.name + ' ') && !selected
+                                    ? m.text.slice(peer.name.length + 2)
+                                    : m.text
+                                }
                                 pattern={selected ? focus?.pattern : undefined}
                               />
                             ) : selected ? (
@@ -2075,21 +2149,6 @@ export function Chat({
                         )}
                         {m.avatarReview && (
                           <ChatAvatar plan={m.avatarReview} id={m.id} action={action} bots={state.bots} />
-                        )}
-                        {isPage(m) && (
-                          <button
-                            type="button"
-                            className="chat-page-card"
-                            aria-label={'Open page · ' + pageTitle(m.text)}
-                            onClick={() => openPage(m.id)}
-                          >
-                            <BookOpenText size={18} />
-                            <span>
-                              <strong>{pageTitle(m.text)}</strong>
-                              <small>Open page</small>
-                            </span>
-                            <ChevronRight size={16} />
-                          </button>
                         )}
                         {m.status === 'done' && (
                           <MessageReactions
@@ -2221,7 +2280,42 @@ export function Chat({
                           </div>
                         )}
                       </div>
-                      {(m.text || m.attachments?.length) && (
+                      {provider && !typing && !detail && (
+                        <button
+                          className="receipt model-detail"
+                          onClick={() => inspect({ id: m.runId })}
+                          title={names[provider] + ' · Task activity'}
+                          aria-label={'Task activity · ' + names[provider]}
+                        >
+                          <ProviderLogo id={provider} size={15} />
+                        </button>
+                      )}
+                      {inlineTask?.id === m.id && (
+                        <div className="typing-tools">
+                          {singleTask && (
+                            <button
+                              type="button"
+                              className="icon"
+                              aria-label="Stop task"
+                              title="Stop task"
+                              onClick={() => act('stop', singleTask.run.id)}
+                            >
+                              <Square size={11} fill="currentColor" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon"
+                            aria-label="Current tasks"
+                            title="Current tasks"
+                            aria-haspopup="dialog"
+                            onClick={() => showTasks(true)}
+                          >
+                            <ListChecks size={15} />
+                          </button>
+                        </div>
+                      )}
+                      {!typing && (m.text || m.attachments?.length) && (
                         <Menu.Trigger
                           handle={messageMenu}
                           payload={m}
@@ -2507,6 +2601,7 @@ export function Chat({
               open={tasksOpen}
               show={showTasks}
               single={singleTask}
+              inline={!!inlineTask}
               group={currentTasks}
               state={state}
               thread={thread}
@@ -2762,7 +2857,13 @@ export function Chat({
             )}
           </div>
           {vault !== undefined && (
-            <SharedVault initial={vault} clearPaste={() => setVault({})} enabled={!!state.vaultEnabled} csrf={state.csrf} close={() => setVault(undefined)} />
+            <SharedVault
+              initial={vault}
+              clearPaste={() => setVault({})}
+              enabled={!!state.vaultEnabled}
+              csrf={state.csrf}
+              close={() => setVault(undefined)}
+            />
           )}
           <form
             className="composer"
@@ -2814,7 +2915,15 @@ export function Chat({
               </Menu.Item>
               {state.browserEnabled && !thread.group && (
                 <Menu.Item
-                  disabled={pending || listening || voicePrompt || !!comparison || !!files.length || !!replyTo || !!text.trim()}
+                  disabled={
+                    pending ||
+                    listening ||
+                    voicePrompt ||
+                    !!comparison ||
+                    !!files.length ||
+                    !!replyTo ||
+                    !!text.trim()
+                  }
                   onClick={() => {
                     setText('/browse ')
                     requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
@@ -2913,7 +3022,10 @@ export function Chat({
               placeholder={listening ? 'Listening…' : 'Message ' + thread.title}
               aria-label="Message"
               onPaste={(e) => {
-                const value = vaultPaste(e.clipboardData.getData('text/plain'), text.slice(0, e.currentTarget.selectionStart))
+                const value = vaultPaste(
+                  e.clipboardData.getData('text/plain'),
+                  text.slice(0, e.currentTarget.selectionStart),
+                )
                 if (value !== undefined) {
                   e.preventDefault()
                   setVault(value)

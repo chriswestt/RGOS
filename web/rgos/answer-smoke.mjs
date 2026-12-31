@@ -118,6 +118,8 @@ try {
     )
     assert.deepEqual(overflow, [], label)
   }
+  await btn('Read page in chat', reply).click()
+  await btn('Read page in chat', log.locator('article.theirs').last()).click()
   await expect(mine).toHaveText(task)
   await expect(mine.locator('h2,strong,a,button')).toHaveCount(0)
   await expect(answer.getByRole('heading', { level: 2 })).toHaveText('Friday review')

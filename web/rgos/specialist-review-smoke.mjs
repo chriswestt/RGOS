@@ -290,10 +290,8 @@ try {
   await expect(page.getByRole('log', { name: 'Messages' }).getByText(answer, { exact: true })).toBeVisible()
   const final = await runtime.snapshot()
   const groups = final.threads.filter((t) => t.group)
-  assert.equal(groups.length, 1)
-  const [group] = groups
-  assert.equal(group.title, 'Review · Rae + Mika')
-  assert.deepEqual(group.botIds, [lead.botId, finance.botId, marketing.botId])
+  assert.equal(groups.length, 0)
+  await expect(page.locator('.message-route').filter({ hasText: 'Rae' })).toContainText('Message from')
   assert.equal(final.runs.length, 4)
   assert.equal(calls.length, 3)
   for (const c of calls) {
@@ -311,7 +309,6 @@ try {
     ['Rae specialist answer', 'Mika specialist answer'],
   )
   await expect(field).toHaveValue(original)
-  await page.goto(origin + '/n/' + group.id)
   await expect(
     page.getByRole('log', { name: 'Messages' }).getByText('Rae specialist answer', { exact: true }),
   ).toBeVisible()
@@ -320,12 +317,12 @@ try {
   ).toBeVisible()
   await button('More actions', page).tap()
   await expect(page.getByRole('menu')).toBeVisible()
-  await expect(choice).toHaveCount(0)
+  await expect(choice).toBeVisible()
   assert.deepEqual(errors, [])
   console.log(
     'PASS',
     wk ? 'WebKit' : 'Chrome',
-    'specialist review, 1–4 selection, permissions, live approval invalidation, parallel calls, one group and synthesis after lost reply, preserved draft on phone and desktop.',
+    'specialist review, 1–4 selection, permissions, live approval invalidation, parallel calls, private replies and synthesis after lost reply, preserved draft on phone and desktop.',
   )
 } finally {
   release.resolve()

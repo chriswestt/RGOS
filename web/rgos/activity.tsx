@@ -1,3 +1,4 @@
+import { LiveDraft } from './progress'
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import {
   ArrowUpRight,
@@ -383,6 +384,9 @@ export default function TaskActivity({ state, run, edit, action, close, select }
                   <span>{labels[stage]}</span>
                   <ArrowUpRight size={15} />
                 </button>
+                {status === 'working' && (
+                  <LiveDraft message={state.messages.find((m) => m.id === s.messageId)} />
+                )}
                 {s.assignment && <p className="task-assignment">{s.assignment}</p>}
                 {s.attempts.length === 64 && <small>Showing the 64 most recent attempts</small>}
                 {s.attempts.map((a, i) => (

@@ -2,7 +2,7 @@
 // brief. All participants share a frozen model ceiling and get separate jobs.
 export function createSpecialists(
   db,
-  { uuid, requireInput, getThread, newThread, message, enqueue },
+  { uuid, requireInput, getThread, message, enqueue },
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS specialist_reviews (
     runId TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE,
@@ -80,7 +80,7 @@ export function createSpecialists(
                 b.id === m.id && b.name === m.name && JSON.stringify(m.order) === JSON.stringify(b.order),
             ),
         ),
-      'The selected bots or models changed. Review the group again.',
+      'The selected bots or models changed. Review the participants again.',
     )
     const shared = members[0].order.filter((id) => members.every((m) => m.order.includes(id)))
     requireInput(shared.length, 'Choose bots with a model in common.')
@@ -88,19 +88,14 @@ export function createSpecialists(
     const id = uuid()
     insert.run(id, t.id, p.requestId, lead.id, Date.now())
     message(t.id, id, null, p.text)
-    const groupId = newThread(
-      ('Review · ' + peers.map((m) => m.name).join(' + ')).slice(0, 80),
-      members.map((m) => m.id),
-      true,
-    )
-    save.run(id, groupId, serialized)
+    // Keep the existing column for older reviews that had their own group.
+    save.run(id, t.id, serialized)
     const parent = enqueue(t.id, id, lead.id, p.text, null, shared)
     wait.run(parent)
     receipt.run('Review requested from ' + peers.map((m) => m.name).join(', ') + '.', parent)
-    message(groupId, id, lead.id, 'Review request · ' + p.text)
     for (const member of peers) {
       const order = member.order.filter((model) => shared.includes(model))
-      enqueue(groupId, id, member.id, p.text, null, order, parent, 1)
+      enqueue(t.id, id, member.id, p.text, null, order, parent, 1)
     }
     return { type: 'message', threadId: t.id, runId: id, status: 'working' }
   }

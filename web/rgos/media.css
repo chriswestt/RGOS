@@ -507,3 +507,26 @@
     font-size: 11px;
   }
 }
+.shared-document .file-link {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 1px 12px;
+  padding: 4px 0;
+  align-items: end;
+}
+.shared-document .file-link small {
+  grid-column: 2;
+  align-self: start;
+}
+.shared-document .page-glyph {
+  grid-row: 1 / 3;
+}
+.shared-document .file-link b {
+  font-size: 15px;
+}
+.shared-document + .msg:not(:empty) {
+  margin-top: 5px;
+}
+.shared-batch .shared-document .file-link {
+  align-items: center;
+}

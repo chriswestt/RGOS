@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, Clock3 } from 'lucide-react'
-import { names, type Message } from './client'
+import { Clock3 } from 'lucide-react'
+import { names, type Bot, type Message } from './client'
 import { useLiveAnswer } from './live-answer'
+import { Avatar } from './marks'
 import './progress.css'
 
 export function progressCopy(progress: Message['progress']) {
@@ -23,61 +24,53 @@ export function progressCopy(progress: Message['progress']) {
     )
   return 'Preparing an answer'
 }
-function Elapsed({ since }: { since: number }) {
-  const [now, set] = useState(Date.now)
-  useEffect(() => {
-    const tick = setInterval(() => set(Date.now()), 1000)
-    return () => clearInterval(tick)
-  }, [])
-  const seconds = Math.max(0, Math.floor((now - since) / 1000))
-  return seconds >= 3 ? (
-    <time aria-hidden="true">
-      {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-    </time>
+// Provisional text belongs to the on-demand activity view only.
+export function LiveDraft({ message }: { message?: Message }) {
+  const preview = useLiveAnswer(message?.progress?.writingId)
+  return preview ? (
+    <div className="live-answer" aria-busy="true" aria-live="off">
+      {preview}
+    </div>
   ) : null
 }
-export function Working({ message, bot, inspect }: { message: Message; bot?: string; inspect: () => void }) {
+
+export function Working({ message, bot, inspect }: { message: Message; bot?: Bot; inspect: () => void }) {
   const { progress, queued } = message
-  const preview = useLiveAnswer(progress?.writingId)
-  const label = preview ? 'Writing reply' : queued ? 'Queued for ' + bot : progressCopy(progress)
-  const provider = progress?.provider
-    ? (progress.fallback ? 'Switched to ' : '') + names[progress.provider]
-    : ''
+  const since = progress?.started ?? message.createdAt
+  const [patient, setPatient] = useState(false)
+  useEffect(() => {
+    const id = window.setTimeout(() => setPatient(true), Math.max(0, since + 8000 - Date.now()))
+    return () => window.clearTimeout(id)
+  }, [since])
+  const label = queued ? 'Queued for ' + (bot?.name ?? 'reply') : progressCopy(progress)
+  const provider = progress?.provider ? names[progress.provider] : ''
+  const update = queued
+    ? label
+    : progress?.fallback && provider
+      ? 'Switched to ' + provider
+      : patient && progress && progress.phase !== 'answer'
+        ? label
+        : ''
   return (
-    <>
-      <button
-        type="button"
-        className="working live-task"
-        onClick={inspect}
-        title="Task activity"
-        aria-label="View task activity"
-        aria-description={[bot, label, provider].filter(Boolean).join(' · ')}
-      >
-        {queued ? (
-          <Clock3 size={14} />
-        ) : (
-          <div className="task-pulse">
-            <i />
-            <i />
-            <i />
-          </div>
-        )}
-        <div className="live-copy">
-          <strong>{label}</strong>
-          {!queued && (
-            <small>
-              {[bot, provider].filter(Boolean).join(' · ')}
-              {progress && <Elapsed key={progress.started} since={progress.started} />}
-            </small>
-          )}
-        </div>
-        <ChevronRight size={14} />
-      </button>
-      {preview && (
-        <div className="live-answer" aria-busy="true" aria-live="off">
-          {preview}
-        </div>
+    <button
+      type="button"
+      className="working live-task"
+      onClick={inspect}
+      title={[bot?.name, label, provider, 'Task activity'].filter(Boolean).join(' · ')}
+      aria-label="View task activity"
+      aria-description={[bot?.name, label, provider].filter(Boolean).join(' · ')}
+    >
+      {bot && <Avatar bot={bot} size={26} />}
+      {queued ? (
+        <Clock3 size={14} />
+      ) : (
+        <span className="task-pulse" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
       )}
-    </>
+      {update && <small>{update}</small>}
+    </button>
   )
 }

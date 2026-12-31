@@ -84,6 +84,7 @@ type PageState = {
 // Tab-scoped like canvas drafts. Keep only version references, not another
 // transcript. A late request settles on its own page even if the owner left.
 export class PageSession {
+  width?: number
   private state: PageState
   private listeners = new Set<() => void>()
   constructor(message: Message) {

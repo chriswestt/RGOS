@@ -68,10 +68,6 @@ async function fixture(t) {
     const selected = events.filter((e) => e.runId === runId)
     for (const event of selected) {
       assert.doesNotMatch(JSON.stringify(event), /private|sensitive|helper/)
-      if (text === 'blocked elsewhere' && event.status === 'paused') {
-        assert.equal(event.messageId, undefined)
-        continue
-      }
       const target = delta.messages.find((m) => m.id === event.messageId)
       assert.equal(target.runId, runId)
       assert.equal(target.threadId, id)
@@ -108,7 +104,7 @@ test('only real group members can be configured, stale changes fail without reve
   assert.deepEqual(f.events, [])
 })
 
-test('pauses use durable message IDs or the original chat when resuming replaces a handoff marker', async (t) => {
+test('pauses keep durable message IDs for private handoffs', async (t) => {
   const f = await fixture(t)
   const repeat = async (id) => {
     const before = f.events.length
@@ -130,15 +126,15 @@ test('pauses use durable message IDs or the original chat when resuming replaces
       ?.id
   const temporary = marker(blocked.delta)
   assert.ok(temporary)
-  assert.deepEqual(blocked.run.alertTargets, [{}])
+  assert.deepEqual(blocked.run.alertTargets, [{ messageId: temporary }])
   assert.equal(blocked.selected.length, 1)
   assert.equal(blocked.selected[0].threadId, f.threadId)
-  assert.equal(blocked.selected[0].messageId, undefined)
+  assert.equal(blocked.selected[0].messageId, temporary)
   const next = await repeat(blocked.run.id)
   assert.ok(marker(next))
-  assert.notEqual(marker(next), temporary)
+  assert.equal(marker(next), temporary)
   assert.deepEqual(f.events.at(-1), blocked.selected[0])
-  assert.deepEqual(next.runs.find((r) => r.id === blocked.run.id).alertTargets, [{}])
+  assert.deepEqual(next.runs.find((r) => r.id === blocked.run.id).alertTargets, [{ messageId: temporary }])
 })
 
 test('group notifications resolve exact final jobs and distinguish owner requests from delegated replies', async (t) => {
@@ -166,10 +162,10 @@ test('group notifications resolve exact final jobs and distinguish owner request
   )
   assert.equal(both.selected[1].messageId, both.delta.messages.at(-1).id)
   const other = await f.send('elsewhere')
-  assert.equal(new Set(other.delta.messages.map((m) => m.threadId)).size, 2)
+  assert.equal(new Set(other.delta.messages.map((m) => m.threadId)).size, 1)
   assert.deepEqual(
     other.selected.map((e) => e.speaker),
-    ['Alpha'],
+    ['Beta', 'Alpha'],
   )
   const mute = f.settings('mute', 'mute')
   await f.save(mute, all)

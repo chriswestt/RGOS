@@ -64,7 +64,7 @@ test('tracks an active call and a fallback without copying provider logs, prompt
   assert.equal(app.taskDetails('missing'), undefined)
   assert.equal(app.taskDetails(12), undefined)
 })
-test('maps a parallel group back to the originating question and review', async (t) => {
+test('maps a parallel handoff back to the originating question and review', async (t) => {
   let b, c
   const app = fixture(t, async (_, prompt) => {
     if (prompt.endsWith('Current task: Original') && !prompt.includes('peer result'))
@@ -95,7 +95,7 @@ test('maps a parallel group back to the originating question and review', async 
   )
   assert.ok(
     group.every(
-      (x) => x.parent === lead.id && x.threadId !== a.threadId && x.attempts[0].phase === 'handoff',
+      (x) => x.parent === lead.id && x.threadId === a.threadId && x.attempts[0].phase === 'handoff',
     ),
   )
   assert.deepEqual(

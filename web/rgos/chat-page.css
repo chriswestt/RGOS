@@ -9,7 +9,7 @@
   --inset: clamp(14px, 1.5vw, 26px);
 }
 .pg-panel {
-  --pg-pad: clamp(16px, 2vw, 36px);
+  --pg-pad: clamp(22px, 3vw, 56px);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -19,14 +19,36 @@
   font-size: 14px;
   outline: none;
   color: var(--text);
-  background: var(--panel);
+  background: var(--bg);
 }
 .pg-side {
-  width: clamp(390px, 39vw, 740px);
+  position: relative;
   border-left: 1px solid var(--border);
 }
-.workspace.expanded .pg-side {
-  max-width: calc(100vw - 760px);
+.pg-resize {
+  position: absolute;
+  z-index: 2;
+  inset: 0 auto 0 0;
+  width: 13px;
+  touch-action: none;
+  cursor: col-resize;
+  user-select: none;
+  display: grid;
+  place-items: center;
+}
+.pg-resize::before {
+  content: '';
+  width: 4px;
+  height: 48px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 24%, transparent);
+}
+.pg-resize:is(:hover, :focus-visible, :active)::before {
+  background: var(--blue);
+}
+.workspace:has(.pg-resize:active) {
+  cursor: col-resize;
+  user-select: none;
 }
 .rp-viewport.pg-viewport {
   padding: 0;
@@ -61,10 +83,29 @@
   padding-left: var(--pg-pad);
   min-height: 58px;
 }
-.pg-bar > svg {
-  color: var(--blue);
-  flex: none;
+.pg-bar .page-glyph {
+  zoom: 0.55;
 }
+.pg-bar button.icon {
+  color: var(--muted);
+}
+.pg-bar button.icon:hover {
+  color: var(--text);
+}
+.pg-side .pg-bar,
+.pg-side .pg-tools {
+  padding-left: 20px;
+}
+.pg-panel .pg-bar {
+  min-height: 48px;
+}
+.pg-panel .pg-tools {
+  padding-bottom: 6px;
+}
+.pg-panel .pg-tools button {
+  min-height: 30px;
+}
+
 .pg-bar strong {
   margin-left: 4px;
   min-width: 0;
@@ -116,7 +157,7 @@
   outline: none;
 }
 .pg-paper {
-  max-width: 780px;
+  max-width: 840px;
   margin: 0 auto;
   padding: var(--pg-pad) var(--pg-pad) 54px;
   overflow-wrap: anywhere;
@@ -125,7 +166,7 @@
   user-select: text;
 }
 .pg-paper section + section {
-  margin-top: 26px;
+  margin-top: 20px;
 }
 .pg-paper [data-here] {
   background: color-mix(in srgb, var(--blue) 6%, transparent);
@@ -133,7 +174,7 @@
   border-radius: 4px;
 }
 .pg-paper .answer h1 {
-  font-size: 1.7em;
+  font-size: 1.45em;
   letter-spacing: -0.035em;
 }
 .pg-paper .answer h2 {
@@ -142,8 +183,13 @@
 }
 .pg-footer {
   gap: 10px;
-  padding: 12px var(--pg-pad) max(12px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border);
+  width: min(calc(100% - 32px), 640px);
+  margin: 4px auto max(14px, env(safe-area-inset-bottom));
+  border: 1px solid var(--border);
+  padding: 8px 10px 8px 15px;
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 4px 18px #0001;
   justify-content: space-between;
   flex: none;
   max-height: 48%;
@@ -186,7 +232,8 @@
 .pg-compose {
   padding: 8px;
   align-items: flex-end;
-  background: var(--surface);
+  background: var(--panel);
+  border: 1px solid var(--border);
   border-radius: 16px;
 }
 .pg-compose textarea {
@@ -307,7 +354,7 @@
   .pg-paper :is(h1, h2, h3) {
     break-after: avoid;
   }
-  .pg-paper :is(pre,tr) {
+  .pg-paper :is(pre, tr) {
     break-inside: avoid;
   }
   .pg-paper pre {

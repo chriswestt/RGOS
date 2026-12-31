@@ -2,7 +2,7 @@
 
 **One inbox. One shared computer. Each bot has a preferred model, and one job can use Gemini, Claude, Grok and ChatGPT through Codex.** A bot keeps its personality, memory, files, permissions and unfinished work when its model changes.
 
-The owner and the bots can start groups. Bots can contact each other directly, delegate parallel work and choose a better eligible model without waiting for instructions. **Model usage is subscription-only.** If every eligible subscription is unavailable, save the work and wait. Keep the web app and scheduler available around the clock independently of the Mac.
+Only the owner starts groups. Bots can contact each other directly, delegate parallel work and choose a better eligible model without waiting for instructions. **Model usage is subscription-only.** If every eligible subscription is unavailable, save the work and wait. Keep the web app and scheduler available around the clock independently of the Mac.
 
 The private release uses one account per installation. Your bots can delegate, review work and participate in groups inside that installation. A different owner’s installation has a separate task board and memory. No connection between owners is part of this release. Local development in the full checkout is on branch `rgos`. The sections below describe release targets. See [local setup and implementation status](rgos/README.md) for what can be used today.
 
@@ -17,7 +17,7 @@ Open the app on your phone to your conversations, with the most recent one first
 | Give it work | Send text, voice notes, files, screenshots or links. See progress, interrupt it or approve a specific action in the thread. Plan live one-to-one voice in the foreground after testing mobile audio and interruptions. |
 | Watch or help | Tap **Computer** to watch. Tap **Take over** to pause agent input, complete a login, then hand back control. |
 | Give it a routine | Say “Every weekday at 8, check my inbox and draft replies.” Confirm the timezone, actions and limits once in chat. |
-| Work with several bots | Create a group, @mention a bot or reply normally. Bots can start their own groups and split work while continuing their part. Open any handoff to read the exchange. |
+| Work with several bots | Create a group, @mention a bot or reply normally. Bots split work privately in the originating conversation. Mentions and delegated tasks never create or post to another group. |
 | Change what it remembers | Say “remember this,” “where did that come from?” or “forget that.” Tap the bot’s name for memory, connections, permissions and routines. |
 | Find earlier work | Search messages, bots, groups, files and routines from the chat list. Pin, hide or mute conversations. Open the original exchange from any result. |
 
@@ -28,7 +28,7 @@ With the Mac off, send one message from the installed web app to a bot whose pre
 > Prepare Friday’s client update. Check the figures with Gemini, have Grok look for holes, then get a second opinion from ChatGPT. Send me one draft.
 
 1. The bot starts on Claude, retrieves last week’s report and begins drafting. It can run a step itself on another model or bring in a specialist bot. Changing a model never requires creating a new bot.
-2. While drafting, it creates a group with the analyst and researcher. The analyst checks sheet totals using Gemini. The researcher challenges the claims with Grok. They can question each other, share evidence and correct mistakes.
+2. While drafting, it delegates private assignments to the analyst and researcher in the same conversation. The analyst checks sheet totals using Gemini. The researcher challenges the claims with Grok. They can question each other, share evidence and correct mistakes.
 3. The original bot asks ChatGPT through Codex to review the revised draft. It resolves disagreements against the source material and returns one draft and the remaining questions in the original chat. Only the owner can approve sending the draft.
 4. Repeat with a single bot doing all four steps. Then force a quota failure mid-run. Check that the same job continues on the next allowed model without repeating completed work or losing the bot’s identity. If a specifically requested model could not review, label that requirement incomplete.
 
@@ -60,7 +60,7 @@ For each provider run a text and tool test with the Mac off. Compare actual usag
 The server stores each message and delivers it to the selected bot or group. It does not call a central manager. The owner can watch, intervene or stop the work.
 
 - **Direct chats.** A bot can message another bot at any time to ask a question, request work, answer or revise a result. It can delegate and continue its own work simultaneously. The recipient wakes independently. The owner can inspect the actual exchange.
-- **Groups.** Both owner and bots can create named groups, add relevant bots and post files, replies and @mentions. Support several mentions and @everyone. Reply to the original speaker by default. For open requests, bots can volunteer and claim independent steps once. Reuse an existing project group where possible. Keep private approvals and login requests in the owner’s chat. See [Grok Bot collaboration](https://docs.grok.com/grok-bot/chat-and-collaboration).
+- **Groups.** The owner creates named groups and selects their members. Bots respond in the conversation where the owner asked. Support several mentions and @everyone. Reply to the original speaker by default. For open requests, bots can volunteer and claim independent steps once. Never redirect a direct chat to a group. Keep private approvals and login requests in the owner’s chat. See [Grok Bot collaboration](https://docs.grok.com/grok-bot/chat-and-collaboration).
 - **Single run.** Link each message, subtask and result to a durable task ID. Store who requested it, dependencies, assignee, actual provider/model, input permissions and outcome. Run independent steps concurrently. Assign one writer per shared file or external action. Return one result to the originating thread with an expandable record of contributions.
 - **Avoid runaway conversations.** Deduplicate messages, detect repeated or circular handoffs and stop stalled branches. Do not wake every bot for every reply. A single Stop action cancels outstanding steps. Intermediate exchanges stay readable without flooding the owner’s phone.
 

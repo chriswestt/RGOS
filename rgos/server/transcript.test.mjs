@@ -190,7 +190,7 @@ test('source exclusion updates all dependent links, including restoration and sk
   await f.compare(full)
 })
 
-test('resuming a delegated run removes the stale pause marker and preserves cross-chat chronology', async (t) => {
+test('resuming a private handoff updates the paused message in the original conversation', async (t) => {
   const f = await fixture(t)
   const helper = await f.action(bot('Helper'))
   const replies = [
@@ -207,14 +207,14 @@ test('resuming a delegated run removes the stale pause marker and preserves cros
   const start = await f.state()
   const { runId } = await f.send('Review the order')
   const paused = merge(start, await f.compare(start))
-  assert.equal(paused.threads.length, 3)
+  assert.equal(paused.threads.length, 2)
   assert.equal(paused.runs[0].status, 'paused')
   const marker = paused.messages.find((m) => m.status === 'paused' && m.threadId === f.threadId)
   assert.ok(marker)
   await f.action({ type: 'resume', runId })
   const completed = await f.compare(paused)
   assert.equal(completed.runs[0].status, 'done')
-  assert.ok(!completed.messages.some((m) => m.id === marker.id))
+  assert.ok(completed.messages.some((m) => m.id === marker.id && m.status === 'done'))
   assert.equal(completed.messages.at(-1).text, 'Final response')
 })
 

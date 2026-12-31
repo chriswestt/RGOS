@@ -204,8 +204,8 @@ async function delegatedPauses() {
   }
   const delegated = await send(lead.threadId, 'Delegate.', 'paused')
   const { threads, messages } = await real.snapshot()
-  const group = threads.find((t) => t.group)
-  const markers = messages.filter((m) => m.threadId === group.id && m.status === 'paused')
+  assert(!threads.some((t) => t.group))
+  const markers = messages.filter((m) => m.threadId === lead.threadId && m.status === 'paused')
   const original = messages.find((m) => m.runId === delegated && !m.botId)
   assert.equal(markers.length, 2)
   assert.equal(original.text, 'Delegate.')
@@ -213,30 +213,20 @@ async function delegatedPauses() {
   assert.deepEqual(real.taskDetails(other).stages[0].attempts, [])
   // Reopening the route for new work must preserve both older pause markers.
   real.releaseAllowance('claude', (await real.snapshot()).providers.claude.quotaHold.since)
-  for (const id of [lead.threadId, group.id]) await send(id, 'New request.')
+  await send(lead.threadId, 'New request.')
   const contexts = [await profile(), await profile(true)]
   const pages = await Promise.all(contexts.map((ctx) => ctx.newPage()))
   for (const p of pages) {
     await p.goto(origin)
     await expect(button(p, 'Lead')).toHaveAccessibleDescription('2 paused tasks')
     await expect(button(p, 'Lead').locator('.paused')).toBeVisible()
-    await expect(button(p, group.title)).toHaveAccessibleDescription('1 paused task')
-    await expect(button(p, group.title).locator('.paused')).toBeVisible()
     await expect(button(p, 'First').locator('.paused')).toHaveCount(0)
-    // Multiple blocked branches in a group still represent one task.
-    // Neither the visible label nor the controls may repeat its private request.
-    await button(p, group.title).click()
-    await expect(launcher(p)).toHaveAccessibleDescription('1 paused')
-    await launcher(p).click()
-    const panel = picker(p)
-    await expect(panel.locator('.ct-row')).toHaveCount(1)
-    await expect(button(panel, 'Task activity for Handoff from Lead')).toHaveAccessibleDescription(/^2 steps/)
-    await expect(panel).not.toContainText(original.text)
-    await expect(panel.locator('[aria-label*="Delegate."], [title*="Delegate."]')).toHaveCount(0)
-    await jump(p, 'Show paused message for Handoff from Lead', markers[0])
-    await showRoster(p)
     await button(p, 'Lead').click()
     await expect(launcher(p)).toHaveAccessibleDescription('2 paused')
+    await launcher(p).click()
+    const panel = picker(p)
+    await expect(button(panel, 'Task activity for Delegate.')).toHaveAccessibleDescription(/^2 steps/)
+    await jump(p, 'Show paused message for Delegate.', markers[0])
     await launcher(p).click()
     await expect(panel.getByRole('group', { name: 'Paused' }).locator('.ct-row')).toHaveCount(2)
     await expect(button(panel, 'Task activity for Delegate.')).toBeVisible()
@@ -246,8 +236,7 @@ async function delegatedPauses() {
   await real.action({ type: 'resume', runId: delegated })
   await tick(...pages)
   for (const p of pages) {
-    // Leave the picker open across the event. The temporary origin pause
-    // marker has gone, so its jump must now lead to the local owner request.
+    // Resume reuses the original helper message without opening another chat.
     const panel = picker(p)
     const waiting = panel.getByRole('group', { name: 'Paused' })
     const active = panel.getByRole('group', { name: 'In progress' })
@@ -255,7 +244,7 @@ async function delegatedPauses() {
     await expect(button(waiting, 'Task activity for Check.')).toBeVisible()
     await expect(button(active, 'Task activity for Delegate.')).toBeVisible()
     await shot(p, p.viewportSize().width === 320 ? 'current-phone' : 'current-desktop')
-    await jump(p, 'Show message for Delegate.', original)
+    await jump(p, 'Show message for Delegate.', markers[0])
     await expect(button(p, 'Stop task')).toHaveCount(0)
     await showRoster(p)
     const lead = button(p, 'Lead')
@@ -263,22 +252,14 @@ async function delegatedPauses() {
     await expect(lead).toHaveAttribute('title', 'Lead · Working · 1 paused task')
     await expect(lead.locator('.paused')).toHaveCount(0)
     await expect(lead.locator('.busy-ring')).toBeVisible()
-    await expect(button(p, group.title).locator('.busy-ring')).toBeVisible()
-    await button(p, group.title).click()
-    await expect(launcher(p)).toHaveAccessibleDescription('1 in progress')
-    await expect(button(p, 'Stop task')).toHaveCount(0)
-    await launcher(p).click()
-    await expect(panel.locator('.ct-row')).toHaveCount(1)
-    await expect(button(active, 'Task activity for Handoff from Lead')).toBeVisible()
-    await jump(p, 'Show message for Handoff from Lead', markers[0])
-    await showRoster(p)
+    await expect(button(p, 'First').locator('.busy-ring')).toHaveCount(0)
   }
   resume.resolve()
   await expect.poll(() => real.taskDetails(delegated).status).toBe('done')
   await tick(...pages)
   for (const p of pages) {
     await expect(button(p, 'Lead').locator('.paused')).toBeVisible()
-    await expect(button(p, group.title).locator('.paused,.busy-ring')).toHaveCount(0)
+    await expect(button(p, 'First').locator('.paused,.busy-ring')).toHaveCount(0)
   }
   await real.action({ type: 'stop', runId: other })
   await tick(...pages)
@@ -287,9 +268,7 @@ async function delegatedPauses() {
 }
 
 try {
-  browser = wk
-    ? await webkit.launch({ headless: true })
-    : await chromium.launch({ headless: true })
+  browser = wk ? await webkit.launch({ headless: true }) : await chromium.launch({ headless: true })
   const old = task(c, 'paused')
   const oldestPause = data.messages.at(-1)
   for (let i = 0; i < 600; i++) task(i % 2 ? c : b, 'done')

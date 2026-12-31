@@ -175,8 +175,8 @@ export default function SpecialistReview({ bot, state, thread, action, close, in
                 </section>
                 <Models shared={shared} providers={providers} />
                 <p>
-                  The brief and individual responses go into a new group with these bots.{' '}
-                  <bdi>{bot.name}</bdi> combines the reviews in this chat. Long responses may be shortened.
+                  <bdi>{bot.name}</bdi> combines the reviews here. Each reply stays in this chat. Long
+                  responses may be shortened.
                 </p>
                 <p>
                   Each bot can use only the models above, in its own order, with its own instructions. This
@@ -205,7 +205,7 @@ export default function SpecialistReview({ bot, state, thread, action, close, in
               <Avatar bot={bot} size={36} />
               <p>
                 <bdi>{bot.name}</bdi> combines independent reviews from up to four other bots. Only this brief
-                is shared from your chat. Individual reviews appear in a new group.
+                is shared from your chat. Reviews appear here.
               </p>
             </div>
             <label className="sp-field">

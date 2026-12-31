@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { Dialog } from '@base-ui/react/dialog'
 import {
   ArrowUp,
-  BookOpenText,
   Check,
   Copy,
   Download,
@@ -34,7 +33,8 @@ type Props = {
   close: () => void
 }
 
-const wide = '(min-width: 1120px)'
+const minimum = 350
+const chatMinimum = 372
 function download(name: string, text: string) {
   const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
   const a = document.createElement('a')
@@ -72,7 +72,20 @@ export default function ChatPage({
   const whole = selected === -1 || parts.length === 1
   const part = parts[whole ? 0 : selected]
   const source = messages.get(part.id)
-  const [split, layout] = useState(() => matchMedia(wide).matches)
+  const measure = () => {
+    const rail = document.querySelector('.workspace > .roster')
+    return Math.floor(window.innerWidth - (rail?.getBoundingClientRect().width ?? 0) - chatMinimum)
+  }
+  const [maximum, layout] = useState(measure)
+  const split = maximum >= minimum
+  const [preferred, resize] = useState(session.width)
+  const width = Math.max(minimum, Math.min(maximum, preferred ?? Math.round(window.innerWidth * 0.43)))
+  const drag = useRef<{ pointer: number; start: number; width: number } | null>(null)
+  const position = useRef(0)
+  function setWidth(value: number) {
+    session.width = Math.max(minimum, Math.min(maximum, Math.round(value)))
+    resize(session.width)
+  }
   const [large, expand] = useState(false)
   // Resizing must not remount an in-flight document save.
   const [saveLayout, save] = useState<{ modal: boolean }>()
@@ -122,14 +135,22 @@ export default function ChatPage({
   const tooLarge = preview !== undefined && preview.length > 64000
   const selectedEl = useRef<HTMLElement>(null)
 
-  useEffect(() => {
-    const query = matchMedia(wide)
-    const handle = () => layout(query.matches)
-    query.addEventListener('change', handle)
-    return () => query.removeEventListener('change', handle)
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => layout(measure()))
+    observer.observe(document.documentElement)
+    const rail = document.querySelector('.workspace > .roster')
+    if (rail) observer.observe(rail)
+    return () => observer.disconnect()
   }, [])
   useLayoutEffect(() => {
-    if (!modal) reader.current?.focus({ preventScroll: true })
+    const el = reader.current
+    if (!el) return
+    if (!modal) el.focus({ preventScroll: true })
+    el.scrollTop = position.current
+    return () => {
+      position.current = el.scrollTop
+      drag.current = null
+    }
   }, [modal])
   useLayoutEffect(() => {
     if (composer && !request) area.current?.focus({ preventScroll: true })
@@ -196,7 +217,7 @@ export default function ChatPage({
   }
   const bar = (
     <div className="pg-bar">
-      <BookOpenText size={18} />
+      <span className="page-glyph" aria-hidden="true" />
       <strong title={title} dir="auto">
         {title}
       </strong>
@@ -499,6 +520,7 @@ export default function ChatPage({
     <aside
       aria-label={'Page · ' + title}
       className="pg-panel pg-side"
+      style={{ width }}
       onKeyDown={(e) => {
         if (
           e.key === 'Escape' &&
@@ -509,6 +531,43 @@ export default function ChatPage({
           close()
       }}
     >
+      <div
+        role="separator"
+        tabIndex={0}
+        className="pg-resize"
+        aria-label="Resize page"
+        aria-orientation="vertical"
+        aria-valuemin={minimum}
+        aria-valuemax={Math.max(maximum, minimum)}
+        aria-valuenow={width}
+        aria-valuetext={width + ' pixels'}
+        title="Drag to resize · Double-click to reset"
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary) return
+          e.currentTarget.setPointerCapture(e.pointerId)
+          drag.current = { pointer: e.pointerId, start: e.clientX, width }
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current
+          if (d?.pointer === e.pointerId) setWidth(d.width + d.start - e.clientX)
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null
+        }}
+        onDoubleClick={() => {
+          session.width = undefined
+          resize(undefined)
+        }}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 80 : 24
+          if (e.key === 'ArrowLeft') setWidth(width + step)
+          else if (e.key === 'ArrowRight') setWidth(width - step)
+          else if (e.key === 'Home') setWidth(minimum)
+          else if (e.key === 'End') setWidth(maximum)
+          else return
+          e.preventDefault()
+        }}
+      />
       {body}
     </aside>
   )

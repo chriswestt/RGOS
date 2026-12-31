@@ -8,6 +8,7 @@ import { taskLabels, type CurrentTask, type Group } from './task-index'
 import './current-tasks.css'
 
 type Props = {
+  inline: boolean
   group?: Group
   open: boolean
   show: (open: boolean) => void
@@ -26,7 +27,18 @@ const clock = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 })
 
-export function CurrentTasks({ group, open, show, single, state, thread, inspect, jump, stop }: Props) {
+export function CurrentTasks({
+  inline,
+  group,
+  open,
+  show,
+  single,
+  state,
+  thread,
+  inspect,
+  jump,
+  stop,
+}: Props) {
   const launcher = useRef<HTMLButtonElement>(null)
   const paused = group?.paused ?? []
   const pending = group?.working ?? []
@@ -137,7 +149,7 @@ export function CurrentTasks({ group, open, show, single, state, thread, inspect
 
   return (
     <>
-      {!!total && (
+      {!!total && !inline && (
         <div className="ct-controls">
           <button
             type="button"

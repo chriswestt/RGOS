@@ -87,6 +87,27 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
       ${ids ? 'WHERE m.runId IN (SELECT value FROM json_each(?))' : ''} ORDER BY m.rowid`,
       ...params,
     )
+    // Use actual job relationships for routing labels. A mention in an answer
+    // is not evidence of a handoff. Only bot IDs go into the snapshot.
+    const delegated = new Map(
+      many(
+        `SELECT j.messageId,j.task,src.botId AS sender FROM jobs j
+         JOIN jobs parent ON parent.id=j.parent JOIN messages src ON src.id=parent.messageId
+         ${ids ? 'WHERE j.runId IN (SELECT value FROM json_each(?))' : ''}`,
+        ...params,
+      ).map((job) => [job.messageId, job]),
+    )
+    for (const [i, reply] of messages.entries()) {
+      const job = delegated.get(reply.id)
+      if (!job || job.sender === reply.botId) continue
+      reply.handoffFrom = job.sender
+      // enqueue writes the helper's placeholder immediately after the assignment.
+      const prev = messages[i - 1]
+      if (
+        prev?.runId === reply.runId && prev.threadId === reply.threadId &&
+        prev.botId === job.sender && prev.text.startsWith('@') && prev.text.endsWith(' ' + job.task)
+      ) prev.handoffTo = reply.botId
+    }
     const messageIds = ids && messages.map((m) => m.id)
     const files = attachments?.byMessage(messageIds)
     const reactions = readReactions(db, messageIds)

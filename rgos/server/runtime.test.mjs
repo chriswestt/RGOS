@@ -73,7 +73,7 @@ test('duplicate sends are idempotent and paused work can resume on a new runtime
   assert.equal(resumed.messages[1].provider, 'gemini')
 })
 
-test('a bot starts a group, parallelizes work and gets one final reply without sharing DM history', async (t) => {
+test('a bot delegates privately, ignores groupTitle and gets one final reply without sharing DM history', async (t) => {
   let a,
     b,
     c,
@@ -123,9 +123,11 @@ test('a bot starts a group, parallelizes work and gets one final reply without s
   assert.equal(peak, 2)
   assert.equal(s.messages.at(-1).text, 'all done')
   assert.equal(s.messages.at(-1).threadId, a.threadId)
-  const group = s.threads.find((x) => x.group)
-  assert.equal(group.title, 'Review')
-  assert.deepEqual(group.botIds, [a.botId, b.botId, c.botId])
+  assert.equal(s.threads.filter((x) => x.group).length, 0)
+  assert.deepEqual(s.threads.find((x) => x.id === a.threadId).botIds, [a.botId])
+  assert(s.messages.every((m) => m.threadId === a.threadId))
+  assert.deepEqual(s.messages.filter((m) => m.handoffTo).map((m) => m.handoffTo), [b.botId, c.botId])
+  assert.deepEqual(s.messages.filter((m) => m.handoffFrom).map((m) => m.handoffFrom), [a.botId, a.botId])
   assert.equal(events.filter((x) => x.runId === runId && x.status === 'done').length, 1)
 })
 
@@ -330,8 +332,8 @@ test('a mention addresses the longest matching name, and a restart offers Resume
   for (let restart = 0; restart < 2; restart++) {
     const again = setup(t, run, path)
     const [note, ...extra] = marker(await again.snapshot())
-    assert.equal(note.text, 'A delegated step paused. Resume to finish.')
-    assert.equal(note.botId, ada.botId)
+    assert.equal(note.text, 'Interrupted. Resume to continue.')
+    assert.equal(note.botId, helper)
     assert.deepEqual(extra, [])
     if (restart === 0) {
       again.close()

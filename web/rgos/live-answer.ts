@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-// Only Working reads provisional output. Keeping it outside the workspace
+// Only the open activity panel reads provisional output. Keeping it outside the workspace
 // means a token won't re-render the inbox, trigger a refresh or enter search.
 const prefixes = new Map<string, string>()
 const subscribers = new Set<() => void>()

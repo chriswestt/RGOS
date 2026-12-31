@@ -298,7 +298,9 @@ svg.lucide {
   overflow-wrap: anywhere;
 }
 @media (pointer: coarse) {
-  .menu [role='menuitem'] { min-height: 42px; }
+  .menu [role='menuitem'] {
+    min-height: 42px;
+  }
 }
 .menu [role='menuitem'][data-highlighted] {
   background: var(--hover);
@@ -1127,7 +1129,9 @@ article.mine {
   background: var(--reply);
   color: var(--text);
   border-color: color-mix(in srgb, var(--text) 4%, transparent);
-  border-bottom-left-radius: 6px;
+  border-radius: 18px;
+  padding: 8px 13px;
+  background-image: linear-gradient(color-mix(in srgb, var(--text) 3%, transparent), transparent);
 }
 .continuation .mine .bubble {
   border-top-right-radius: 6px;
@@ -1135,17 +1139,21 @@ article.mine {
 .continuation .theirs .bubble {
   border-top-left-radius: 6px;
 }
-.sender {
-  align-self: flex-start;
-  margin-top: 7px;
-  width: 25px;
-  flex: none;
+.message-route {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
 }
-.sender-label {
-  display: inline-block;
-  font-size: 13px;
-  margin-right: 8px;
-  line-height: 17px;
+.message-route bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .receipt {
   color: var(--muted);
@@ -1155,44 +1163,31 @@ article.mine {
   letter-spacing: 0.05px;
   margin-bottom: 4px;
 }
-.sender-label + .receipt {
-  display: inline-flex;
-  vertical-align: middle;
+/* The model is available beside the answer on hover or keyboard focus.
+   On touch the message menu also offers task activity. */
+button.receipt.model-detail {
+  width: 24px;
+  height: 30px;
+  margin: 0 -6px 0 0;
+  flex: none;
+  justify-content: center;
+  border-radius: 50%;
+  opacity: 0;
+}
+article:hover .model-detail,
+button.model-detail:focus-visible {
+  pointer-events: auto;
+  opacity: 1;
+  background: var(--surface);
+}
+@media (hover: none), (max-width: 760px) {
+  button.receipt.model-detail {
+    display: none;
+  }
 }
 .msg {
   white-space: pre-wrap;
   word-break: break-word;
-}
-.working {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.working span {
-  margin-left: 7px;
-}
-.working i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--muted);
-  animation: blink 1.05s infinite alternate;
-}
-.working i:nth-child(2) {
-  animation-delay: 0.17s;
-}
-.working i:nth-child(3) {
-  animation-delay: 0.34s;
-}
-@keyframes blink {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0.2;
-  }
 }
 .message-tools {
   opacity: 0;
@@ -1518,9 +1513,6 @@ article[aria-current] .message-tools,
   }
   .bubble {
     max-width: calc(100% - 42px);
-  }
-  .theirs:has(.sender) .bubble {
-    max-width: calc(100% - 68px);
   }
   .ops .pill {
     padding-inline: 10px;
