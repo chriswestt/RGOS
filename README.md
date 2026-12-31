@@ -2,6 +2,12 @@
 
 One owner, multiple bots. Start with a conversation, connect a subscription and load a few notes. Bot roles, group chats, questions, progress updates, file uploads, drawing, voice, usage and private memory are part of the app. Content Studio is out of scope for this version.
 
+## Set up with a coding assistant
+
+Paste `https://github.com/chriswestt/RGOS` into Claude Code and say **“Set up RGOS for me.”** It walks you through building RGOS, running it on your Mac or a private server, connecting your AI subscription, starting a first bot and adding the app to your iPhone. You sign in to your own accounts yourself.
+
+**Assistants:** follow [SETUP.md](SETUP.md) step by step. Explain each step in plain words, ask before installing anything and never ask for a password or key in chat.
+
 ## Run a fresh clone
 
 Use Node.js 24 or newer with npm. The code is public. Each installation keeps its own data.
@@ -31,4 +37,4 @@ Your chats and memory live in your local data folder, normally `~/.rgos/data`. S
 
 After setup, run `npm --prefix rgos run check:mvp` from the repository root. It checks types, runs automated tests, builds the app and exercises concurrent sessions and encrypted recovery on temporary data. Use a development machine with at least 2 GiB free. This command never starts the personal server. For browser and Mac tests, see [additional checks](rgos/README.md#first-install-and-checks).
 
-[Mac app](rgos/mac/README.md) · [Phone](rgos/PHONE.md) · [Composio](rgos/CONNECTED-APPS.md) · [Bot computers](rgos/COMPUTERS.md) · [Continue development](RGOS-HANDOFF.md)
+[Guided setup](SETUP.md) · [Mac app](rgos/mac/README.md) · [Phone](rgos/PHONE.md) · [Composio](rgos/CONNECTED-APPS.md) · [Bot computers](rgos/COMPUTERS.md) · [Continue development](RGOS-HANDOFF.md)
