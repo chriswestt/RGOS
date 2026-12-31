@@ -18,7 +18,6 @@ import {
   ScanEye,
   Settings2,
   SmilePlus,
-  Square,
   Users,
 } from 'lucide-react'
 import {
@@ -180,7 +179,6 @@ export type TurnHandlers = {
   reviewMail: (id: string) => void
   connect: (to?: Model) => void
   sendAgain: (runId: string) => void
-  showTasks: () => void
   reply: (id: string) => void
 }
 type Props = {
@@ -212,8 +210,6 @@ type Props = {
   expanded: boolean
   reacting: boolean
   copied: boolean
-  // The one running task: its ID when a single click can stop it.
-  tools?: string
   pending: boolean
   quiet: boolean
   appsBusy: boolean
@@ -262,7 +258,6 @@ export const Turn = memo(function Turn({
   expanded,
   reacting,
   copied,
-  tools,
   pending,
   quiet,
   appsBusy,
@@ -313,7 +308,7 @@ export const Turn = memo(function Turn({
         className={
           own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'
         }
-        title={clock(m.createdAt)}
+        title={typing ? undefined : clock(m.createdAt)}
         ref={anchor}
         aria-current={selected ? 'location' : undefined}
         tabIndex={selected ? -1 : undefined}
@@ -448,7 +443,7 @@ export const Turn = memo(function Turn({
               resume={() => on.action({ type: 'continueComputer', runId: m.runId })}
             />
           ) : typing ? (
-            <Working message={m} bot={bot} inspect={() => on.inspect(m.runId)} />
+            <Working queued={m.queued} bot={bot} />
           ) : compact ? null : (
             <div className="msg">
               {pause && run.retiredSource ? (
@@ -589,31 +584,6 @@ export const Turn = memo(function Turn({
             </div>
           )}
         </div>
-        {tools !== undefined && (
-          <div className="typing-tools">
-            {tools && (
-              <button
-                type="button"
-                className="icon"
-                aria-label="Stop task"
-                title="Stop task"
-                onClick={() => void on.act('stop', tools)}
-              >
-                <Square size={11} fill="currentColor" />
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon"
-              aria-label="Current tasks"
-              title="Current tasks"
-              aria-haspopup="dialog"
-              onClick={on.showTasks}
-            >
-              <ListChecks size={15} />
-            </button>
-          </div>
-        )}
         {!typing && (m.text || m.attachments?.length) && (
           <>
             <div className="message-controls">

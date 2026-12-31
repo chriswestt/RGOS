@@ -4,17 +4,16 @@
   background: none;
   box-shadow: none;
   max-width: 100%;
+  min-width: 0;
 }
-button.working.live-task {
+.working.live-task {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  min-width: 44px;
   padding: 0 8px 0 0;
   max-width: 100%;
   min-height: 40px;
-  border-radius: 18px;
   color: var(--muted);
 }
 .live-task .task-pulse {
@@ -46,9 +45,6 @@ button.working.live-task {
     transform: translateY(-3px);
     opacity: 1;
   }
-}
-.live-task:hover {
-  color: var(--text);
 }
 .composer button.compose-circle:is(.note-button, .call-button) {
   background: transparent;
@@ -98,7 +94,7 @@ button.working.live-task {
   }
 }
 
-/* Short windows still need room to scroll files, replies and task controls. */
+/* Short windows still need room to scroll files and replies. */
 @media (max-height: 440px) {
   .chat .send-area {
     max-height: calc(100% - 118px - env(safe-area-inset-top));
@@ -172,26 +168,4 @@ button.working.live-task {
   border-radius: 1px;
   vertical-align: -0.1em;
   background: var(--sender-focus, var(--blue));
-}
-.typing-tools {
-  display: flex;
-  color: var(--muted);
-  opacity: 0;
-}
-.typing-tools .icon {
-  width: 30px;
-  height: 30px;
-}
-.is-typing:hover .typing-tools,
-.typing-tools:focus-within {
-  opacity: 1;
-}
-@media (hover: none) {
-  .typing-tools {
-    opacity: 0.75;
-    margin-left: auto;
-  }
-}
-.theirs.is-typing .bubble {
-  min-width: 0;
 }
