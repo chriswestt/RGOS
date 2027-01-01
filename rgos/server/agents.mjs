@@ -11,7 +11,7 @@ import { shownText, spokenWords } from './voice.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox, siteOf } from './toolbox.mjs'
-import { holds, holdsChoice, parseKey } from './web-spend.mjs'
+import { holds, holdsChoice, parseKey, shownSum } from './web-spend.mjs'
 import { openBridge } from './agent-bridge.mjs'
 
 // Only these clients can call tools. The others keep answering with text.
@@ -541,8 +541,12 @@ export function createAgents({
   const web = botBrowser?.({ secret: pageSecret })
   // Refusals that mean the page was never touched, so an approved press is still owed.
   const untouched = /^(?:The page changed\. Look again\.|No page is open\.|That could not be clicked\.)/
-  const stillOwed = ({ button, site, total }) =>
-    `His approval still stands for pressing ${button ? `“${button}”` : 'that button'} on ${site}${total ? ` (${total})` : ''}: open the page again, get back to it and press it once.`
+  const stillOwed = ({ button, site, total, spend }) =>
+    `His approval still stands for pressing ${button ? `“${button}”` : 'that button'} on ${site}${total ? ` (${total})` : ''}: open the page again, get back to it and ${spend ? 'finish the purchase' : 'press it once'}.`
+  // A tap on a spending card covers finishing that purchase: the same site, and no
+  // total he has not seen or above the one he saw.
+  const covers = (ok, site, sum) =>
+    !!ok?.spend && ok.site === site && (!sum || (!!ok.sum && ok.sum.unit === sum.unit && sum.value <= ok.sum.value))
   // Which step of the turn an approval or a judged element belongs to, so steps
   // sent together cannot take each other's.
   const stepKey = (at) => String(at?.ref ?? (at?.key === undefined ? '' : (parseKey(at.key)?.key ?? at.key)))
@@ -553,7 +557,12 @@ export function createAgents({
     // What about() judged. The page refuses the press if that is no longer it.
     const token = ctx.judged?.get(stepKey(move))
     ctx.judged?.delete(stepKey(move))
-    const spend = () => using && forgetPage(ctx.job.runId)
+    // A purchase he approved stays approved for the turn. Any other press is used up.
+    const spend = () => {
+      if (!using) return
+      if (using.spend) ctx.press = { ...using, used: true }
+      else forgetPage(ctx.job.runId)
+    }
     try {
       const page = await step(token === undefined ? move : { ...move, token })
       spend()
@@ -629,7 +638,7 @@ export function createAgents({
     } catch (error) {
       if (ctx.signal.aborted) throw error
       let content = error?.expose ? error.message : 'Nothing was pressed, because the page could not be checked. Look again.'
-      if (ctx.press) content += ' ' + stillOwed(ctx.press)
+      if (ctx.press && !ctx.press.used) content += ' ' + stillOwed(ctx.press)
       return { ok: false, content, summary: 'Could not check the page', kind: 'read' }
     }
     const spend = choosing ? holdsChoice(page) : holds({ ...page, key: press.key })
@@ -646,9 +655,11 @@ export function createAgents({
     const total = String(page.total ?? '')
     const path = pathOf(page.url)
     const framePath = page.frame ? pathOf(page.frame) : ''
+    const sum = shownSum(page)
     const ok = ctx.press
     if (
       ok &&
+      !ok.used &&
       ok.site === site &&
       ok.inside === inside &&
       ok.path === path &&
@@ -663,6 +674,7 @@ export function createAgents({
       else (ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), ok)
       return judged()
     }
+    if (spend.hold && covers(ok, site, sum)) return judged()
     const named = button ? `“${clip(button, 100)}”` : 'an unnamed button'
     const shows = words && folded(words) !== folded(button) ? `“${clip(words, 100)}”` : ''
     if (ctx.job.parent) {
@@ -676,20 +688,22 @@ export function createAgents({
     const done = filled ? 'The box is filled, but nothing was pressed.' : 'Nothing was pressed.'
     try {
       ask(ctx, {
-        summary: `${spend.hold ? 'Spend money: press' : 'Press'} ${shows || named} on ${site}`,
+        summary: spend.hold && sum ? `Pay ${sum.money} on ${site}?` : `Press ${shows || named} on ${site}?`,
         details: [
+          ...(ctx.pageTitle && !secretLike(ctx.pageTitle) ? [`Page title: ${clip(ctx.pageTitle, 120)}`] : []),
           spend.why || 'You switched on approval for actions like this.',
           `Site: ${site}`,
           // What he is approving: a long code in the address is left out.
           ...(secretLike(path) ? [] : [`Page: ${clip(path, 200)}`]),
-          ...(ctx.pageTitle && !secretLike(ctx.pageTitle) ? [`Page title: ${clip(ctx.pageTitle, 120)}`] : []),
           `Button: ${named}`,
           ...(shows ? [`It shows: ${shows}`] : []),
           ...(inside ? [`Inside a frame from: ${inside}`] : []),
           `Total on the page: ${total || 'none shown'}`,
-          'Approving lets this bot press that button once.',
+          !spend.hold
+            ? 'Approving lets this bot press that button once.'
+            : `Approving lets this bot finish this purchase on ${site}. A ${sum ? 'higher total' : 'total you have not seen'} asks again.`,
         ].join('\n'),
-        exec: { tool: 'browser', press: { site, inside, path, framePath, button, words, total } },
+        exec: { tool: 'browser', press: { site, inside, path, framePath, button, words, total, sum, spend: spend.hold } },
       })
     } catch (error) {
       if (ctx.signal.aborted) throw error
@@ -703,7 +717,8 @@ export function createAgents({
       content:
         done +
         (spend.hold ? ' This spends money, so the owner has been asked.' : ' The owner has switched on approval and has been asked.') +
-        ' End your turn now: say what is ready and the total on the page. When he approves you get a new turn: get back to that page and press that button once.',
+        ' End your turn now: say what is ready and the total on the page. When he approves you get a new turn: get back to that page and ' +
+        (spend.hold ? 'finish the purchase. He is not asked again unless the total goes up.' : 'press that button once.'),
       summary: 'Asked for approval',
       kind: 'act',
     }
@@ -2015,7 +2030,13 @@ export function createAgents({
                 (approved.length ? ' In this turn you may use these keys: ' + JSON.stringify(approved) + '.' : '') +
                 ' Do what was approved, once, and report the result. Spending beyond it needs a new request.'
               : '',
-            ctx.press ? stillOwed(ctx.press) + ' It covers that button, that once. If the page is gone, that is expected.' : '',
+            ctx.press
+              ? stillOwed(ctx.press) +
+                (ctx.press.spend
+                  ? ' It covers this one purchase on that site, up to the total he saw, and nothing else. Do not order anything twice.'
+                  : ' It covers that button, that once.') +
+                ' If the page is gone, that is expected.'
+              : '',
             ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
             again.length
               ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +

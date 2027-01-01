@@ -2,8 +2,13 @@
 // for the owner's tap; everything else runs at once. Decided from what is on the
 // real page, so a model cannot talk its way past it.
 //
+// The line is where money moves, not where a checkout begins: words that pay or
+// order, or a plain confirm beside a total or on a payment page. "Checkout" and
+// "Continue" through a cart or checkout that shows no total run at once.
+//
 // What a label cannot tell, so this lets it through and the bots' own
 // instruction has to cover it:
+// - a shop whose plain "Continue" on a checkout page charges without showing a total;
 // - a button that is only an icon or a picture, outside a form that says "pay";
 // - other languages ("Pagar ahora", "Jetzt kaufen");
 // - one-click offers and saved cards that charge on a plain "Continue", "Yes" or
@@ -91,6 +96,19 @@ function amount(text) {
   return found && /[1-9]/.test(found) ? found.trim() : ''
 }
 
+// The sum a control shows: the largest of the page's total and any price in its words.
+export function shownSum({ total, label, text, form, formText } = {}) {
+  let best
+  for (const words of [total, label, text, form, formText]) {
+    const money = amount(words)
+    if (!money) continue
+    const digits = money.match(/\d(?:[\d.,]*\d)?/)[0]
+    const value = Number(digits.replace(/[.,]/g, '')) / (/[.,]\d\d$/.test(digits) ? 100 : 1)
+    if (!best || value > best.value) best = { money, value, unit: money.replace(/[\d.,\s]/g, '').toLowerCase() }
+  }
+  return best
+}
+
 // Looking, leaving, signing in, and stopping a charge.
 const harmless = [
   /^(?:view|see|show|track|download|print|export|search|find|filter|sort|browse|compare|learn|read|manage|edit|change|back|go back|return to|close|hide|how|where|why|what)\b/,
@@ -108,10 +126,9 @@ const andPays = /\b(?:and|then|to) (?:pay|buy|purchase|subscribe|place (?:the |y
 
 // What the words would do, when they say it outright.
 const says = [
-  ['order', /\b(?:place|complete|submit|send|finalize|finalise|confirm)(?: (?:the|your|my|this))? order\b|^order(?: now| today| online)?$|^order (?:now |for )?[$€£]|^(?:order|buy) again\b|^(?:1|one) click (?:order|buy)\b/],
+  ['order', /\b(?:place|complete|submit|send|finalize|finalise|confirm|finish)(?: (?:the|your|my|this))? order\b|^order(?: now| today| online)?$|^order (?:now |for )?[$€£]|^(?:order|buy) again\b|^(?:1|one) click (?:order|buy)\b/],
   ['pay', /\bpay\b(?! (?:stubs?|history|settings|slips?|attention))|\b(?:confirm|complete|submit|make|authorize|authorise|approve|send)(?: (?:the|your|my|this|a))? payment\b/],
   ['buy', /(?<!\bbest )\bbuy\b|\bpurchase\b(?! (?:history|orders?\b|details|order history))|\b(?:complete|confirm)(?: (?:the|your|my|this))? (?:booking|reservation)\b|^(?:place(?: (?:a|your|my))? )?bid(?: now| [$€£].*)?$|^rent(?: now| hd| uhd| 4k| movie| (?:a )?number)?(?: [$€£].*)?$|\bbook (?:(?:this|my|the|a) )?(?:flight|hotel|room|trip|tickets?)s?\b|\b(?:create|claim|provision) (?:a )?(?:new )?phone number\b|\bregister (?:(?:this|my|your|the) )?domain\b/],
-  ['checkout', /\bcheck ?out\b(?! (?:settings|date|time|our|the|this|what|how|more|my|new))/],
   ['plan', /\bsubscribe\b(?! (?:to (?:our |the |my )?(?:news\p{L}*|updates|emails?|mailing list|blog|channel|calendar|thread|notifications|feed|podcast)|via (?:rss|email)))|\b(?:start|begin|claim|redeem|activate|get|try)\b.*\btrial\b|\b(?:start|activate|confirm|choose|select)(?: (?:my|your|the|this|a|paid|monthly|annual|yearly|pro|plus|premium|team|business))* (?:plan|subscription|membership)\b|\btry\b.*\bfree for \d+|\bbecome a (?:member|patron)\b|\b(?:reactivate|resume|restart) (?:(?:my|your|the) )?(?:plan|subscription|membership)\b/u],
   ['upgrade', /\bupgrade\b(?! (?:your |my |the )?(?:browser|app\b))|^(?:go|get) (?:pro|plus|premium)$/],
   ['funds', /\b(?:add|load|reload|deposit)(?: (?:more|my|your))? (?:funds|money|cash)\b|\badd (?:to )?(?:(?:your|my) )?(?:api )?(?:credits?\b(?! cards?)|balance)|\b(?:top ?up|reload balance)\b|^deposit(?: now| [$€£].*)?$|^fund\b|\bauto ?(?:reload|recharge) now\b/],
@@ -129,10 +146,15 @@ const confirming =
 // "Confirm subscription" is about money wherever it is pressed.
 const moneyNoun = /\b(?:payment|order|purchase|subscription|billing|transfer|withdrawal)\b/
 const emailOnly = /\b(?:email|newsletter|sort)\b/
+// On the way to paying: it pays only beside a total or on a payment page.
+const checkout = /\bcheck ?out\b(?! (?:settings|date|time|our|the|this|what|how|more|my|new))/
+const onward = /^(?:(?:secure |express )?check ?out\b|(?:continue|proceed|go|next|move|on)(?: on)? to\b)/
+// A box for a card: Enter there pays.
+const cardBox = /\b(?:card ?number|cvc|cvv|card (?:expiry|expiration))\b/
 
 // A page about paying, told by its host and path.
-const paidHost = /^(?:checkout|pay|payment|payments|billing|buy|cart|secure checkout)\./
-const paidPart = /^(?:checkout|checkouts|payment|payments|pay|billing|cart|basket|bag|order|orders|subscribe|subscription|subscriptions|upgrade|purchase|buy|buyflow|donate)$/
+const paidHost = /^(?:pay|payment|payments|billing|buy)\./
+const paidPart = /^(?:payment|payments|pay|billing|subscribe|subscription|subscriptions|upgrade|plan|plans|purchase|buy|buyflow|donate)$/
 // Lists of what was already bought, where "Next" only turns the page.
 const pastPages = /(?:order|billing|payment|purchase|transaction)s?[-_/]?history|\/invoices?(?:\/|$)/
 function paidPage(host, path) {
@@ -164,7 +186,6 @@ const doing = {
   order: 'place an order',
   pay: 'make a payment',
   buy: 'buy something',
-  checkout: 'go to checkout to pay',
   plan: 'start a paid plan or trial',
   upgrade: 'pay for an upgrade',
   funds: 'add money to an account',
@@ -205,7 +226,7 @@ export function holds(control = {}) {
   // Either address may be the paying one, and either wording may say so: the control's
   // own, or its form's button, by its label or by the words on screen.
   for (const at of frame ? [url, frame] : [url])
-    for (const words of text && text !== label ? [label, text] : [label])
+    for (const words of text && text !== label ? [text, label] : [label])
       for (const submit of formText && formText !== form ? [form, formText] : [form]) {
         const found = judge({ ...control, label: words, form: submit, url: at }, site, [text, label])
         if (found.hold) return found
@@ -215,12 +236,13 @@ export function holds(control = {}) {
 
 // A choice on a list may send its form by itself. These only say who or where.
 const detail = /\b(?:country|state|province|region|county|city|month|year|day|expir\w*|language|prefix|salutation|time ?zone)\b/i
-export function holdsChoice({ label, form, formText, url, frame, total } = {}) {
+export function holdsChoice({ label, form, formText, url, frame } = {}) {
   const no = { hold: false, why: '', site: place(url).site }
   if (detail.test(String(label ?? ''))) return no
+  // No total here: picking is not paying, so only a paying form or payment page counts.
   for (const words of [form, formText, 'Continue']) {
     if (!words) continue
-    const found = holds({ label: words, role: 'button', url, frame, total })
+    const found = holds({ label: words, role: 'button', url, frame })
     if (found.hold) return found
   }
   return no
@@ -265,9 +287,10 @@ function judge({ label, role, tag, type, form, url, total, key }, named, worded)
 
   // A field or an unnamed button is judged by the button its form would press.
   const pressed = own || (sends ? submit : '')
-  if (!confirming.test(pressed)) return no
-  if (moneyNoun.test(pressed) && !emailOnly.test(pressed)) return yes('confirm')
-  if (paidPage(host, path) || (moneyNoun.test(submit) && !emailOnly.test(submit))) return yes('confirm')
+  if (typing && cardBox.test(text) && confirming.test(pressed)) return yes('confirm')
+  if (!confirming.test(pressed) && !checkout.test(pressed) && !onward.test(pressed)) return no
+  const money = (words) => moneyNoun.test(words) && !onward.test(words) && !emailOnly.test(words)
+  if (money(pressed) || money(submit) || paidPage(host, path)) return yes('confirm')
   // A total beside a field says nothing about what Enter does there.
-  return sum && own ? yes('confirm') : no
+  return (sum || worded.some(amount)) && own ? yes('confirm') : no
 }

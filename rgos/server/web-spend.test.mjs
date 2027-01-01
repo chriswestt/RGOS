@@ -30,14 +30,11 @@ test('buttons that spend, as real sites write them', () => {
     ['Buy credits', 'https://console.anthropic.com/settings/billing'],
     ['Create & Buy now', 'https://console.hetzner.cloud/projects/1/servers/create'],
     ['Fund & Activate', 'https://www.upwork.com/nx/wm/offer/1'],
-    ['Continue to Checkout', 'https://www.fiverr.com/gig/x'],
     ['Confirm & Pay', 'https://www.fiverr.com/checkout'],
     ['Send', 'https://www.paypal.com/myaccount/transfer/homepage'],
     ['Send Money', 'https://wise.com/'],
     ['Join for $49/month', 'https://whop.com/some-course/'],
     ['Join', 'https://whop.com/checkout/plan_1'],
-    ['Proceed to checkout', 'https://www.amazon.com/gp/cart/view.html'],
-    ['Check out', 'https://shop.example.com/cart'],
     ['Order now', 'https://www.dominos.com/'],
     ['Add funds', 'https://example.com/wallet'],
     ['Top up', 'https://example.com/'],
@@ -77,7 +74,7 @@ test('case, spaces, emoji and arrows change nothing', () => {
     ['🚀 Upgrade to Pro →'],
     ['Buy now »'],
     ['Sub\u200bscribe'],
-    ['Check-out ➜'],
+    ['Place-order ➜'],
     ['💳 Pay €19,99'],
   ])
 })
@@ -139,25 +136,25 @@ test('looking, filling a cart, stopping a charge and signing in never wait', () 
 test('a plain confirm waits on a money page or beside a total, not elsewhere', () => {
   for (const word of ['Confirm', 'Continue', 'Submit', 'Next', 'I agree', 'Done']) {
     for (const url of [
-      'https://example.com/checkout/step-2',
       'https://example.com/account/billing-address',
       'https://example.com/payment',
-      'https://example.com/cart',
-      'https://example.com/order/review',
+      'https://example.com/plans/pro',
       'https://example.com/#/subscription/change',
       'https://billing.example.com/x',
     ])
       assert.equal(press(word, url).hold, true, `${word} ${url}`)
     assert.equal(press(word, 'https://example.com/settings/profile').hold, false, word)
+    // Moving through a cart or checkout that shows no total is not spending yet.
+    for (const url of ['https://example.com/checkout/step-2', 'https://example.com/cart', 'https://example.com/order/review'])
+      assert.equal(press(word, url).hold, false, `${word} ${url}`)
     assert.equal(press(word, 'https://example.com/login?next=/billing').hold, false, word)
     assert.equal(press(word, 'https://example.com/x', { total: 'Total: $42.10' }).hold, true, word)
     assert.equal(press(word, 'https://example.com/x', { total: '$0.00' }).hold, false, word)
   }
   all(true, [
     ['Confirm subscription'],
-    ['Continue to payment'],
+    ['Continue to payment', 'https://example.com/checkout', { total: 'Total: $9.00' }],
     ['Submit', 'https://example.com/x', { form: 'Submit order' }],
-    ['Continue', 'https://example.com/x', { form: 'Continue to payment' }],
   ])
   all(false, [['Confirm email subscription'], ['Save changes', 'https://example.com/settings/billing']])
 })
@@ -273,10 +270,34 @@ test('the words on a form’s button count, not only its label', () => {
 })
 
 test('a choice holds only where the form or page pays', () => {
-  const at = 'https://shop.example.com/checkout'
+  const at = 'https://shop.example.com/payment'
   assert.equal(holdsChoice({ label: 'Plan', form: 'Place order', url: 'https://example.com/' }).hold, true)
   assert.equal(holdsChoice({ label: 'Quantity', form: '', url: at }).hold, true)
   assert.equal(holdsChoice({ label: 'Quantity', form: '', url: 'https://example.com/', frame: at }).hold, true)
   assert.equal(holdsChoice({ label: 'Country', form: 'Place order', url: at }).hold, false)
   assert.equal(holdsChoice({ label: 'Sort by', form: '', url: 'https://example.com/shoes' }).hold, false)
+})
+
+test('going to a checkout is not spending until money shows', () => {
+  const cart = 'https://www.saucedemo.com/cart.html'
+  const step = 'https://www.saucedemo.com/checkout-step-one.html'
+  all(false, [
+    ['Checkout', cart],
+    ['Check out', 'https://shop.example.com/cart'],
+    ['Proceed to checkout', 'https://www.amazon.com/gp/cart/view.html'],
+    ['Go to checkout', cart],
+    ['Continue to Checkout', 'https://www.fiverr.com/gig/x'],
+    ['Continue', step],
+    ['Next', step],
+    ['Continue to shipping', step],
+    ['Continue to payment', step],
+    ['Continue', 'https://example.com/x', { form: 'Continue to payment' }],
+  ])
+  all(true, [
+    ['Checkout', cart, { total: 'Total: $32.39' }],
+    ['Finish', 'https://www.saucedemo.com/checkout-step-two.html', { total: 'Total: $32.39' }],
+    ['Continue', 'https://shop.example.com/checkout/payment'],
+    ['Finish order', step],
+    ['Pay now', step],
+  ])
 })
