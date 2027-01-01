@@ -46,6 +46,8 @@ try {
         return route.fulfill({ contentType: 'text/html', body: '<script type="module" src="/assets/qa-build.js"></script>' })
       if (url.pathname === '/assets/qa-build.js')
         return route.fulfill({ contentType: 'application/javascript', body: '// Ready' })
+      // After an update the chat arrives late, so a key can go down before the box is there.
+      if (seen.loads > 1 && url.pathname === '/api/state') return setTimeout(() => route.continue().catch(() => {}), 1500)
       return route.continue()
     })
     await page.goto(chat)
@@ -83,6 +85,7 @@ try {
       document.hasFocus = () => false
     })
     await loaded
+    await expect(field).toHaveCount(0)
     await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control' })))
     await expect(field).toBeFocused()
     await expect(page).toHaveURL(chat)

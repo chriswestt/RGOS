@@ -154,6 +154,7 @@ import { fileIssue, maxFiles, smallFile } from './attachment-limits'
 import { discardUpload, forgetUpload } from './big-upload'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
+import { dictating } from './dictation'
 import type { DraftBook } from './draft-book'
 import { DraftNotice } from './draft-recovery'
 import { plainText } from './writing-tools'
@@ -1325,8 +1326,11 @@ function ChatView({
     )
       return
     // Never steal focus from a call, a draft, another modal or a search result.
+    // Nor from someone speaking to a dictation app: his words arrive at the end, and
+    // the box has to be there for them. The card keeps its Answer button.
     noticed.current.add(latest.id)
     if (
+      dictating() ||
       tool ||
       listening ||
       voicePrompt ||

@@ -13,6 +13,7 @@ const every = 3 * 60_000
 const quiet = 3_000 // since any tap, key or scroll
 const midSentence = 15_000 // since the last key while the composer has text
 const inBox = 30 * 60_000 // since anything at all while the cursor is in a box: speech arrives at the end
+const pressedWait = 2 * 60_000 // the same, once he has pressed the update button
 const autoAfter = 15_000 // give the owner time to use the button in the foreground
 const pickerLimit = 10 * 60_000 // for a file picker that never reports back
 const pickerReturn = 20_000 // a chosen photo can still be on its way
@@ -52,6 +53,7 @@ let asked = 0 // when the owner pressed the button
 let running: Version | undefined
 let lastInput = 0
 let lastKey = 0
+let lastFocus = 0 // when the cursor last arrived somewhere, or he came back to the window
 // Modifier keys that are down. Push-to-talk holds one for as long as he speaks.
 const modifiers = new Set(['Control', 'Alt', 'Meta', 'Shift', 'Fn'])
 const held = new Set<string>()
@@ -161,7 +163,7 @@ function writing() {
     !['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].includes(el.type)
   )
 }
-function active() {
+function active(limit = inBox) {
   const now = Date.now()
   if (now - lastInput < quiet) return true
   const typed = document.querySelector<HTMLTextAreaElement>('.composer textarea')?.value
@@ -170,7 +172,7 @@ function active() {
   // A reload in between would take the box away from under them. So a cursor in a box,
   // or a dictation key held down, counts as writing, until the window has been left
   // alone for a long while.
-  return (held.size > 0 || writing()) && now - lastInput < inBox
+  return (held.size > 0 || writing()) && now - Math.max(lastInput, lastFocus) < limit
 }
 const busy = (away: boolean) => !!guard?.().replying || (!away && active()) || !!blocker()
 
@@ -302,8 +304,8 @@ function attempt(hidden = away()) {
     return show('failed', unfinished)
   }
   void swap(next).then(() => {
-    // The owner may have started typing while the worker changed over.
-    if (!asked && !busy(hidden || away())) reopen()
+    // The owner may have come back and started typing, or speaking, while the worker changed over.
+    if (!asked && !busy(away())) reopen()
   })
 }
 /**
@@ -384,7 +386,8 @@ async function run(mine: number) {
     if (!current()) return
     // Typing after the press counts too. A menu or a draft being saved is
     // usually done in a moment, so that says nothing.
-    const why = blocker() || (lastInput > mine && !away() && active() ? 'Updates when you pause' : '')
+    // He asked for it, so a cursor left in a box holds it only as long as a dictation lasts.
+    const why = blocker() || (lastInput > mine && !away() && active(pressedWait) ? 'Updates when you pause' : '')
     if (why) {
       if (Date.now() - mine > 600) show('waiting', why)
       checked = false
@@ -540,9 +543,13 @@ export function startAutoUpdate() {
   }
   for (const name of ['pointerdown', 'wheel', 'touchmove', 'keydown'])
     addEventListener(name, used, { capture: true, passive: true })
-  // The cursor arriving in a box counts too: the app puts it there when a chat opens,
-  // and he may start speaking without a click.
-  addEventListener('focusin', used, { capture: true, passive: true })
+  // The cursor arriving in a box counts for a dictation too, and so does coming back to
+  // the window: he may start speaking without a click or a key.
+  const arrived = () => {
+    lastFocus = Date.now()
+  }
+  addEventListener('focusin', arrived, { capture: true, passive: true })
+  addEventListener('focus', arrived)
   // A key let go in another window never reports here, so leaving forgets them all.
   addEventListener('keydown', (event) => void (modifiers.has(event.key) && held.add(event.key)), { capture: true, passive: true })
   addEventListener('keyup', (event) => void held.delete(event.key), { capture: true, passive: true })
