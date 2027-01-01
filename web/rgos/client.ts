@@ -5,7 +5,7 @@ import type { Turn } from './browser-takeover'
 import type { ToolStep } from './tool-steps'
 export const names = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok', chatgpt: 'ChatGPT' }
 export type Model = keyof typeof names
-export type Attachment = { id: string; name: string; type: string; size: number }
+export type Attachment = { id: string; name: string; type: string; size: number; deleted?: boolean }
 export const models = Object.keys(names) as Model[]
 export type Bot = {
   id: string

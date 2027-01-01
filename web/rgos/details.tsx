@@ -192,7 +192,8 @@ function collect(state: Snapshot, thread: Thread) {
     if (run.importedNote || run.threadId !== thread.id || run.status === 'working' || run.status === 'paused')
       continue
     const message = requests.get(run.id)
-    if (message) past.push({ run, label: summarize(message.text) })
+    // What a working bot took mid-turn is part of that turn, not a task of its own.
+    if (message && !message.steer) past.push({ run, label: summarize(message.text) })
   }
   past.reverse().sort((a, b) => b.run.createdAt - a.run.createdAt)
   return {

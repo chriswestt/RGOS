@@ -403,6 +403,12 @@ export default function VoiceMode({
     }
     const rows = state.messages.filter((m) => m.runId === runId && m.threadId === thread.id)
     const owner = rows.find((m) => !m.botId)
+    // What the working bot took mid-turn has no reply of its own: the running turn answers it in chat.
+    if (owner?.steer === 'seen') {
+      session.pending = undefined
+      finishTurn(session)
+      return
+    }
     const botReply = rows.findLast((m) => m.botId === bot.id && m.status === 'done')
     if (
       !owner ||
