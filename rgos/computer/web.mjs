@@ -230,13 +230,30 @@ function inPage(first, second) {
     if (!name && isButtonInput(el)) name = clean(el.value || el.getAttribute('alt') || (type(el) === 'submit' ? 'Submit' : ''))
     if (!name && !field) name = clean(words(el))
     if (!name && el.tagName === 'LABEL' && el.control) name = clean(el.control.getAttribute('aria-label'))
+    if (name) return name
+    const hint = (attribute) => clean(el.getAttribute(attribute))
+    if (field) return hint('placeholder') || hint('name') || hint('title')
+    // A picture or an icon: whatever inside it says what it is.
+    const inside = (selector, read) => clean(Array.from(el.querySelectorAll(selector), read).find((text) => clean(text)))
     return (
-      name ||
-      clean(el.getAttribute('placeholder')) ||
-      clean(el.getAttribute('title')) ||
-      clean(el.querySelector?.('img[alt], svg title')?.getAttribute?.('alt') ?? el.querySelector?.('svg title')?.textContent) ||
-      clean(el.getAttribute('name'))
+      hint('title') ||
+      inside('img[alt]', (node) => node.alt) ||
+      inside('svg title', (node) => node.textContent) ||
+      inside('[aria-label]', (node) => node.getAttribute('aria-label')) ||
+      inside('[title]', (node) => node.getAttribute('title')) ||
+      hint('placeholder') ||
+      hint('name') ||
+      addressEnd(el)
     )
+  }
+
+  // The last part of where a link goes, such as /news.
+  const addressEnd = (el) => {
+    const href = el.tagName === 'A' ? el.getAttribute('href') : null
+    if (!href || href === '#' || !/^https?:$/.test(el.protocol)) return ''
+    const last = el.pathname.split('/').filter(Boolean).at(-1)
+    if (last) return clean('/' + last)
+    return el.host === location.host ? '/' : el.host
   }
 
   const secretField = (el) =>
@@ -445,12 +462,31 @@ export function createWeb({
   }
   const address = (url) => maskKeys(hide(url), () => '[a key]', { known: true })
 
+  // Headless Chromium calls itself HeadlessChrome, which many sites refuse. The rest of what it
+  // says about itself, and that it is automated, is left as it is.
+  let userAgent
+  async function plainUserAgent() {
+    let probe
+    try {
+      probe = await chromium.launch({ headless: true, chromiumSandbox: true, timeout: 30_000, ...launch })
+      const page = await probe.newPage()
+      return (await page.evaluate(() => navigator.userAgent)).replace('HeadlessChrome', 'Chrome')
+    } catch (error) {
+      // The browser still works under its own name. Asked again at the next start.
+      console.error('The browser could not be asked its name.', error.name)
+    } finally {
+      await probe?.close().catch(() => {})
+    }
+  }
+
   async function startBrowser() {
     await closing
     rmSync(downloads, { recursive: true, force: true })
     mkdirSync(downloads, { recursive: true, mode: 0o700 })
     mkdirSync(profile, { recursive: true, mode: 0o700 })
+    userAgent ??= await plainUserAgent()
     const context = await chromium.launchPersistentContext(profile, {
+      ...(userAgent && { userAgent }),
       headless: true,
       // Without this Playwright starts Chromium with --no-sandbox.
       chromiumSandbox: true,
@@ -722,7 +758,9 @@ export function createWeb({
     const keyRefs = new Map()
     const items = []
     const placeholder = (ref) => `[a key on the page: use save_key with ${ref}]`
-    const listed = rows.filter((row) => row.item || findKeys(hide(row.holds)).length).slice(0, ITEM_ALL)
+    // A link or button that nothing names is no use to a bot, so it takes no line.
+    const named = (row) => row.item && (!!row.name || !['link', 'button'].includes(row.role))
+    const listed = rows.filter((row) => named(row) || findKeys(hide(row.holds)).length).slice(0, ITEM_ALL)
     for (const row of listed) {
       row.ref = 'e' + ++tab.counter
       refs.set(row.ref, { element: row.element, frame: row.frame, signature: row.signature })
@@ -744,7 +782,7 @@ export function createWeb({
       return out.includes('[a key on the page') ? out.replaceAll('[a key on the page]', placeholder(ref)).slice(0, 300) : clip(out)
     }
     for (const row of listed) {
-      if (!row.item) {
+      if (!named(row)) {
         items.push(`[${row.ref}] text ${placeholder(row.ref)}`)
         continue
       }

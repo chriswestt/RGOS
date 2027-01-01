@@ -90,6 +90,15 @@ describe('in a real browser', { skip: missing }, () => {
     '/type': () => html(`<input aria-label="API key" id="k" oninput="o.textContent = 'You typed ' + this.value; document.title = this.value">
       <p id="o"></p><input aria-label="Short" maxlength="50">`),
     '/long': () => html(`<p>${'word '.repeat(6000)}END</p>` + Array.from({ length: 200 }, (_, i) => `<button>B${i + 1}</button> `).join('')),
+    '/nameless': () => html(`<a href="/a"><div title="upvote" style="width:10px;height:10px"></div></a>
+      <a href="/news"><span style="display:inline-block;width:10px;height:10px"></span></a>
+      <a href="/b" title="Home page"><img src="data:," width="10" height="10"></a>
+      <a href="/c"><img src="data:," alt="Logo" width="10" height="10"></a>
+      <button aria-label="Close" style="width:20px;height:20px"></button>
+      <button style="width:20px;height:20px"><svg width="10" height="10"><title>Search</title></svg></button>
+      <button style="width:20px;height:20px"></button>
+      <a href="#" style="display:inline-block;width:10px;height:10px"></a>
+      <input placeholder="Find" name="q"><input name="zip"><a href="/d">Words</a>`),
     '/popup': () => html(`<a href="/inner" target="_blank">Open card form</a>`),
     '/cookie': () => html(`<p id="o"></p><script>o.textContent = 'seen ' + document.cookie;
       document.cookie = 'visit=yes; max-age=1000'; document.cookie = 'session=on'</script>`),
@@ -119,6 +128,9 @@ describe('in a real browser', { skip: missing }, () => {
         return res.setHeader('Content-Type', 'text/html').end(html(`<p>hello</p><img src="${otherUrl}img"><iframe src="${otherUrl}frame"></iframe>
           <a href="${otherUrl}link">inside</a><a href="/redirect">bounce</a>`))
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      if (url.pathname === '/agent')
+        return res.end(html(`<p>header ${req.headers['user-agent']}</p><p id="o"></p>
+          <script>o.textContent = 'script ' + navigator.userAgent + ' webdriver ' + navigator.webdriver</script>`))
       res.end(pages[url.pathname]?.(url) ?? html('nothing here'))
     })
     site.listen(0, '127.0.0.1')
@@ -170,6 +182,33 @@ describe('in a real browser', { skip: missing }, () => {
     assert.deepEqual(numbers(page), numbers(page).map((_, i) => numbers(page)[0] + i))
     assert.ok(!JSON.stringify(page).includes(PASSWORD))
     assert.equal(page.more, false)
+  })
+
+  test('a link or button with no words is named by what it has, or left out', async () => {
+    const page = await web.open('nia', base + '/nameless')
+    assert.deepEqual(page.items.map((item) => item.replace(/^\[e\d+\] /, '')), [
+      'link "upvote"',
+      'link "/news"',
+      'link "Home page"',
+      'link "Logo"',
+      'button "Close"',
+      'button "Search"',
+      'textbox "Find"',
+      'textbox "zip"',
+      'link "Words"',
+    ])
+  })
+
+  test('the browser calls itself Chrome, with its real version, and does not hide that it is automated', async () => {
+    const page = await web.open('nia', base + '/agent')
+    const probe = await chromium.launch({ chromiumSandbox: true })
+    const own = await (await probe.newPage()).evaluate(() => navigator.userAgent)
+    await probe.close()
+    assert.match(own, /HeadlessChrome\/\d/)
+    const expected = own.replace('HeadlessChrome', 'Chrome')
+    assert.ok(page.text.includes('header ' + expected), page.text)
+    assert.ok(page.text.includes('script ' + expected + ' webdriver true'), page.text)
+    assert.doesNotMatch(page.text, /HeadlessChrome\//)
   })
 
   test('types, chooses, ticks and clicks, then shows the new page', async () => {
@@ -324,6 +363,7 @@ describe('in a real browser', { skip: missing }, () => {
   test('an idle tab closes, the browser after it, and the sign-in stays', async () => {
     let closed = 0
     const counted = {
+      launch: (options) => chromium.launch(options),
       launchPersistentContext: async (...args) => {
         const context = await chromium.launchPersistentContext(...args)
         context.once('close', () => closed++)
