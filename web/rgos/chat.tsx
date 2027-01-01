@@ -513,6 +513,10 @@ export function Chat({
   const follow = useRef(true)
   const lastBottom = useRef(0)
   const lastHeight = useRef(0)
+  // When the composer shrinks, WebKit clamps scrollTop against the old content
+  // height before it lays out a new turn. That clamp is not a scroll gesture.
+  const movedUp = (el: HTMLElement) =>
+    el.scrollTop < Math.min(lastBottom.current, lastHeight.current - el.clientHeight) - 1
   const [jump, promptJump] = useState('')
   const [copyId, copied] = useState('')
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
@@ -847,25 +851,15 @@ export function Chat({
     const stream = list.current
     const transcript = stream?.querySelector('.transcript')
     if (!stream || !transcript || typeof ResizeObserver === 'undefined') return
-    let frame = 0
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => followSizeChange())
-    })
+    const observer = new ResizeObserver(() => followSizeChange())
     observer.observe(stream)
     observer.observe(transcript)
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
+    return () => observer.disconnect()
   }, [hasMessages])
   useLayoutEffect(() => {
     const stream = list.current
-    if (
-      stream &&
-      stream.scrollTop < lastBottom.current - 1 &&
-      stream.scrollHeight - stream.clientHeight - stream.scrollTop > 1
-    ) follow.current = false
+    if (stream && movedUp(stream) && stream.scrollHeight - stream.clientHeight - stream.scrollTop > 1)
+      follow.current = false
     if (atLatest() && follow.current) bottom()
     else promptJump('New messages')
   }, [latest?.id, latest?.text, latest?.botId, rows.length])
@@ -2144,13 +2138,7 @@ export function Chat({
             // attachment has enlarged the transcript, before the resize observer.
             // A reader scrolling up moves away from the previous offset.
             const distance = el.scrollHeight - el.clientHeight - el.scrollTop
-            if (
-              !focus &&
-              follow.current &&
-              end === rows.length &&
-              distance > 1 &&
-              (el.scrollTop >= lastBottom.current - 1 || el.scrollHeight < lastHeight.current)
-            ) {
+            if (!focus && follow.current && end === rows.length && distance > 1 && !movedUp(el)) {
               bottom()
               return
             }

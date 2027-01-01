@@ -241,7 +241,7 @@ export function DraftNotice({
                 : 'Already sent. Check this chat for the original message.'}
             </button>
           ) : status ? (
-            <span className="dr-saved" role="status" aria-busy={saving}>
+            <span className="dr-saved" data-confirmed={(!!active && !showSaving) || undefined} role="status" aria-busy={saving}>
               {showSaving || opening ? (
                 <LoaderCircle size={13} className="spin" />
               ) : (

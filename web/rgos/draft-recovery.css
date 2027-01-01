@@ -64,3 +64,21 @@
 .dr-library .rp-detail {
   margin: 4px 0;
 }
+
+/* A routine save uses the gutter under the composer. Keep warnings and
+   recovery actions in the scrollable area above the input. */
+.send-area:has(.dr-saved[data-confirmed]) {
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+.dr-strip:has(> .dr-saved[data-confirmed]:only-child) {
+  position: absolute;
+  inset: auto 0 max(0px, env(safe-area-inset-bottom) - 20px);
+  justify-content: center;
+  pointer-events: none;
+  min-height: 0;
+  margin: 0;
+}
+.dr-saved[data-confirmed] {
+  font-size: 11px;
+  padding-block: 2px;
+}
