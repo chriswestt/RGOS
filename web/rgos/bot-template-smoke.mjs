@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { pickChatTool, showBotOptions } from './check-ui.mjs'
+import { openBotForm, showMoreOptions } from './check-ui-a.mjs'
 
 const errors = []
 const listeners = new Set()
@@ -100,7 +100,8 @@ try {
     const page = await context.newPage()
     const press = (locator) => (mobile ? locator.tap() : locator.click())
     const close = (panel) => press(button(panel, 'Close'))
-    const edit = dialog(page, 'Bot settings'),
+    // A phone titles the form Edit Bot.
+    const edit = dialog(page, mobile ? 'Edit Bot' : 'Bot settings'),
       outgoing = dialog(page, 'Export template')
     const create = dialog(page, 'Create new Bot'),
       incoming = dialog(page, 'Import template')
@@ -142,8 +143,8 @@ try {
         .setInputFiles({ name: 'private.json', mimeType: 'application/json', buffer })
     }
     await page.goto(origin + '/n/' + seed.threadId)
-    await pickChatTool(page, 'Bot settings', mobile ? 'tap' : 'click')
-      await showBotOptions(page, mobile ? 'tap' : 'click')
+    await openBotForm(page, mobile ? 'tap' : 'click')
+    await showMoreOptions(page, mobile ? 'tap' : 'click')
     await expect(button(edit, 'Import template')).toHaveCount(0)
     await press(button(edit, 'Export template'))
     await expect(box(outgoing, 'Include instructions')).not.toBeChecked()
@@ -167,10 +168,11 @@ try {
     await expect(outgoing.getByRole('alert')).toContainText('credentials')
     await expect(button(outgoing, 'Download template')).toHaveCount(0)
     await close(outgoing)
-    await close(edit)
+    await press(button(edit, mobile ? 'Back' : 'Close'))
     await page.keyboard.press('Control+n')
     await expect(button(create, 'Export template')).toHaveCount(0)
     await field(create, 'Bot name').fill('Keep unsaved')
+    await showMoreOptions(page, mobile ? 'tap' : 'click')
     await press(button(create, 'Import template'))
     const fill = button(incoming, 'Fill new bot form')
     const use = box(incoming, 'Use these instructions')
