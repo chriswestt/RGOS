@@ -106,6 +106,10 @@ try {
   await expect(phone.locator('.live-task')).toBeVisible()
   await send(phone, 'Include Tuesday')
   await expect(desk.locator('article.mine').last()).toContainText('Include Tuesday')
+  for (const page of [desk, phone]) {
+    await expect(page.locator('.ct-controls, .typing-tools, .ct-trigger')).toHaveCount(0)
+    await expect(page.locator('.at-work-face .bot-character-art')).toHaveCount(1)
+  }
   await snap(phone, 'phone-working')
   calls[0].resolve('Monday is open.')
   await expect.poll(() => calls.length).toBe(2)

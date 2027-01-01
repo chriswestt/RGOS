@@ -1,5 +1,4 @@
-import { useRef } from 'react'
-import { Activity, ArrowUpRight, ChevronRight, Clock3, ListChecks, Pause, Square } from 'lucide-react'
+import { Activity, ArrowUpRight, ChevronRight, Clock3, Pause } from 'lucide-react'
 import type { Snapshot, Thread } from './client'
 import { Avatar } from './marks'
 import { progressCopy } from './progress'
@@ -8,16 +7,13 @@ import { taskLabels, type CurrentTask, type Group } from './task-index'
 import './current-tasks.css'
 
 type Props = {
-  inline: boolean
   group?: Group
   open: boolean
   show: (open: boolean) => void
-  single?: CurrentTask
   state: Snapshot
   thread: Thread
   inspect: (id: string) => void
   jump: (id: string) => void
-  stop: (id: string) => void
 }
 
 const clock = new Intl.DateTimeFormat(undefined, {
@@ -28,40 +24,27 @@ const clock = new Intl.DateTimeFormat(undefined, {
 })
 
 export function CurrentTasks({
-  inline,
   group,
   open,
   show,
-  single,
   state,
   thread,
   inspect,
   jump,
-  stop,
 }: Props) {
-  const launcher = useRef<HTMLButtonElement>(null)
   const paused = group?.paused ?? []
   const pending = group?.working ?? []
   const working = pending.filter((task) => !task.run.queued)
   const queued = pending.filter((task) => task.run.queued)
   const total = paused.length + pending.length
-  if (!total && !open) return null
+  if (!open) return null
   const tasks = [...paused, ...pending]
   const labels = open ? taskLabels(tasks, thread.id, state.threads) : undefined
-  const description = [
-    paused.length && paused.length + ' paused',
-    working.length && working.length + ' in progress',
-    queued.length && queued.length + ' queued',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
   function close() {
     const composer = document.querySelector<HTMLTextAreaElement>('.send-area .composer textarea')
     show(false)
-    // The launcher disappears when the final task finishes during review.
     requestAnimationFrame(() => {
-      const target = launcher.current ?? composer
+      const target = composer
       if (target?.isConnected && document.activeElement === document.body)
         target.focus({ preventScroll: true })
     })
@@ -148,59 +131,24 @@ export function CurrentTasks({
   }
 
   return (
-    <>
-      {!!total && !inline && (
-        <div className="ct-controls">
-          <button
-            type="button"
-            ref={launcher}
-            className="pill ct-trigger"
-            aria-label="Current tasks"
-            aria-description={description}
-            aria-haspopup="dialog"
-            title={'Current tasks · ' + description}
-            onClick={() => show(true)}
-          >
-            <ListChecks size={16} />
-            Current tasks
-            <b>{total}</b>
-            {!!paused.length && <span>{paused.length} paused</span>}
-            <ChevronRight size={14} />
-          </button>
-          {single && (
-            <button
-              type="button"
-              className="pill stop-task"
-              key={single.run.id}
-              onClick={() => stop(single.run.id)}
-            >
-              <Square size={10} />
-              Stop task
-            </button>
-          )}
-        </div>
-      )}
-      {open && (
-        <Panel title="Current tasks" close={close}>
-          {total ? (
-            <>
-              <p className="ct-intro">Open a task to review activity or choose Chat to see its message.</p>
-              {section(paused, 'Paused', Pause)}
-              {section(working, 'In progress', Activity)}
-              {section(queued, 'Queued', Clock3)}
-              {tasks.some((task) => task.multiStep) && (
-                <p className="rp-note">
-                  Resuming or stopping a task affects all its steps, including handoffs.
-                </p>
-              )}
-            </>
-          ) : (
-            <p role="status" className="rp-note">
-              No current tasks
+    <Panel title="Current tasks" close={close}>
+      {total ? (
+        <>
+          <p className="ct-intro">Open a task to review activity or choose Chat to see its message.</p>
+          {section(paused, 'Paused', Pause)}
+          {section(working, 'In progress', Activity)}
+          {section(queued, 'Queued', Clock3)}
+          {tasks.some((task) => task.multiStep) && (
+            <p className="rp-note">
+              Resuming or stopping a task affects all its steps, including handoffs.
             </p>
           )}
-        </Panel>
+        </>
+      ) : (
+        <p role="status" className="rp-note">
+          No current tasks
+        </p>
       )}
-    </>
+    </Panel>
   )
 }

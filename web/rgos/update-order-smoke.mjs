@@ -7,7 +7,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 
 const id = () => crypto.randomUUID()
-const bot = { id: id(), name: 'Sam', instructions: '', order: PROVIDERS }
+const bot = { id: id(), name: 'Sam', appearance: { version: id(), shape: 'Circle', letters: 'S', color: '#096e66' }, instructions: '', order: PROVIDERS }
 const now = Date.now() - 60000
 const thread = { id: id(), title: bot.name, botIds: [bot.id], group: false, updatedAt: now }
 const data = {
@@ -61,6 +61,9 @@ try {
       await expect.poll(() => chat.locator('article').evaluateAll((nodes) =>
         nodes.map((el) => el.matches('.is-typing') ? 'typing' : el.querySelector('.msg')?.textContent),
       )).toEqual(typing ? [...lines, 'typing'] : lines)
+      await expect(page.locator('.ct-controls, .typing-tools, .ct-trigger')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Current tasks', exact: true })).toHaveCount(0)
+      if (typing) await expect(chat.locator('.at-work-face .avatar')).toHaveText('S')
       await expect(chat.locator('.action-trail')).toHaveCount(0)
       await expect(chat).not.toContainText('Did 13 things')
       await expect(chat.locator('.turn:last-child .at-work-dots i')).toHaveCount(typing ? 3 : 0)
@@ -96,7 +99,7 @@ try {
   await check(false)
   // RGOS stores both halves of the handoff in the recipient's direct
   // chat. Reveal them only when opening the exchange, from either bot.
-  const peer = { ...bot, id: id(), name: 'Eva' }
+  const peer = { ...bot, id: id(), name: 'Eva', appearance: { version: id(), shape: 'Circle', letters: 'E', color: '#5855ba' } }
   const other = { ...thread, id: id(), botIds: [peer.id], title: peer.name }
   data.bots.push(peer)
   data.threads.push(other)

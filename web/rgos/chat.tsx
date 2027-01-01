@@ -742,7 +742,7 @@ function ChatView({
             focus && spot === m.id ? (pattern ?? 'here') : '',
             inlinePages.has(m.id), copyId === m.id, reactionId === m.id,
             m.status === 'working' && asks(m),
-            advanced, inlineTask?.id === m.id, failedTurn.get(m.runId) === m.id && resendBusy,
+            advanced, failedTurn.get(m.runId) === m.id && resendBusy,
           ].join()
         }
       />
@@ -1637,14 +1637,6 @@ function ChatView({
     quickStop(currentTasks.working[0], thread.id)
       ? currentTasks.working[0]
       : undefined
-  const inlineTask =
-    !jump &&
-    currentTasks?.working.length === 1 &&
-    !currentTasks.paused.length &&
-    !currentTasks.working[0].run.queued &&
-    visibleRows.at(-1)?.status === 'working'
-      ? visibleRows.at(-1)
-      : undefined
   // Treat an unqualified Stop as a local command only while work is running
   // here. Never redirect a reply, attachment, choice, targeted send or retry.
   const stopCommand =
@@ -2163,6 +2155,11 @@ function ChatView({
           onClick={() => setTool('specialists')}
         >
           <UsersRound /> Ask specialists
+        </Menu.Item>
+      )}
+      {currentTasks && (
+        <Menu.Item key="current" onClick={() => showTasks(true)}>
+          <ListChecks /> Current tasks
         </Menu.Item>
       )}
       <Menu.Item
@@ -3504,31 +3501,6 @@ function ChatView({
                           </div>
                         )}
                       </div>
-                      {inlineTask?.id === m.id && (
-                        <div className="typing-tools">
-                          {singleTask && (
-                            <button
-                              type="button"
-                              className="icon"
-                              aria-label="Stop task"
-                              title="Stop task"
-                              onClick={() => act('stop', singleTask.run.id)}
-                            >
-                              <Square size={11} fill="currentColor" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon"
-                            aria-label="Current tasks"
-                            title="Current tasks"
-                            aria-haspopup="dialog"
-                            onClick={() => showTasks(true)}
-                          >
-                            <ListChecks size={15} />
-                          </button>
-                        </div>
-                      )}
                       {sent && !typing && (m.text || m.attachments?.length) && (
                         <>
                           <div className="message-controls">
@@ -4077,14 +4049,11 @@ function ChatView({
             <CurrentTasks
               open={tasksOpen}
               show={showTasks}
-              single={singleTask}
-              inline={!!inlineTask}
               group={currentTasks}
               state={state}
               thread={thread}
               inspect={(id) => inspect({ id })}
               jump={(id) => select(thread.id, { id, fromPanel: true })}
-              stop={(id) => act('stop', id)}
             />
             {error && (
               <p className="compose-error" role="alert">
