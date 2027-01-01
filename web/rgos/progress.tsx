@@ -1,4 +1,3 @@
-import { Clock3 } from 'lucide-react'
 import type { Bot, Message } from './client'
 import { useLiveAnswer } from './live-answer'
 import { Avatar } from './marks'
@@ -34,23 +33,15 @@ export function LiveDraft({ message }: { message?: Message }) {
   ) : null
 }
 
-export function Working({ queued, bot }: { queued?: boolean; bot?: Bot }) {
+export function Working({ bot }: { bot?: Bot }) {
   return (
-    <div
-      className="working live-task"
-      role="status"
-      aria-label={queued ? 'Queued' : (bot?.name ?? 'Bot') + ' is typing'}
-    >
-      {!queued && bot && <Avatar bot={bot} size={26} />}
-      {queued ? (
-        <Clock3 size={14} aria-hidden="true" />
-      ) : (
-        <span className="task-pulse" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      )}
+    <div className="working live-task" role="status" aria-label={(bot?.name ?? 'Bot') + ' is typing'}>
+      {bot && <Avatar bot={bot} size={26} />}
+      <span className="task-pulse" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
     </div>
   )
 }

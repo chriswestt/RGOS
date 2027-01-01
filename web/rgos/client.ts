@@ -125,6 +125,7 @@ export type Message = {
     total?: number
   }
   queued?: true
+  answeredAt?: number
   quoteRange?: QuoteRange
   id: string
   threadId: string
