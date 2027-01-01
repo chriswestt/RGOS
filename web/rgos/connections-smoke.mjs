@@ -120,9 +120,16 @@ try {
     assert(
       await dialog.evaluate(
         (el) =>
-          [el, ...el.querySelectorAll('.ca-scroll,.ca-configured,.ca-configured b')].every(
+          [el, ...el.querySelectorAll('.ca-scroll,.ca-configured b')].every(
             (node) => node.scrollWidth <= node.clientWidth + 1,
-          ) && document.documentElement.scrollWidth <= window.innerWidth,
+          ) &&
+          // Measured by its contents: the plan link's tap area reaches past it by design.
+          [...el.querySelectorAll('.ca-configured')].every((box) =>
+            [...box.children].every(
+              (node) => node.getBoundingClientRect().right <= box.getBoundingClientRect().right + 1,
+            ),
+          ) &&
+          document.documentElement.scrollWidth <= window.innerWidth,
       ),
     )
   async function screenshot(name) {
@@ -147,9 +154,9 @@ try {
   await expect(btn('Connect ChatGPT')).toBeVisible()
   await expect(btn('Connect Claude')).toHaveCount(0)
   await search.fill('unknown app')
-  await btn('Show all apps').click()
+  await btn('Clear search').click()
   await expect(search).toHaveValue('')
-  await btn('Subscriptions').click()
+  await btn('Models').click()
   await expect(btn('Manage Computer')).toHaveCount(0)
   await btn('Connect ChatGPT').click()
   await expect(dialog.getByText('Limit reached')).toHaveCount(0)
@@ -185,7 +192,7 @@ try {
   await expect(plan).toHaveAttribute('href', /^https:\/\/help\.openai\.com\/en\/articles\/12642688-/)
   await dialog.getByText('Last ChatGPT attempt across all bots').click()
   await expect(dialog.getByText('Limit reached')).toBeVisible()
-  await expect(dialog.locator('time')).toHaveCount(0)
+  await expect(dialog.locator('time')).toHaveCount(1)
   await expect(dialog.getByText(/Check usage and billing with ChatGPT/)).toBeVisible()
   await page.setViewportSize({ width: 320, height: 640 })
   await screenshot('signed-in')
@@ -199,9 +206,10 @@ try {
   await expect(dialog.getByRole('status')).toContainText('Sign-in checked. No task was sent.')
   await expect(dialog.getByText('Limit reached')).toBeVisible()
   await btn('Connect apps').click()
-  await btn('Connected').click()
+  await btn('All').click()
+  await dialog.getByRole('button', { name: /^Connected \d/ }).click()
   await expect(btn('Manage ChatGPT')).not.toContainText('Last attempt')
-  await expect(btn('Manage ChatGPT')).toContainText('Connected')
+  await expect(btn('Manage ChatGPT')).toContainText('Manage')
   await expect(btn('Manage ChatGPT')).toHaveAccessibleDescription(/Signed in with Codex.+Limit reached/)
   await portrait()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -212,7 +220,7 @@ try {
   await expect(btn('Disconnect ChatGPT')).toHaveCount(0)
   await btn('Connect apps').click()
 
-  await btn('Computers').click()
+  await dialog.getByRole('group', { name: 'App category' }).getByRole('button', { name: 'Computer', exact: true }).click()
   await btn('Manage Computer').click()
   await expect(dialog).toContainText('Online')
   await expect(dialog).toContainText('Storage')
