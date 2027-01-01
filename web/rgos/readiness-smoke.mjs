@@ -120,6 +120,12 @@ try {
     // Drafts are kept by default. Their key request carries no text or files.
     if (req.url() === origin + '/api/draft-recovery' && req.postData() === '{"action":"unlock"}')
       return route.continue()
+    // The sidebar lists which apps are connected. It sends no words and opens nothing.
+    if (
+      req.url() === origin + '/api/integrations' &&
+      req.postData() === '{"action":"list","search":"","connected":true}'
+    )
+      return route.fulfill({ json: { items: [], nextCursor: null } })
     if (url.origin !== origin || req.method() !== 'GET') {
       errors.push('Unexpected external or non-GET request ' + url.pathname)
       return route.abort()
@@ -224,20 +230,26 @@ try {
   await button('View iPhone setup').tap()
   await expect(button('Manage iPhone', general)).toBeFocused()
   await expect(button('Manage iPhone', general)).toBeInViewport()
+  // The narrower layout draws the sidebar again, which looks up apps once. Let
+  // that finish so it is not counted with the launch checks.
+  const sidebar = page.waitForResponse((res) => res.url() === origin + '/api/integrations')
   await page.setViewportSize(phone)
+  await sidebar
   await check()
   await capture('narrow')
   await button('View alert settings').tap()
   await expect(panel('Permissions')).toBeVisible()
-  await button('Close', panel('Permissions')).tap()
+  // A phone steps back from a part of Settings to the list, rather than closing.
+  await page.getByRole('button', { name: 'All settings', exact: true }).tap()
   remote = true
   await page.emulateMedia({ colorScheme: 'light' })
   await page.evaluate(() => sessionStorage.setItem('test-speech-only', '1'))
   await page.evaluate(() => localStorage.setItem('rgos.preferences.v1', JSON.stringify({ theme: 'light' })))
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
-  await settings()
-  await check()
+  // A phone opens Settings on the list of its parts, with Launch checks in it.
+  await pickChatTool(page, 'Settings', 'tap')
+  await check(button('Launch checks', panel('Settings')))
   await expect(row('Access')).toContainText('Paired device')
   await expect(row('Voice notes')).toContainText('Unavailable')
   await expect(row('Dictation and calls')).toContainText('Browser support')
@@ -252,7 +264,7 @@ try {
   await button('Review bot access').scrollIntoViewIfNeeded()
   await capture('landscape')
   await button('Review bot access').tap()
-  await expect(panel('Bots')).toBeVisible()
+  await expect(panel('Bot')).toBeVisible()
   assert.deepEqual(errors, [])
   console.log(
     'PASS',
