@@ -1,5 +1,6 @@
 // Owner-approved memory flows through the existing FounderOS OptimalEngine
 // search and session-commit contract. Keep routing IDs and receipts alongside chats.
+import { shownText, spokenWords } from './voice.mjs'
 import { createHash } from 'node:crypto'
 import { hasSecret } from './secret-text.mjs'
 
@@ -390,6 +391,8 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
         WHERE m.runId=? AND m.threadId=? AND m.botId IS NULL AND m.status='done'`,
       )
       .get(job.runId, job.threadId)
+    // A voice note he sent alone is saved like what he typed.
+    if (row && !row.text) row.text = spokenWords(db, row.id)
     if (!row || row.text !== job.task) return {}
     const save = explicitlySave.test(row.text)
     if (row.destination !== scope.destination) return save ? { saved: false } : {}
@@ -559,7 +562,8 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       if (halted && !row.botId) record.note = 'He stopped this request himself. Do not carry it out or finish it unless he asks again now.'
       if (row.joined) record.note = 'He sent this while you were still working. The reply right after it answers it too.'
       const broke = row.botId && (row.status !== 'done' || row.run !== 'done')
-      const full = broke ? (row.text + (halted ? ' (stopped by the owner)' : ' (did not finish)')).trim() : row.text
+      const said = shownText(db, row)
+      const full = broke ? (row.text + (halted ? ' (stopped by the owner)' : ' (did not finish)')).trim() : said
       const cap = i < 2 ? NEWEST : EACH
       return { record, botId: row.botId, full, cap, size: quoted(clip(full, cap)), give: 0, head: JSON.stringify({ ...record, text: '' }).length + 1 }
     })

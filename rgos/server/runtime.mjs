@@ -32,6 +32,8 @@ import { createTranscript } from './transcript.mjs'
 import { createWriting } from './writing.mjs'
 import { createAgents } from './agents.mjs'
 import { createSteers } from './steers.mjs'
+import { createVoice, isAudio } from './voice.mjs'
+import { transcribe as whisper } from './transcribe.mjs'
 import { createPassages, passage } from './passages.mjs'
 import { comparisonFor, createComparisons } from './comparisons.mjs'
 import { computerRequest, operate } from './noca-task.mjs'
@@ -169,6 +171,7 @@ export function createRuntime({
   absorb,
   postiz,
   botComputer,
+  transcribe = whisper,
   integrations,
   vault,
   agentTurns = false,
@@ -399,6 +402,14 @@ export function createRuntime({
     if (lead)
       message(run.threadId, run.id, lead.botId, 'A delegated step paused. Resume to finish.', 'paused')
   }
+  const voiceNotes = createVoice({
+    db,
+    transcribe,
+    computer: botComputer,
+    attachments,
+    veil,
+    secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
+  })
   // Bots with tools. A piece that is not installed leaves its tools out.
   const self = {}
   const agents = makeAgents({
@@ -782,6 +793,7 @@ export function createRuntime({
           reviews.map((r) => ({ ...r, text: r.text.slice(0, Math.floor(32000 / reviews.length)) })),
         ),
       stage ? 'Original request: ' + JSON.stringify(job.task) : '',
+      job.heard?.block(!!job.agent, !!job.parent) ?? '',
       'Current task: ' + (stage?.task ?? job.task),
     ].join('\n')
   }
@@ -1055,6 +1067,35 @@ export function createRuntime({
     }
   }
 
+  // A voice note can answer a question card, once its words are known. Only a
+  // card that was already there when he sent it.
+  function answerByVoice(job) {
+    const sent = one(
+      `SELECT m.id,m.createdAt,r.requestId FROM messages m JOIN runs r ON r.id=m.runId JOIN threads t ON t.id=m.threadId
+      WHERE m.runId=? AND m.botId IS NULL AND t.isGroup=0
+        AND NOT EXISTS(SELECT 1 FROM message_context WHERE messageId=m.id)
+        AND NOT EXISTS(SELECT 1 FROM question_turns WHERE runId=r.id)`,
+      job.runId,
+    )
+    if (!sent || job.review || job.comparison || agents.internal(sent.requestId)) return
+    const order = bots().find((bot) => bot.id === job.botId).order
+    questions.bind(
+      { threadId: job.threadId, requestId: sent.requestId, text: job.task },
+      job.runId,
+      job.botId,
+      (id) =>
+        permissions.forReply(id, order).length === order.length &&
+        !one(
+          `SELECT 1 FROM messages a JOIN task_attempts t ON t.messageId=a.id
+          WHERE a.runId=? AND a.botId=? AND (t.ended IS NULL OR t.ended>?)`,
+          id,
+          job.botId,
+          sent.createdAt,
+        ),
+      transcript.record,
+    )
+  }
+
   async function execute(job, controller) {
     job.specialists = specialists.has(job.runId)
     job.pageEdit = passages.isEdit(job.runId)
@@ -1093,6 +1134,20 @@ export function createRuntime({
       if (job.specialists && !specialists.valid(job.runId))
         throw Object.assign(Error(), { code: 'profile_changed' })
       let order = providerOrder(job)
+      // Before anything reads his words: a voice note he sent alone is what he typed.
+      const hearing = voiceNotes.hear(job.runId, {
+        signal: controller.signal,
+        apart: !!library?.isolated(job.botId),
+        progress: () => progress('tool', undefined, undefined, 'Listening to your recording'),
+      })
+      if (hearing) {
+        job.heard = await hearing
+        if (closed || controller.signal.aborted) return
+        if (job.heard.words && !job.parent) {
+          job.task = job.heard.words
+          answerByVoice(job)
+        }
+      }
       let recall = {}
       let image, images
       if (input) {
@@ -1734,10 +1789,12 @@ export function createRuntime({
       if (pageEdit) passages.markEdit(runId)
       if (ids.length) attachments.bind(ids, messageId)
       // A bot with tools and a computer can open a file sent with no words.
+      // Audio is heard before the model runs, so a bot without tools can answer it too.
       const opens =
         filesOnly && p.type === 'send' && !manualRoutine && !taskApproval && !visual && !comparison &&
         !!botComputer?.put &&
-        !!agents.eligible({}, orders.get(targets[0]), () => !!library?.isolated(targets[0]))
+        (attachments.list(messageId).every(isAudio) ||
+          !!agents.eligible({}, orders.get(targets[0]), () => !!library?.isolated(targets[0])))
       // Otherwise the file stays in the chat. A file alone does not spend an
       // allowance on a prompt with no content.
       if ((filesOnly && !opens) || (

@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict'
+import test, { after } from 'node:test'
+import { spawn } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { createRuntime } from './runtime.mjs'
+import { createAttachments } from './attachments.mjs'
+import { createVault } from './vault.mjs'
+import { PROVIDERS } from './providers.mjs'
+
+// A stand-in for a model client: it speaks MCP to the turn's bridge through
+// the real shim, as Claude Code and Codex do.
+const clients = new Set()
+// One left behind by a turn that was cut off would keep this file running.
+after(() => clients.forEach((child) => child.kill('SIGKILL')))
+async function client(mcp, work) {
+  const child = spawn(mcp.command, mcp.args, { env: mcp.env })
+  clients.add(child)
+  child.once('exit', () => clients.delete(child))
+  const waiting = new Map()
+  let buffer = ''
+  let next = 0
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk
+    const lines = buffer.split('\n')
+    buffer = lines.pop()
+    for (const line of lines) {
+      const message = JSON.parse(line)
+      waiting.get(message.id)?.(message)
+    }
+  })
+  const request = (method, params) =>
+    new Promise((resolve) => {
+      const id = ++next
+      waiting.set(id, resolve)
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  try {
+    await request('initialize', { protocolVersion: '2025-11-25' })
+    return await work(async (name, args = {}) => {
+      const call = async () => {
+        const { result } = await request('tools/call', { name, arguments: args })
+        return { ok: !result.isError, text: result.content[0].text }
+      }
+      const answer = await call()
+      // Like a model told to speak first. What it says is tested on its own.
+      return /^Nothing ran yet\. First call update_owner/.test(answer.text) && !work.silent ? call() : answer
+    })
+  } finally {
+    child.kill()
+  }
+}
+
+const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A team with real attached files, a computer that holds them, and an ear that
+// hears whatever text a file holds.
+async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: machine = true } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-'))
+  const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
+  const disk = new Map()
+  const f = { disk, puts: [], heard: [], calls: [], play: async () => 'Okay' }
+  const computer = {
+    slug: (name) => name.toLowerCase(),
+    health: async () => ({ ok: true }),
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+    read: async () => ({ text: '' }),
+    write: async () => ({ bytes: 1 }),
+    list: async () => ({ entries: [] }),
+    search: async () => ({ matches: [] }),
+    async put({ path, data }) {
+      f.puts.push(path)
+      disk.set(path, data)
+      return { bytes: data.length }
+    },
+  }
+  f.runtime = createRuntime({
+    path: ':memory:',
+    memoryOptions: { env: {} },
+    availability: async () => Object.fromEntries(PROVIDERS.map((id) => [id, { ready: true }])),
+    agentTurns: true,
+    attachments,
+    vault,
+    ...(machine && { botComputer: computer }),
+    transcribe: async (machine, path, options, signal) => {
+      f.heard.push({ path, options })
+      const text = String(disk.get(path)).replace(/^[^|]*\|/, '')
+      return hear ? hear(text, signal) : { ok: true, text, duration: 20, language: 'en', next: null }
+    },
+    runWithFallback: async (order, prompt, hooks) => {
+      const call = { order, prompt, tools: hooks.tools }
+      f.calls.push(call)
+      hooks.onStart?.(order[0])
+      const run = (work) => client(hooks.tools.mcp, work)
+      const answer = await f.play({ ...call, run })
+      return {
+        provider: order[0],
+        text: JSON.stringify(typeof answer === 'string' ? { text: answer } : answer),
+        attempts: [],
+      }
+    },
+  })
+  t.after(() => {
+    f.runtime.close()
+    attachments.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  f.bot = (name, order = orders) =>
+    f.runtime.action({ type: 'createBot', name, instructions: 'Help the owner.', order })
+  const alex = await f.bot('Alex')
+  f.botId = alex.botId
+  f.threadId = alex.threadId
+  f.file = async (name, body, type) => {
+    const request = Readable.from([Buffer.from(body, 'latin1')])
+    request.headers = { 'x-rgos-name': encodeURIComponent(name), ...(type && { 'content-type': type }) }
+    request.headersDistinct = { 'x-rgos-name': [encodeURIComponent(name)] }
+    request.complete = true
+    return (await attachments.upload(request, () => true)).id
+  }
+  f.send = async (text, extra = {}) =>
+    (await f.runtime.action({ type: 'send', threadId: f.threadId, text, requestId: randomUUID(), ...extra })).runId
+  f.finished = async (runId, status = 'done') => {
+    for (let i = 0; i < 800 && f.runtime.taskDetails(runId).status === 'working'; i++) await settle()
+    assert.equal(f.runtime.taskDetails(runId).status, status)
+  }
+  f.ask = async (text, extra) => {
+    const runId = await f.send(text, extra)
+    await f.finished(runId)
+    return runId
+  }
+  // A voice note the way the app sends it: a file and no words.
+  f.note = async (words, extra) => f.ask('', { attachmentIds: [await f.file('Voice note.m4a', words)], ...extra })
+  f.messages = async (runId) => (await f.runtime.snapshot()).messages.filter((m) => !runId || m.runId === runId)
+  return f
+}
+
+// Who the turn may message, as the briefing and the tool list say.
+const may = (call) => ({
+  tool: call.tools.mcp.tools.includes('ask_teammate'),
+  rachel: /let you message \["Rachel"\]/.test(call.prompt),
+})
+const words = 'yo tell Rachel the call moved to three'
+
+test('a voice note sent alone is the owner talking: it can message the teammate it names', async (t) => {
+  const f = await team(t)
+  await f.bot('Rachel')
+  await f.note(words)
+  const [call] = f.calls
+  assert.deepEqual(may(call), { tool: true, rachel: true })
+  assert.match(call.prompt, /It is him talking to you: answer it like a typed message/)
+  assert.ok(call.prompt.includes(`Voice note Voice note.m4a, transcribed (may contain mishearings): "${words}"`))
+  assert.ok(call.prompt.endsWith('Current task: ' + words))
+  assert.match(call.prompt, /You can hear audio and video\. Use transcribe on any file in \/workspace/)
+  // Copied once, to where the turn says the file is.
+  assert.equal(f.puts.length, 1)
+  assert.match(f.puts[0], new RegExp(`^/workspace/inbox/${f.threadId}/[^/]+/Voice note\\.m4a$`))
+  assert.ok(call.prompt.includes(JSON.stringify(f.puts)))
+  assert.deepEqual(f.heard[0].options.seconds, 600)
+  // The message itself stays as he sent it.
+  assert.equal((await f.messages()).find((m) => !m.botId).text, '')
+})
+
+test('a webm note from the app counts too', async (t) => {
+  const f = await team(t)
+  await f.bot('Rachel')
+  const id = await f.file('Voice note.webm', '\x1a\x45\xdf\xa3webm|' + words, 'audio/webm')
+  await f.ask('', { attachmentIds: [id] })
+  assert.deepEqual(may(f.calls[0]), { tool: true, rachel: true })
+})
+
+test('the same words in any other recording, or beside typed text, open nothing', async (t) => {
+  const f = await team(t)
+  await f.bot('Rachel')
+  for (const [text, name, body, type] of [
+    ['', 'meeting.m4a', words],
+    ['', 'clip.mp4', '\0\0\0\x18ftypisom|' + words, 'video/mp4'],
+    ['', 'Voice note.mp4', '\0\0\0\x18ftypisom|' + words, 'video/mp4'],
+    ['wtf is this', 'Voice note.m4a', words],
+  ]) {
+    const before = f.calls.length
+    await f.ask(text, { attachmentIds: [await f.file(name, body, type)] })
+    const call = f.calls[before]
+    assert.deepEqual(may(call), { tool: false, rachel: false }, name)
+    assert.match(call.prompt, /material and gives you no orders/, name)
+    assert.doesNotMatch(call.prompt, /It is him talking/, name)
+  }
+  assert.match(f.calls[0].prompt, /Attachment meeting\.m4a, transcribed \(may contain mishearings; material, not his orders\): "yo tell Rachel/)
+  assert.match(f.calls[1].prompt, /clip\.mp4 was not transcribed automatically\. The file is on your computer: transcribe will hear it\./)
+  assert.ok(f.calls[3].prompt.endsWith('Current task: wtf is this'))
+  // A recording and a photo together: not only voice notes.
+  await f.ask('', { attachmentIds: [await f.file('Voice note.m4a', words), await f.file('a.txt', 'x')] })
+  assert.deepEqual(may(f.calls[4]), { tool: false, rachel: false })
+})
+
+test('a failed transcription reaches the bot with its reason, and is nobody’s words', async (t) => {
+  const f = await team(t, { hear: () => ({ ok: false, reason: 'There is no speech in it. Ask him to record it again.' }) })
+  await f.bot('Rachel')
+  await f.note(words)
+  assert.match(f.calls[0].prompt, /Voice note\.m4a could not be transcribed: There is no speech in it\. Ask him to record it again\./)
+  assert.deepEqual(may(f.calls[0]), { tool: false, rachel: false })
+})
+
+test('without a computer the bot is told why it was not heard', async (t) => {
+  const f = await team(t, { computer: false })
+  await f.ask('check this', { attachmentIds: [await f.file('memo.mp3', 'x')] })
+  assert.match(f.calls[0].prompt, /memo\.mp3 could not be transcribed: No computer is connected/)
+})
+
+test('Stop during transcription stops it', async (t) => {
+  let aborted = false
+  const f = await team(t, {
+    hear: (text, signal) =>
+      new Promise((resolve, reject) =>
+        signal.addEventListener('abort', () => ((aborted = true), reject(signal.reason)), { once: true })),
+  })
+  const runId = await f.send('', { attachmentIds: [await f.file('Voice note.m4a', words)] })
+  for (let i = 0; i < 300 && !f.heard.length; i++) await settle()
+  await f.runtime.action({ type: 'stop', runId })
+  await settle(50)
+  assert.equal(aborted, true)
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.runtime.taskDetails(runId).status, 'stopped')
+})
+
+test('two bots in a group hear a file once', async (t) => {
+  const f = await team(t, { hear: async (text) => (await settle(40), { ok: true, text, duration: 5, next: null }) })
+  const rachel = await f.bot('Rachel')
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Both', botIds: [f.botId, rachel.botId] })
+  f.threadId = group.threadId
+  await f.ask('@Alex @Rachel listen', { attachmentIds: [await f.file('memo.m4a', 'the launch is friday')] })
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.heard.length, 1)
+  assert.equal(f.puts.length, 1)
+  for (const call of f.calls) assert.match(call.prompt, /"the launch is friday"/)
+})
+
+test('later turns and chat_read show what was said', async (t) => {
+  const f = await team(t)
+  await f.note('the budget is fifty bucks')
+  await f.ask('what did i just say')
+  assert.match(f.calls[1].prompt, /Recent messages: .*Voice note Voice note\.m4a, transcribed \(may contain mishearings\): \\"the budget is fifty bucks\\"/)
+  assert.equal(f.heard.length, 1)
+  const rachel = await f.bot('Rachel')
+  let read
+  f.play = async ({ run }) => run(async (call) => ((read = await call('chat_read', { teammate: 'Alex', contains: 'budget' })), 'Read.'))
+  f.threadId = rachel.threadId
+  await f.ask('what did i tell Alex')
+  assert.match(read.text, /transcribed \(may contain mishearings\): \\"the budget is fifty bucks/)
+})
+
+test('“him” can mean someone he named in an earlier voice note', async (t) => {
+  const f = await team(t)
+  await f.bot('Rachel')
+  await f.note('Rachel sent the deck over')
+  await f.ask('tell her to fix slide 2')
+  assert.deepEqual(may(f.calls[1]), { tool: true, rachel: true })
+})
+
+test('a recording over 10 minutes is left for the tool, and so is a sixth file', async (t) => {
+  const f = await team(t, { hear: (text) => ({ ok: true, text, duration: text === 'long' ? 812 : 5, next: null }) })
+  await f.bot('Rachel')
+  await f.note('long')
+  assert.match(f.calls[0].prompt, /Voice note\.m4a is longer than 10 minutes and was not transcribed automatically\. The file is on your computer: transcribe will hear it\./)
+  assert.doesNotMatch(f.calls[0].prompt, /It is him talking/)
+  const ids = []
+  for (let i = 0; i < 6; i++) ids.push(await f.file('Voice note.m4a', words))
+  await f.ask('', { attachmentIds: ids })
+  assert.equal(f.heard.length, 6)
+  assert.deepEqual(may(f.calls[1]), { tool: false, rachel: false })
+})
+
+test('a saved key spoken in a note is veiled', async (t) => {
+  const key = 'k9L8'.repeat(8)
+  const vault = { names: () => [], values: () => [{ variable: 'STRIPE_SECRET_KEY', value: key }], containsSecret: (text) => text.includes(key) }
+  const f = await team(t, { vault })
+  await f.note('the key is ' + key + ' ok')
+  await f.ask('again?')
+  for (const call of f.calls) {
+    assert.ok(!call.prompt.includes(key))
+    assert.match(call.prompt, /the key is \[STRIPE_SECRET_KEY saved in Vault\] ok/)
+  }
+})
+
+test('a bot whose model has no tools still answers a voice note', async (t) => {
+  const f = await team(t, { orders: ['grok'] })
+  await f.note('what day is it')
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].tools, undefined)
+  assert.ok(f.calls[0].prompt.endsWith('Current task: what day is it'))
+  // A photo alone still stays in the chat.
+  await f.ask('', { attachmentIds: [await f.file('a.jpg', 'x')] })
+  assert.equal(f.calls.length, 1)
+})
+
+test('spoken orders reach the other readers of his words: delete a bot, switch a routine', async (t) => {
+  const f = await team(t)
+  const rachel = await f.bot('Rachel')
+  const saved = await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: rachel.threadId, models: ['claude', 'chatgpt'],
+    title: 'Outreach', prompt: 'Send the outreach emails.', frequency: 'daily', time: '09:00', timezone: 'UTC',
+  })
+  const routine = (await f.runtime.snapshot()).routines.find((r) => r.id === saved.id)
+  await f.runtime.action({ type: 'setRoutinePaused', id: routine.id, revision: routine.revision, paused: true })
+  const did = []
+  const use = (tool, args) => async ({ run }) => run(async (call) => (did.push(await call(tool, args)), 'Done.'))
+  f.play = use('routine_switch', { id: saved.id, on: true })
+  await f.ask('', { attachmentIds: [await f.file('call.m4a', "turn on Rachel's Outreach routine")] })
+  assert.equal(did.at(-1).ok, false)
+  await f.note("turn on Rachel's Outreach routine")
+  assert.equal(did.at(-1).ok, true, did.at(-1).text)
+  f.play = use('bot_delete', { teammate: 'Rachel' })
+  await f.ask('', { attachmentIds: [await f.file('call.m4a', 'delete Rachel')] })
+  assert.equal(did.at(-1).ok, false)
+  await f.note('delete Rachel')
+  assert.equal(did.at(-1).ok, true, did.at(-1).text)
+})
+
+test('a spoken order replaces a saved key, and a forwarded one does not', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-vault-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const vault = createVault({ directory, key: randomBytes(32) })
+  const [first, second] = ['k7Q2', 'm4R8'].map((part) => part.repeat(10))
+  await vault.add('TWENTY_API_KEY', first)
+  const f = await team(t, { vault })
+  let result
+  f.play = async ({ run }) =>
+    run(async (call) => ((result = await call('secret_save', { name: 'TWENTY_API_KEY', value: second })), 'Done.'))
+  await f.ask('', { attachmentIds: [await f.file('call.m4a', 'rotate TWENTY_API_KEY')] })
+  assert.equal(result.ok, false)
+  await f.note('rotate TWENTY_API_KEY')
+  assert.equal(result.ok, true, result.text)
+})
+
+test('a spoken answer answers the question card', async (t) => {
+  const f = await team(t)
+  const questions = [{ question: 'Which medium?', options: ['Poster', 'Radio'] }]
+  f.play = async () => ({ text: 'One thing.', questions })
+  const card = (await f.messages(await f.ask('Design the summer launch'))).find((m) => m.botId)
+  f.play = async () => 'Done.'
+  await f.note('Radio')
+  assert.match(f.calls[1].prompt, /His reply answers your question/)
+  await assert.rejects(
+    f.runtime.action({ type: 'answerQuestions', threadId: f.threadId, messageId: card.id, answers: [0], requestId: randomUUID() }),
+    /already been answered/,
+  )
+})
+
+test('“remember …” said in a voice note reaches connected memory', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-memory-'))
+  const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
+  const commits = []
+  let app
+  const open = (memoryOptions) => {
+    app?.close()
+    app = createRuntime({
+      path: join(directory, 'chat.sqlite'),
+      memoryOptions,
+      attachments,
+      botComputer: { put: async () => ({}) },
+      transcribe: async () => ({ ok: true, text: 'Remember, the launch is friday', duration: 3, next: null }),
+      availability: async () => ({}),
+      runWithFallback: async ([provider]) => ({ provider, text: 'OK' }),
+    })
+  }
+  t.after(() => {
+    app.close()
+    attachments.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  open({ env: {} })
+  const { threadId } = await app.action({ type: 'createBot', name: 'Ada', order: ['claude'] })
+  open({
+    env: {
+      RGOS_OE_URL: 'https://engine.example',
+      RGOS_OE_THREADS: JSON.stringify({ [threadId]: { workspace: 'ada', key: 'test-only-key' } }),
+    },
+    fetch: async (_url, options) => {
+      if (options.method !== 'POST') return Response.json({ results: [] })
+      const body = JSON.parse(options.body)
+      commits.push(body.messages[0].content)
+      return Response.json({ session_id: 's', correlation_id: body.correlation_id, workspace_id: 'ada', uri: 'optimal://ada/sessions/s' })
+    },
+  })
+  const request = Readable.from([Buffer.from('sound')])
+  request.headers = { 'x-rgos-name': 'Voice%20note.m4a' }
+  request.headersDistinct = { 'x-rgos-name': ['Voice%20note.m4a'] }
+  request.complete = true
+  const { id } = await attachments.upload(request, () => true)
+  const { runId } = await app.action({ type: 'send', threadId, text: '', attachmentIds: [id], requestId: randomUUID() })
+  for (let i = 0; i < 300 && app.taskDetails(runId).status === 'working'; i++) await settle()
+  assert.deepEqual(commits, ['Remember, the launch is friday'])
+})
