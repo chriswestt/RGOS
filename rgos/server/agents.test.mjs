@@ -3520,3 +3520,42 @@ test('a choice that pays uses the tap up like a press', async (t) => {
   assert.deepEqual(got.map((answer) => !/nothing was pressed/i.test(answer.text)), [true, false, false])
   assert.equal(web.moves.length, 1)
 })
+
+test('a press that only leads on keeps the tap when the card showed a total', async (t) => {
+  const at = (label, path, total = '') => ({ label, role: 'button', url: 'https://shop.example.com/' + path, total })
+  const total = 'Total: $32.39'
+  const now = at('Buy Now', 'item/cable', total)
+  const one = await tapped(t, now, [now, at('Place order', 'order/review', total), at('Place order', 'order/review', total)])
+  assert.deepEqual(one.ran, [true, true, false])
+  // The same button does not go twice on one tap.
+  assert.deepEqual((await tapped(t, now, [now, now])).ran, [true, false])
+  // A press that shows no total is still only covered if it is the one on the card.
+  assert.deepEqual((await tapped(t, at('Place order', 'x', total), [at('Pay with PayPal', 'item/cable')])).ran, [false])
+  const onward = await tapped(t, at('Place order', 'x', total), [at('Buy it now', 'item/cable', total), at('Place order', 'x', total)])
+  assert.deepEqual(onward.ran, [true, true])
+  // No total on the card yet: the button that shows it asks once more.
+  const unseen = await tapped(t, at('Buy Now', 'item/cable'), [at('Buy Now', 'item/cable'), at('Place order', 'order/review', total)])
+  assert.deepEqual(unseen.ran, [true, false])
+  assert.equal(unseen.next.summary, 'Pay $32.39 on shop.example.com?')
+  // On a payment page even these words are the payment.
+  const pay = at('Pay with PayPal', 'payment', total)
+  assert.deepEqual((await tapped(t, pay, [pay, at('Place order', 'x', total)])).ran, [true, false])
+})
+
+test('a lead-on that lands on a confirmation uses the tap up', async (t) => {
+  const web = await browserService()
+  web.about = { e1: { label: 'Buy Now', role: 'button', url: 'https://shop.example.com/item', total: 'Total: $9.00' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('buy it')
+  let got
+  f.play = async ({ run }) => {
+    web.url = 'https://shop.example.com/thank-you'
+    web.about.e2 = { label: 'Place order', role: 'button', url: 'https://shop.example.com/x', total: 'Total: $9.00' }
+    got = await run((call) => each(call, [click('e1'), click('e2')]))
+    return 'Done.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.deepEqual(got.map((answer) => !/nothing was pressed/i.test(answer.text)), [true, false])
+})

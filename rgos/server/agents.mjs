@@ -11,7 +11,7 @@ import { shownText, spokenWords } from './voice.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox, siteOf } from './toolbox.mjs'
-import { holds, holdsChoice, parseKey, readSum, shownSum } from './web-spend.mjs'
+import { holds, holdsChoice, leadsOn, parseKey, paymentPage, readSum, shownSum } from './web-spend.mjs'
 import { openBridge } from './agent-bridge.mjs'
 
 // Only these clients can call tools. The others keep answering with text.
@@ -576,6 +576,10 @@ export function createAgents({
   // Which step of the turn an approval or a judged element belongs to, so steps
   // sent together cannot take each other's.
   const stepKey = (at) => String(at?.ref ?? (at?.key === undefined ? '' : (parseKey(at.key)?.key ?? at.key)))
+  // A page that says the order is in.
+  const ordered = /\b(?:thank(?:s| you) for (?:your )?(?:order|purchase|payment)|order (?:has been |was )?(?:placed|confirmed|received|complete[d]?)|order (?:confirmation|number)|payment (?:successful|received|complete[d]?|confirmed)|purchase (?:complete[d]?|successful)|your order is (?:confirmed|on its way)|receipt)\b/i
+  const confirmed = (page) =>
+    ordered.test(`${page?.title ?? ''}\n${page?.text ?? ''}`) || /(?:thank|confirm(?:ed|ation)|success|complete|receipt)/i.test(URL.parse(String(page?.url))?.pathname ?? '')
   // Makes a press. An approved one is used up before it is made, so a restart or
   // a page that closes itself cannot pay twice. It is given back only when the
   // service marks the refusal as one from before anything was sent to the page.
@@ -587,8 +591,25 @@ export function createAgents({
     ctx.judged?.delete(stepKey(move))
     const takenBack = ctx.takenBack
     if (using) forgetPage(ctx.job.runId)
+    // Not if he called it off meanwhile.
+    const giveBack = (press) => {
+      if (ctx.takenBack !== takenBack) return false
+      ctx.press = press
+      write(
+        'INSERT OR REPLACE INTO agent_settings VALUES (?,?)',
+        pageKey(requestOf(ctx.job.runId)),
+        JSON.stringify({ tool: 'browser', press }),
+      )
+      return true
+    }
     try {
-      return await step(token === undefined ? move : { ...move, token })
+      const page = await step(token === undefined ? move : { ...move, token })
+      // A press that only led on keeps the tap, for another button than itself.
+      if (using?.onward && !confirmed(page)) {
+        const { onward, ...press } = using
+        giveBack({ ...press, led: [...(press.led ?? []), onward] })
+      }
+      return page
     } catch (error) {
       if (!using || ctx.signal.aborted) throw error
       if (error?.untouched !== true)
@@ -596,15 +617,9 @@ export function createAgents({
           (error?.expose ? error.message + ' ' : '') +
             'The press was sent: look at the page before pressing anything, and do not order again unless the page shows it did not go through.',
         )
-      // Not if he called it off meanwhile.
-      if (ctx.takenBack !== takenBack) throw error
-      ctx.press = using
-      write(
-        'INSERT OR REPLACE INTO agent_settings VALUES (?,?)',
-        pageKey(requestOf(ctx.job.runId)),
-        JSON.stringify({ tool: 'browser', press: using }),
-      )
-      throw expose(error.message + ' ' + stillOwed(using))
+      const { onward, ...press } = using
+      if (!giveBack(press)) throw error
+      throw expose(error.message + ' ' + stillOwed(press))
     }
   }
   const turnBrowser = web && {
@@ -649,7 +664,9 @@ export function createAgents({
     const at = URL.parse(String(url))
     return at ? at.pathname + at.hash.split('?')[0] : ''
   }
-  const figures = (total) => String(total ?? '').match(/\d+/g)?.join('.') ?? ''
+  // A clock or a countdown beside the total is not part of it.
+  const figures = (total) =>
+    String(total ?? '').replace(/\b\d{1,3}(?::\d\d)+\b|\b\d+ ?(?:s|sec|seconds?|min|minutes?|hours?|days?)\b/gi, '').match(/\d+/g)?.join('.') ?? ''
   const folded = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
   const typedInto = /^(?:textbox|searchbox|combobox|spinbutton|input|textarea|textfield|text|email|password|tel|number|search)$/i
   const isField = ({ role, tag }) => typedInto.test(String(role ?? '')) && (!tag || /^(?:input|textarea|select)$/i.test(tag))
@@ -690,8 +707,11 @@ export function createAgents({
     const framePath = page.frame ? pathOf(page.frame) : ''
     const sum = shownSum(page)
     const ok = ctx.press
+    // The same button that already led on does not go twice on one tap.
+    const here = `${path}|${framePath}|${folded(button)}`
+    const fresh = !ok?.led?.includes(here)
     const exact =
-      ok &&
+      ok && fresh &&
       ok.site === site &&
       ok.inside === inside &&
       ok.path === path &&
@@ -699,11 +719,14 @@ export function createAgents({
       folded(ok.button) === folded(button) &&
       folded(ok.words) === folded(words) &&
       ok.lines === figures(totalText)
-    if (exact || (spend.hold && covers(ok, site, inside, sum))) {
+    if (exact || (fresh && spend.hold && covers(ok, site, inside, sum))) {
       // One press that pays, or one choice that does: taken now, and given back
       // only if the page is never touched.
       ctx.press = undefined
-      ;(ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), ok)
+      // With a total on the card, a press that only leads on does not use the tap
+      // up. It does when a total shows with it or the page takes payment.
+      const final = paymentPage(page.url, page.frame) || (clean(sum) && !leadsOn(button, words))
+      ;(ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), clean(ok.sum) && !final ? { ...ok, onward: here } : ok)
       return judged()
     }
     // The one he had approved, then called off. Pressing again asks him anew.

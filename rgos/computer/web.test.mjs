@@ -87,12 +87,12 @@ const TOTALS = [
   ['Total: $32.39', 32.39], ['Order total: $1,299.00', 1299], ['Total: US$ 1,299.00', 1299], ['Total: 1,299.00 USD', 1299],
   ['Total: 32,39 €', 32.39], ['Total: 1.299,00 €', 1299], ['Total: 1 299,00 €', 1299], ['Total: €1.299,00', 1299],
   ['Total: EUR 1.299,00', 1299], ['Total: £1,299.00', 1299], ['Total: GBP 45', 45], ["Total: CHF 1'299.00", 1299],
-  ['Total: CHF 1’299.–', 1299], ["Total: Fr. 1'299.00", '?'], ['Total: ₹1,23,456', '?'], ['Total: Rs. 1,23,456', '?'],
-  ['Total: ¥12,800', 12800], ['Total: 12,800円', '?'], ['Total: JPY 12800', 12800], ['Total: 1 299 zł', 1299],
+  ['Total: CHF 1’299.–', 1299], ["Total: Fr. 1'299.00", 1299], ['Total: ₹1,23,456', 123456], ['Total: Rs. 1,23,456', 123456],
+  ['Total: ¥12,800', 12800], ['Total: 12,800円', 12800], ['Total: JPY 12800', 12800], ['Total: 1 299 zł', 1299],
   ['Total: SEK 1 299', 1299], ['Total: 1.299 kr', 1299], ['Total: R$ 1.299,00', 1299], ['Total: from $10', 10],
   ['Total: was $50 now $30', 30], ['Total: 3 x $10.00', '?'], ['Total: $32.39 (incl. $2.40 tax)', '?'], ['Total: $32.39/mo', 32.39],
-  // A minus sign is not read: too high is safe.
-  ['Total: -$5.00', 5], ['Total discount: -$5.00', null], ['Total: $10 – $50', '?'], ['Total: $1.2k', 1200],
+  // A line that only takes money off says nothing certain.
+  ['Total: -$5.00', '?'], ['Total discount: -$5.00', null], ['Total: $10 – $50', '?'], ['Total: $1.2k', 1200],
   ['Total: USD 1,299', 1299], ['Total: $1,299.00 USD', 1299], ['Total: 1.299,00 EUR', 1299], ['Order total\n$1,299.00', 1299],
   ['Order total: $500.00\nTotal tax: $4.00', 500], ['Order total: $500.00\nTotal shipping: $5.99', 500],
   ['Order total: 500,00 €\nTotal shipping: € 5,99', 500], ['Total tax: $4.00\nOrder total: 500,00 $', 500],
@@ -111,7 +111,17 @@ test('the total of a block is its largest amount, or nothing certain', () => {
     const lines = text.startsWith('Order total\n') ? [text.replace('\n', ' ')] : text.split('\n')
     assert.equal(readAs(readTotal(lines)), expected, text)
   }
-  assert.deepEqual(readTotal(['Total tax: $4.00']), { totalText: 'Total tax: $4.00' }, 'a part is not the whole')
+  assert.equal(readTotal(['Total tax: $4.00']).total, 'Total tax: $4.00', 'with only a part shown, it stands')
+  const items = (n) => [...Array(n).fill('Line total: $5.00'), 'Order total: $560.00']
+  for (const n of [11, 12, 40]) {
+    const read = readTotal(items(n))
+    assert.equal(read.total, 'Order total: $560.00', n)
+    assert.equal(spend.shownSum(read).value, 560, n)
+    assert(read.totalText.split('\n').length <= 12)
+  }
+  const saved = readTotal(['Total savings: $5.00', 'Order total: $500.00'])
+  assert.equal(spend.shownSum(saved).value, 500)
+  assert.equal(readTotal(['Order total: $500.00', '\u0000cut']).total, undefined, 'a block that was cut')
   assert.equal(readTotal(['Order total: $500.00', 'Total: 400,00 €']).total, undefined, 'two currencies')
   assert.deepEqual(readTotal([]), { total: '' })
 })
@@ -186,6 +196,9 @@ describe('in a real browser', { skip: missing }, () => {
       <button id="two" onclick="o.textContent = 'SECOND'">Second</button><input aria-label="Box"><p id="o"></p>`),
     '/totals': (url) => html(`<div>${TOTALS[url.searchParams.get('n')][0].split('\n').map((l) => `<p>${l}</p>`).join('')}
       <button>Place order</button></div>`),
+    '/order-rows': (url) => html(`<div><ul>${'<li>Line total: $5.00</li>'.repeat(Number(url.searchParams.get('n')))}</ul><p>Order total: $560.00</p><button>Place order</button></div>`),
+    '/itemonly': () => html(`<div><div><p>Item total: $10.00</p><button>Place order</button></div><aside>Order total: $500.00</aside></div>`),
+    '/countdown': () => html(`<div><p id=t>Total: $32.39 (held for 09:59)</p><button>Place order</button><p id=o></p></div><script>let n=59;setInterval(()=>t.textContent='Total: $32.39 (held for 09:'+(--n+'').padStart(2,'0')+')',50);document.querySelector('button').onclick=()=>o.textContent='Order is in'</script>`),
     '/nested': () => html(`<main><p>Order total: $500.00</p><div><p>Total shipping: $5.99</p><button>Place order</button></div></main>`),
     '/slow': () => html(`<form method="post" action="/charge"><button>Place order</button><input aria-label="Gift note"></form>
       <form method="post" action="/charge" enctype="multipart/form-data">
@@ -696,6 +709,20 @@ describe('in a real browser', { skip: missing }, () => {
     const nested = await web.open('sam', base + '/nested')
     const said = await web.about('sam', { ref: refOf(nested, 'Place order') })
     assert.deepEqual([said.total, said.totalText], ['Order total: $500.00', 'Order total: $500.00\nTotal shipping: $5.99'])
+  })
+
+  test('a long order, an item total and a countdown are read and pressed as they are', async () => {
+    for (const path of ['/order-rows?n=12', '/order-rows?n=40', '/itemonly']) {
+      const page = await web.open('sam', base + path)
+      const said = await web.about('sam', { ref: refOf(page, 'Place order') })
+      assert.equal(spend.shownSum(said).value, path === '/itemonly' ? 500 : 560, path)
+    }
+    const page = await web.open('sam', base + '/countdown')
+    const ref = refOf(page, 'Place order')
+    await new Promise((done) => setTimeout(done, 200))
+    await web.about('sam', { ref })
+    await new Promise((done) => setTimeout(done, 200))
+    assert.match((await web.act('sam', { do: 'click', ref })).text, /Order is in/)
   })
 
   test('a failed press says for certain whether anything was pressed', async () => {

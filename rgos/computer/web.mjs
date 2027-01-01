@@ -340,16 +340,29 @@ function inPage(first, second) {
     if (totals.has(node)) return totals.get(node)
     const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
     const found = []
-    for (let at = 0; at < lines.length && found.length < 12; at++) {
+    // Every line that names a total is read. A block or a line too long for that says so.
+    let cut = String(node.innerText ?? '').length > 500_000
+    for (let at = 0; at < lines.length && !cut; at++) {
       if (!totalWords.test(lines[at])) continue
-      if (figure.test(lines[at])) found.push(lines[at].slice(0, 500))
-      else if (figure.test(lines[at + 1] ?? '')) found.push((lines[at] + ' ' + lines[at + 1]).slice(0, 500))
+      const line = figure.test(lines[at]) ? lines[at] : figure.test(lines[at + 1] ?? '') ? lines[at] + ' ' + lines[at + 1] : ''
+      if (!line) continue
+      cut = line.length > 500
+      found.push(line.slice(0, 500))
     }
+    // The mark readTotal knows.
+    if (cut) found.push('\u0000cut')
     totals.set(node, found)
     return found
   }
   // The nearest block with a total in it, going on up while it only has parts of one.
-  const part = /^\W*(?:sub[- ]?total|total (?:estimated )?(?:tax(?:es)?|vat|gst|shipping|delivery|fees?|savings?|discounts?|saved|items?|qty|quantity|units?))\b/i
+  const part = /^\W*(?:(?:total )?(?:estimated )?(?:tax(?:es)?|vat|gst|shipping|delivery|fees?|handling|savings?|discounts?|saved|coupons?|promo\w*|items?|qty|quantity|units?)|you save|sub[- ]?total|line total)\b/i
+  // The sums in those lines, without any clock or countdown beside them.
+  const priced = /(?:[$€£¥₹₩₽₺₫₴₱₪฿]|\b(?:usd|eur|gbp|cad|aud|chf|sek|nok|dkk|pln|czk|huf|jpy|cny|inr|brl|mxn|nzd|hkd|sgd|zar|kr|zł|fr|rs)\.?)\s?\d(?:[\d.,'’\s]*\d)?(?:[kmb]\b)?|\d(?:[\d.,'’\s]*\d)?(?:[kmb]\b)?\s?(?:[$€£¥₹₩₽₺₫₴₱₪฿円]|(?:usd|eur|gbp|cad|aud|chf|sek|nok|dkk|pln|czk|huf|jpy|cny|inr|brl|mxn|nzd|hkd|sgd|zar|kr|zł)(?![a-z]))/gi
+  const clock = /\b\d{1,3}(?::\d\d)+\b|\b\d+ ?(?:s|sec|seconds?|m|min|minutes?|h|hours?|d|days?)\b/gi
+  const amounts = (lines) =>
+    lines
+      .map((line) => line.match(priced)?.join(' ') ?? line.replace(clock, '').replace(/\D+/g, ' ').trim())
+      .filter(Boolean)
   const totalNear = (node) => {
     let best = []
     for (let at = node; at; at = parentOf(at)) {
@@ -370,12 +383,12 @@ function inPage(first, second) {
   // Everything a press is judged by. Any of it changing makes the ref old.
   const signature = (el) => {
     const at = el.ownerDocument.location.href
-    if (el === document.body || el === document.documentElement) return JSON.stringify([at, totalNear(el)])
+    if (el === document.body || el === document.documentElement) return JSON.stringify([at, amounts(totalNear(el))])
     const { role, name } = describe(el)
     const pressed = el.closest('button,a[href],[role=button],summary,label,[onclick]') ?? el
     const submit = submitOf(formOf(pressed))
     return JSON.stringify([
-      role, name, holding(el), written(pressed), submit ? nameOf(submit) : '', written(submit), at, totalNear(pressed),
+      role, name, holding(el), written(pressed), submit ? nameOf(submit) : '', written(submit), at, amounts(totalNear(pressed)),
     ])
   }
 
@@ -402,6 +415,7 @@ function inPage(first, second) {
   }
 
   if (options.mode === 'signature') return target.isConnected ? signature(target) : null
+  if (options.mode === 'amounts') return amounts(totalNear(document.body)).join('\n')
 
   if (options.mode === 'read') {
     const field = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
@@ -511,8 +525,8 @@ function inPage(first, second) {
 
 // Copied from rgos/server/web-spend.mjs, as the service is installed as one file.
 // web.test.mjs holds the two to the same answers.
-const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar try kr zł'.split(' ')
-const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿]|(?<![a-z])(?:${codes.join('|')})(?![a-z]))`
+const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar kr zł fr rs'.split(' ')
+const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿円]|(?<![a-z])(?:${codes.join('|')})\.?(?![a-z]))`
 const gap = String.raw`[ \u00a0\u2009\u202f]`
 // 1,299.00, 1.299,00, 1 299 and 1'299 are all one number.
 const digits = String.raw`\d+(?:(?:${gap}|['’])\d{3}(?!\d))*(?:[.,]\d+)*`
@@ -522,7 +536,7 @@ const money = new RegExp(
   'giu',
 )
 const scale = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, bn: 1e9, billion: 1e9 }
-const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd' }
+const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd', '円': '¥' }
 // Comma or dot, by where it stands. NaN when it cannot be told.
 function number(raw) {
   const text = raw.replace(/[ \u00a0\u2009\u202f'’]/g, '')
@@ -536,35 +550,56 @@ function number(raw) {
   const grouped = (part, mark) => new RegExp(`^\\d{1,3}(?:\\${mark}\\d{3})*$`).test(part)
   if (marks.includes(other))
     return tail.length <= 2 && grouped(head, other) ? Number(head.split(other).join('') + '.' + tail) : NaN
+  // 1,23,456, as rupees are written.
+  if (last === ',' && /^\d{1,2}(?:,\d{2})+,\d{3}$/.test(text)) return Number(text.split(',').join(''))
   if (tail.length === 3 && head !== '0') return grouped(text, last) ? Number(text.split(last).join('')) : NaN
   return marks.length === 1 && (tail.length <= 2 || head === '0') ? Number(head + '.' + tail) : NaN
 }
 // What was there before, or is taken off, is not what is paid.
 const notPaid = /(?:sub[- ]?total|you save|saved?|savings?|discount|was)\W*$/i
-// The one sum a line shows: { money, value, unit }, { unreadable: true } when it
-// does not come to exactly one, or nothing. A total's line with a figure and no
-// currency is unreadable too.
+// Figures that cannot be read for sure: "3 x $10" and "$1 . 299".
+const unsure = /\d\s*[x×*]\s*(?=\D{0,4}\d)|\d[ \t]+[.,][ \t]*\d|\d[.,][ \t]+\d{3}(?!\d)/i
+// A minus on the amount itself, not the dash of a range: it is taken off.
+const taken = /(?<![\d\p{L}$€£][ \t]?)[-−]$/u
+const totalLine = /\b(?:total|due|amount)\b/i
+const counted = /\b(?:items?|qty|quantity)\b/i
+// A part of the bill or something taken off: never chosen over a line that is the total.
+const aside = /^\W*(?:(?:total )?(?:estimated )?(?:savings?|discounts?|saved|coupons?|promo\w*|tax(?:es)?|vat|gst|shipping|delivery|fees?|handling)\b|(?:you save|sub[- ]?total|items? total|line total)\b)|\bper (?:item|unit)\b/i
+// The sum a line or a total's block shows: { money, value, unit } for the largest
+// amount, { unreadable: true } when that cannot be told for sure, or nothing.
+// A total with a figure and no currency is unreadable too. The browser service
+// reads amounts by this same rule.
 export function readSum(line, isTotal = false) {
   const text = String(line ?? '')
-  const found = new Map()
-  for (const match of text.matchAll(money)) {
-    const { pre, num, times, post } = match.groups
-    if ((!pre && !post) || notPaid.test(text.slice(0, match.index))) continue
-    const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
-    const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase()
-    const unit = alike[raw] ?? raw
-    found.set(`${value} ${unit}`, { money: match[0].trim(), value, unit })
+  // The lines that are the total, and those that are only about a part of it.
+  const main = { found: [], rows: [], bare: false }
+  const side = { found: [], rows: [], bare: false }
+  for (const row of text.split('\n')) {
+    const into = aside.test(row) ? side : main
+    into.rows.push(row)
+    let seen = false
+    for (const match of row.matchAll(money)) {
+      const { pre, num, times, post } = match.groups
+      const before = row.slice(0, match.index)
+      if ((!pre && !post) || notPaid.test(before) || taken.test(before)) continue
+      seen = true
+      const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
+      const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase().replace(/\.$/, '')
+      into.found.push({ money: match[0].trim(), value, unit: alike[raw] ?? raw })
+    }
+    into.bare ||= !seen && totalLine.test(row) && !counted.test(row) && /[1-9]/.test(row)
   }
-  if (!found.size) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
-  const [one] = found.values()
-  if (found.size > 1 || !Number.isFinite(one.value)) return { unreadable: true }
-  return one.value > 0 ? one : undefined
+  // With only parts to go by, the largest of them still stands.
+  const { found, rows, bare } = main.found.length || main.bare ? main : side
+  if (!found.length) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
+  if (bare || unsure.test(rows.join('\n')) || found.some((sum) => !Number.isFinite(sum.value) || sum.unit !== found[0].unit))
+    return { unreadable: true }
+  const [most] = found.sort((a, b) => b.value - a.value)
+  return most.value > 0 ? most : undefined
 }
 
 // Lines that count things or say what was saved are not amounts to pay.
-const notAnAmount = /^\W*(?:total )?(?:savings?|discounts?|you save|saved|items?|qty|quantity|units?)\b/i
-// A part of the bill under the word "total", never the whole of it.
-const aPart = /^\W*(?:sub[- ]?total|total (?:estimated )?(?:tax(?:es)?|vat|gst|shipping|delivery|fees?))\b/i
+const notAnAmount = /^\W*(?:total )?(?:savings?|discounts?|you save|saved|coupons?|promo\w*|items?(?! total)|qty|quantity|units?)\b/i
 // Ways of writing that the app's reading would take for less than is meant.
 const unclear = [
   /\d\s*[x×*]\s*\D{0,4}\d/i, // 3 x $10.00
@@ -573,20 +608,33 @@ const unclear = [
   /\bincl(?:\.|udes?|uding)?\s+\D{0,4}\d[\d.,]*\s*\D{0,4}(?:tax|vat|gst|fees?)\b/i, // incl. $2.40 tax
 ]
 
+// Marks a block too long to have been read whole.
+const CUT = '\u0000cut'
+const MOST_LINES = 12
+
 // What the lines of a total block come to. `total` is the line with the largest amount,
-// '' when none is shown, and absent when they cannot be read for certain.
-export function readTotal(lines) {
-  if (!lines.length) return { total: '' }
-  const totalText = lines.join('\n')
-  const kept = lines.filter((line) => !notAnAmount.test(line))
+// '' when none is shown, and absent when they cannot be read for certain. A line about
+// a part of the bill is chosen only when there is no other. `totalText` holds the
+// lines that matter most, as written.
+export function readTotal(given) {
+  const lines = given.filter((line) => line !== CUT)
+  if (!lines.length) return given.length ? { totalText: '' } : { total: '' }
+  const counting = lines.filter((line) => !notAnAmount.test(line))
+  const main = counting.filter((line) => !aside.test(line))
+  const kept = main.length ? main : counting
+  const sums = new Map(
+    kept.map((line) => [line, unclear.some((way) => way.test(line)) ? { unreadable: true } : readSum(line, true)]),
+  )
+  // Never by place: the chosen kind first, then what cannot be read, then the largest.
+  const weight = (line) => (sums.has(line) ? (sums.get(line)?.unreadable ? Infinity : (sums.get(line)?.value ?? 0)) : -1)
+  const shown = new Set([...lines.keys()].sort((a, b) => weight(lines[b]) - weight(lines[a]) || a - b).slice(0, MOST_LINES))
+  const totalText = lines.filter((_, at) => shown.has(at)).join('\n')
+  if (given.length !== lines.length) return { totalText }
   if (!kept.length) return { total: '', totalText }
-  const sums = kept.map((line) => ({ line, sum: unclear.some((way) => way.test(line)) ? { unreadable: true } : readSum(line, true) }))
-  const read = sums.filter(({ sum }) => sum)
-  // Only the tax or the shipping is there: the whole is not known.
-  if (kept.every((line) => aPart.test(line)) || read.some(({ sum }) => sum.unreadable || sum.unit !== read[0].sum.unit))
-    return { totalText }
-  const largest = read.sort((a, b) => b.sum.value - a.sum.value)[0]
-  return { total: largest?.line ?? '', totalText }
+  const read = [...sums].filter(([, sum]) => sum)
+  if (read.some(([, sum]) => sum.unreadable || sum.unit !== read[0][1].unit)) return { totalText }
+  const largest = read.sort((a, b) => b[1].value - a[1].value)[0]
+  return { total: largest?.[0] ?? '', totalText }
 }
 
 // ---- Keys that may be pressed ----
@@ -1042,7 +1090,7 @@ export function createWeb({
 
   const seal = (element) => element.evaluate(inPage, { mode: 'signature', typed: [...typed] }).catch(() => null)
   const pageTotals = async (page) => (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
-  const pageTotal = async (page) => (await pageTotals(page)).join('\n')
+  const pageTotal = (page) => page.mainFrame().evaluate(inPage, { mode: 'amounts' })
 
   // The element with the focus, followed down through frames.
   async function focusOf(page) {

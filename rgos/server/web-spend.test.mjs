@@ -399,3 +399,23 @@ test('lines the browser could not read hold the press', () => {
   assert.equal(press('Continue', 'https://example.com/x', page).hold, true)
   assert.equal(shownSum({ total: '$30.00', totalText: 'Items $4.00\nTotal: $30.00' }).value, 30)
 })
+
+test('savings and parts of the bill are not the total', () => {
+  for (const [lines, value] of [
+    ['Total savings: $5.00\nOrder total: $500.00', 500],
+    ['Line total: $900.00\nOrder total: $500.00', 500],
+    ['Total tax: $4.00\nAmount due: $500.00', 500],
+    ['Total discount: -$5.00\nTotal: $20.00', 20],
+    ['Total tax: $4.00\nTotal shipping: $9.00', 9],
+  ])
+    assert.equal(shownSum({ total: lines })?.value, value, lines)
+})
+
+test('signing in under a paying address is not paying', () => {
+  assert.equal(press('Continue', 'https://example.com/billing/login').hold, false)
+  assert.equal(press('Submit', 'https://example.com/orders/login').hold, false)
+  for (const path of ['billing/signin', 'billing/sign-in', 'pay/auth', 'billing/sso', 'billing/password', 'payment/verify', 'billing/2fa'])
+    assert.equal(press('Continue', 'https://example.com/' + path).hold, false, path)
+  assert.equal(press('Pay now', 'https://example.com/billing/login').hold, true)
+  assert.equal(press('Continue', 'https://example.com/billing/plan').hold, true)
+})

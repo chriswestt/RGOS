@@ -131,15 +131,20 @@ const unsure = /\d\s*[x×*]\s*(?=\D{0,4}\d)|\d[ \t]+[.,][ \t]*\d|\d[.,][ \t]+\d{
 const taken = /(?<![\d\p{L}$€£][ \t]?)[-−]$/u
 const totalLine = /\b(?:total|due|amount)\b/i
 const counted = /\b(?:items?|qty|quantity)\b/i
+// A part of the bill or something taken off: never chosen over a line that is the total.
+const aside = /^\W*(?:(?:total )?(?:estimated )?(?:savings?|discounts?|saved|coupons?|promo\w*|tax(?:es)?|vat|gst|shipping|delivery|fees?|handling)\b|(?:you save|sub[- ]?total|items? total|line total)\b)|\bper (?:item|unit)\b/i
 // The sum a line or a total's block shows: { money, value, unit } for the largest
 // amount, { unreadable: true } when that cannot be told for sure, or nothing.
 // A total with a figure and no currency is unreadable too. The browser service
 // reads amounts by this same rule.
 export function readSum(line, isTotal = false) {
   const text = String(line ?? '')
-  const found = []
-  let bare = false
+  // The lines that are the total, and those that are only about a part of it.
+  const main = { found: [], rows: [], bare: false }
+  const side = { found: [], rows: [], bare: false }
   for (const row of text.split('\n')) {
+    const into = aside.test(row) ? side : main
+    into.rows.push(row)
     let seen = false
     for (const match of row.matchAll(money)) {
       const { pre, num, times, post } = match.groups
@@ -148,12 +153,14 @@ export function readSum(line, isTotal = false) {
       seen = true
       const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
       const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase().replace(/\.$/, '')
-      found.push({ money: match[0].trim(), value, unit: alike[raw] ?? raw })
+      into.found.push({ money: match[0].trim(), value, unit: alike[raw] ?? raw })
     }
-    bare ||= !seen && totalLine.test(row) && !counted.test(row) && /[1-9]/.test(row)
+    into.bare ||= !seen && totalLine.test(row) && !counted.test(row) && /[1-9]/.test(row)
   }
+  // With only parts to go by, the largest of them still stands.
+  const { found, rows, bare } = main.found.length || main.bare ? main : side
   if (!found.length) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
-  if (bare || unsure.test(text) || found.some((sum) => !Number.isFinite(sum.value) || sum.unit !== found[0].unit))
+  if (bare || unsure.test(rows.join('\n')) || found.some((sum) => !Number.isFinite(sum.value) || sum.unit !== found[0].unit))
     return { unreadable: true }
   const [most] = found.sort((a, b) => b.value - a.value)
   return most.value > 0 ? most : undefined
@@ -230,8 +237,22 @@ function paidPage(host, path) {
   return paidHost.test(host) || path.split(/[^a-z]+/).some((part) => paidPart.test(part))
 }
 
+// Signing in under a paying address is not paying.
+const signingIn = /(?:^|[\/_.#-])(?:log[_-]?in|sign[_-]?in|auth|sso|password|verify|2fa)(?=$|[\/_.#-])/
+// Whether the address is one where money is handed over.
+export function paymentPage(url, frame) {
+  return [url, frame].some((at) => {
+    if (!at) return false
+    const { host, path } = place(at)
+    return !signingIn.test(path) && paidPage(host, path)
+  })
+}
+// Words that may only lead on to the step that pays.
+const leading = /^(?:buy(?: it)? now\b|(?:buy|pay|check ?out) with\b|(?:secure |express )?check ?out\b)/
+export const leadsOn = (...words) => words.some((each) => leading.test(plain(each)))
+
 function buyingPage(host, path) {
-  if (pastPages.test(path)) return false
+  if (pastPages.test(path) || signingIn.test(path)) return false
   return buyingHost.test(host) || path.split(/[^a-z]+/).some((part) => buyingPart.test(part))
 }
 
@@ -363,7 +384,7 @@ function judge({ label, role, tag, type, form, url, total, totalText, key }, nam
   if (typing && cardBox.test(text) && confirming.test(pressed)) return yes('confirm')
   if (!confirming.test(pressed) && !checkout.test(pressed) && !onward.test(pressed)) return no
   const aboutMoney = (words) => moneyNoun.test(words) && !onward.test(words) && !emailOnly.test(words)
-  if (aboutMoney(pressed) || aboutMoney(submit) || paidPage(host, path)) return yes('confirm')
+  if (aboutMoney(pressed) || aboutMoney(submit) || paymentPage(url)) return yes('confirm')
   if (final.test(pressed) && buyingPage(host, path) && !emailOnly.test(pressed)) return yes('confirm')
   // A total beside a field says nothing about what Enter does there.
   return sum && own ? yes('confirm') : no
