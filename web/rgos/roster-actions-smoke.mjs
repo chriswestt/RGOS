@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
+import { expandSidebar } from './check-ui.mjs'
 
 const bots = ['Ari', 'Kai', 'Mira', 'Z'.repeat(64)].map((name) => ({
   id: randomUUID(),
@@ -168,7 +169,7 @@ try {
   await row(p, 'Kai').click()
   await expect(row(other, 'Kai').locator('.dot')).toHaveCount(0)
   await expect(p.getByRole('log')).toContainText(message.text)
-  await button(p, 'Expand sidebar').click()
+  await expandSidebar(p)
   const bar = p.locator('.roster')
   const edge = p.getByRole('separator', { name: 'Resize sidebar' })
   const dragTo = async (x) => {

@@ -15,6 +15,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createPush } from '../../rgos/server/push.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { openSettings } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-sessions-'))
@@ -58,7 +59,7 @@ function phoneAlerts(endpoint) {
 
 async function account(page, mobile = false, reconnect = false) {
   const activate = (control) => (mobile ? control.tap() : control.click())
-  await activate(button(page, 'Settings'))
+  await openSettings(page)
   if (reconnect) {
     const alerts = page.getByRole('switch', { name: 'Task alerts', exact: true })
     await expect(page.getByText('Turn on Task alerts again for this sign-in.')).toBeVisible()

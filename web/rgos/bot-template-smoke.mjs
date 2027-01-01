@@ -103,7 +103,7 @@ try {
       outgoing = dialog(page, 'Export template')
     const create = dialog(page, 'New bot'),
       incoming = dialog(page, 'Import template')
-    const photo = page.locator('.who-avatar')
+    const photo = page.locator('.who-toggle > span:visible')
     const check = async (panel, label) => {
       await page.evaluate(() => document.fonts.ready)
       assert(

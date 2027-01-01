@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openSettings } from './check-ui.mjs'
 
 const listeners = new Set()
 const accounts = Object.fromEntries(PROVIDERS.map((id) => [id, { ready: id === 'claude' }]))
@@ -90,7 +91,7 @@ try {
     await expect(draft).toHaveValue(content)
   }
   await page.goto(origin)
-  await button('Settings', page).tap()
+  await openSettings(page, 'tap')
   await button('Bots', dialog.getByRole('navigation')).click()
   await expect(chart).toContainText('Create two bots')
   await expect(button('New group')).toHaveCount(0)

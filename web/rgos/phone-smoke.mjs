@@ -17,6 +17,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPhoneHost } from '../../rgos/server/phone-host.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openSettings } from './check-ui.mjs'
 
 const useWebKit = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-pair-'))
@@ -308,7 +309,7 @@ try {
     await capture(phone, 'approved')
   }
   await mac.goto(local)
-  await button(mac, 'Settings').click()
+  await openSettings(mac)
   assert(!host.active())
   assert.deepEqual(calls, [])
   await setup.click()
@@ -344,7 +345,7 @@ try {
   assert.equal(await access(phone), 401)
   await pair(true)
   await capture(mac, 'connected')
-  await button(phone, 'Settings').tap()
+  await openSettings(phone, 'tap')
   await button(phone, 'Account').waitFor()
   if (useWebKit) {
     await expect(phone.getByText(/On iPhone, notifications work from the Home Screen app/)).toBeVisible()
@@ -361,7 +362,7 @@ try {
   await expect(composer).not.toBeFocused()
   await expect(savedDraft).toHaveCount(0)
   await button(phone, 'Conversations').tap()
-  await button(phone, 'Settings').tap()
+  await openSettings(phone, 'tap')
   await button(phone, 'Account').tap()
   await expect(phone.getByText('Studio projects', { exact: true })).toHaveCount(0)
   const signOut = phone.getByRole('dialog', { name: 'Sign out of RGOS?' })
@@ -386,7 +387,7 @@ try {
   await expect(composer).toHaveValue(note)
   await expect(removeFile).toBeVisible()
   await button(phone, 'Conversations').tap()
-  await button(phone, 'Settings').tap()
+  await openSettings(phone, 'tap')
   await button(phone, 'Account').tap()
   await button(phone, 'Sign out').tap()
   await button(signOut, 'Confirm sign out').tap()
@@ -396,7 +397,7 @@ try {
   await expect.poll(stored).toEqual(blank)
   await pair(false)
   await phone.reload()
-  await button(phone, 'Settings').tap()
+  await openSettings(phone, 'tap')
   await checkDrafts()
   await composeDraft()
   await expect(phone).toHaveTitle('RGOS')
@@ -425,7 +426,7 @@ try {
   // Reaching the fresh host with a revoked session clears this second draft as well.
   await expect.poll(stored).toEqual(blank)
   await pair(false)
-  await button(phone, 'Settings').tap()
+  await openSettings(phone, 'tap')
   await expect(recovery).toHaveAttribute('aria-checked', 'true')
   await button(phone, 'Account').tap()
   await button(phone, 'Close').tap()

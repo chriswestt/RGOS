@@ -9,6 +9,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPairing } from '../../rgos/server/phone-host.mjs'
 import { createPush } from '../../rgos/server/push.mjs'
 import { pairedClick } from './paired-click-smoke.mjs'
+import { openSettings } from './check-ui.mjs'
 
 function simulatePhone(base) {
   Object.defineProperty(navigator, 'standalone', { value: true })
@@ -101,7 +102,7 @@ export async function pairedAlerts(browser, dist, tls, data) {
     pairing.approve((await page.locator('.ph-code').innerText()).replace(/\D/g, ''))
     await expect(button('Fixture')).toBeVisible()
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
-    await button('Settings').tap()
+    await openSettings(page, 'tap')
     await expect(alerts).toBeEnabled()
     await expect(alerts).not.toBeChecked()
     await alerts.tap()
@@ -124,7 +125,7 @@ export async function pairedAlerts(browser, dist, tls, data) {
     await expect(page.getByText(/Turn on Task alerts again/)).toBeVisible()
     assert.equal(push.hasDevices(), false)
     await button('Close').tap()
-    await button('Settings').tap()
+    await openSettings(page, 'tap')
     await expect(alerts).toBeEnabled()
     await expect(alerts).not.toBeChecked()
     assert.equal(await page.evaluate(() => window.registrations), 1)

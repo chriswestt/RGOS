@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { expandSidebar } from './check-ui.mjs'
 
 const bots = ['Mira', 'Quinn', 'Jun', 'Avery', 'Luis', 'Nell'].map((name) => ({
   id: crypto.randomUUID(),
@@ -136,7 +137,7 @@ try {
   const q = await context.newPage()
   await q.goto(origin + '/n/' + threads[2].id)
   await p.goto(origin + '/n/' + threads[0].id)
-  await button(p, 'Expand sidebar').click()
+  await expandSidebar(p)
   await expect(chat(p, 'Mira').locator('small')).toHaveText('Final cut Watch now with sound')
   await expect(chat(p, 'Launch team').locator('small')).toHaveText('Approved for Friday')
   await expect(p.getByRole('heading', { name: 'Final cut' })).toBeVisible()

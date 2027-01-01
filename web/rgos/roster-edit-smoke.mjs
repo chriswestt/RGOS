@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { expandSidebar } from './check-ui.mjs'
 
 const runtime = createRuntime({
   path: ':memory:',
@@ -47,12 +48,12 @@ try {
   expect(await page.evaluate(() => window.draftChanges)).toBe(0)
   const size = async () => field.evaluate((e) => e.clientHeight)
   const wide = await size()
-  await btn('Expand sidebar').click()
+  await expandSidebar(page)
   await btn('Bot details').click()
   await expect(page.locator('.details-pane')).toBeVisible()
   await expect.poll(size).toBeGreaterThan(wide)
   await page.keyboard.press('Escape')
-  await btn('Collapse sidebar').click()
+  await btn('Toggle compact sidebar').click()
   await expect.poll(size).toBe(wide)
   for (const [width, height] of [[780, 850], [480, 680], [320, 620], [390, 390], [1250, 850]]) {
     await page.setViewportSize({ width, height })
@@ -64,7 +65,7 @@ try {
     })).toBe(true)
   }
   await expect.poll(size).toBe(wide)
-  await btn('Expand sidebar').click()
+  await expandSidebar(page)
   await btn('Beta',page.locator('.roster')).click({button:'right'})
   const remove = page.getByRole('menuitem', { name: 'Delete bot', exact: true })
   await remove.click()

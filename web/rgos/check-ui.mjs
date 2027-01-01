@@ -36,3 +36,38 @@ export async function showSettingsPart(page, part, press = 'click') {
   const row = page.locator('.rg-phone-settings').getByRole('button', { name: part, exact: true })
   if (await row.isVisible()) await row[press]()
 }
+
+// Settings sits behind the owner's name at the foot of the sidebar. A phone opens
+// it straight from there, once the chat list is in view.
+export async function openSettings(page, press = 'click') {
+  const profile = page.getByRole('button', { name: /, profile menu$/ })
+  const direct = page
+    .getByRole('button', { name: /, settings$/ })
+    .or(page.getByRole('button', { name: 'Settings', exact: true }))
+  const back = page.getByRole('button', { name: 'Conversations', exact: true })
+  await profile.or(direct).or(back).first().waitFor()
+  // On a phone the foot of the chat list can be behind the open chat.
+  const reachable = async () =>
+    (await profile.or(direct).first().isVisible()) &&
+    (await profile
+      .or(direct)
+      .first()
+      .evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return el.contains(hit)
+      }))
+  if (!(await reachable()) && (await back.isVisible())) await back[press]()
+  await profile.or(direct).first().waitFor()
+  if (await profile.isVisible()) {
+    await profile[press]()
+    await page.getByRole('menuitem', { name: 'Settings', exact: true })[press]()
+  } else await direct.first()[press]()
+}
+
+// The sidebar starts open. Open it again only where a check has made it compact.
+export async function expandSidebar(page) {
+  const toggle = page.getByRole('button', { name: 'Toggle compact sidebar', exact: true })
+  await toggle.waitFor()
+  if ((await toggle.getAttribute('aria-pressed')) === 'true') await toggle.click()
+}

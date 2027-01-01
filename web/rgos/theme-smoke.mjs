@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { expandSidebar } from './check-ui.mjs'
 
 const colors = [
   '#3064d8',
@@ -256,7 +257,7 @@ try {
     const page = await context.newPage()
     await open(page, threads[1].id)
     const kind = mobile ? 'phone' : 'desktop'
-    if (!mobile) await button(page, 'Expand sidebar').click()
+    if (!mobile) await expandSidebar(page)
     for (const mode of ['dark', 'light']) {
       if (mode === 'light') {
         await settings(page)

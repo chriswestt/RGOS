@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { openChatTools, pickChatTool, showChatTool } from './check-ui.mjs'
+import { openChatTools, pickChatTool, showChatTool, expandSidebar } from './check-ui.mjs'
 
 const changes = new Set()
 let ready = false
@@ -220,8 +220,8 @@ try {
   }
   await page.goto(url)
   await expect(page.locator('.who strong')).toHaveText(name)
-  await btn('Expand sidebar').click()
-  await expect(btn('Collapse sidebar')).toBeVisible()
+  await expandSidebar(page)
+  await expect(btn('Toggle compact sidebar')).toBeVisible()
   await page.setViewportSize({ width: 881, height: 650 })
   await capture('wide-name')
   await checkHeader()

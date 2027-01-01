@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openSettings } from './check-ui.mjs'
 const wk = process.env.RGOS_WEBKIT === '1'
 const runtime = createRuntime({
   path: ':memory:',
@@ -53,7 +54,7 @@ try {
   }
   // Drafts are kept from the first launch. Nobody has to switch them on.
   await open(0)
-  await button('Settings').first().click()
+  await openSettings(page)
   await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
   await expect(page.getByText('0 of 40 drafts')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -80,7 +81,7 @@ try {
   await text.fill('At capacity')
   await expect(page.getByText(/storage is full/)).toHaveCount(1)
   await expect(text).toHaveValue('At capacity')
-  await button('Settings').first().click()
+  await openSettings(page)
   await expect(page.getByText('40 of 40 drafts')).toBeVisible()
   await page.keyboard.press('Escape')
   // After the reload above, an older chat opens with its text in place.
@@ -130,7 +131,7 @@ try {
     await expect(field).toHaveValue('')
     await button('Team 41', tab.locator('.roster')).click()
     await expect(field).toHaveValue(note)
-    await button('Settings', tab).first().click()
+    await openSettings(tab)
     await expect(tab.getByText('Drafts stay in this tab only')).toBeVisible()
     await tab.keyboard.press('Escape')
     await expect(button('Send', tab)).toBeEnabled()

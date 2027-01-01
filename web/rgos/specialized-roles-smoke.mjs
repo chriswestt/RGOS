@@ -112,7 +112,7 @@ try {
       }, origin)
     const page = await context.newPage()
     const activate = (locator) => (mobile ? locator.tap() : locator.press('Enter'))
-    const open = () => activate(page.locator('.who-avatar'))
+    const open = () => activate(page.locator('.who-toggle > span:visible'))
     const panel = dialog(page, 'Bot settings')
     const presets = dialog(page, 'Role presets')
     const picker = async (parent = panel) => {
@@ -220,7 +220,7 @@ try {
     await activate(button(panel, 'Teal'))
     const second = await context.newPage()
     await second.goto(origin + '/n/' + seed.threadId)
-    await activate(second.locator('.who-avatar'))
+    await activate(second.locator('.who-toggle > span:visible'))
     const fresh = dialog(second, 'Bot settings')
     await activate(fresh.getByRole('switch', { name: 'Disable Gemini' }))
     await brief(fresh).fill('Use only the reviewed source.')

@@ -102,7 +102,7 @@ try {
     const palette = page.getByRole('group', { name: 'Bot palette', exact: true })
     const shapes = page.getByRole('group', { name: 'Bot shape', exact: true })
     const edit = () => click('Bot settings', page.locator('.who'))
-    const portrait = page.locator('.who-avatar .avatar')
+    const portrait = page.locator('.who-toggle > span:visible .avatar')
     const draft = button('Edit avatar').locator('.avatar')
     async function shot(name) {
       await page.evaluate(() => document.fonts.ready)

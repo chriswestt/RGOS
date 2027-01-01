@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openSettings } from './check-ui.mjs'
 
 export async function localNotifications(browser, dist) {
   const listeners = new Set()
@@ -75,7 +76,7 @@ export async function localNotifications(browser, dist) {
     const names = (p) => p.getByRole('switch', { name: 'Show chat names', exact: true })
     const chats = (p) => p.getByRole('button', { name: 'Mute chats', exact: true })
     const mute = (p, id) => p.getByRole('switch', { name: 'Mute Private ' + id, exact: true })
-    const settings = (p) => p.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settings = (p) => openSettings(p)
     const ready = async (p) => {
       await p.goto(url + '/n/alpha')
       await expect(p.locator('.who strong')).toHaveText('Private alpha')

@@ -243,7 +243,7 @@ export async function avatarImages(browser, dist) {
     )
     await page.setViewportSize({ width: 320, height: 640 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.locator('.who-avatar').tap()
+    await page.locator('.who-toggle > span:visible').tap()
     await button('Edit avatar').tap()
     await button('More styles').tap()
     styles = []
@@ -281,7 +281,7 @@ export async function avatarImages(browser, dist) {
     assert.equal(state.bots[0].appearance.photo, true)
     assert.equal(state.bots[0].appearance.robot, undefined)
     assert.equal(state.runs.length, 0)
-    await page.locator('.who-avatar').tap()
+    await page.locator('.who-toggle > span:visible').tap()
     await button('Edit avatar').tap()
     await button('More styles').tap()
     await sync.tap()

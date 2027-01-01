@@ -90,7 +90,7 @@ try {
     await page.goto(origin + '/n/' + threadId)
     const press = (el) => (phone ? el.tap() : el.press('Enter'))
     const trigger = page.locator('#details-toggle')
-    const header = page.locator('.who-avatar')
+    const header = page.locator('.who-toggle > span:visible')
     const panel = page.getByRole('dialog', { name: 'Group profile', exact: true })
     const name = panel.getByRole('textbox', { name: 'Group name', exact: true })
     const mosaic = button(panel, 'Use member mosaic')

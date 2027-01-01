@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { runWithFallback, PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openSettings, expandSidebar } from './check-ui.mjs'
 
 delete process.env.RGOS_OE_URL
 delete process.env.RGOS_OE_THREADS
@@ -245,7 +246,7 @@ try {
   await p.getByText('Claude → Gemini → Grok → ChatGPT').waitFor()
   assert.equal(await p.getByRole('log').locator('article.theirs').count(), 1)
   assert.deepEqual(sequence, ['claude', 'gemini', 'grok', 'chatgpt'])
-  await sidebar('Settings').click()
+  await openSettings(p)
   await p.getByText('Install on iPhone').waitFor()
   await screenshot('settings')
   await portrait()
@@ -337,7 +338,7 @@ try {
   await sidebar('Writer').click({ button: 'right' })
   await menuItem('Unpin chat').click()
   await sidebar('Writer').locator('.pinned').waitFor({ state: 'detached' })
-  await sidebar('Expand sidebar').click()
+  await expandSidebar(p)
   await sidebar('Hidden chats').click()
   await btn('Unhide Analyst').click()
   await sidebar('Analyst').locator('.paused').waitFor()

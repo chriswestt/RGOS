@@ -133,7 +133,7 @@ try {
   await press('Alt+ArrowUp')
   await expect(page).toHaveURL(path(a.threadId))
   await press('Control+b')
-  await expect(btn('Collapse sidebar')).toBeVisible()
+  await expect(btn('Toggle compact sidebar')).toBeVisible()
   await press('Control+Shift+u')
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem('rgos.roster-unread.v1')))

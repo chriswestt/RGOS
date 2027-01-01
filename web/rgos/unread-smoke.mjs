@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { expandSidebar } from './check-ui.mjs'
 
 const key = 'rgos.unread.v1'
 const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map((label) => ({
@@ -299,7 +300,7 @@ try {
   await page.getByRole('menuitem', { name: 'Pin chat', exact: true }).click()
   await expect(chat(page, b).locator('.pinned')).toBeVisible()
   await shot(page, 'collapsed')
-  await button(page, 'Expand sidebar').click()
+  await expandSidebar(page)
   await expect(chat(page, b).locator('.rail-text')).toBeVisible()
   await expect(dot(page, b)).toHaveCSS('background-color', 'rgb(112, 175, 255)')
   await expect(chat(page, b).locator('.portrait .dot')).toHaveCount(0)
