@@ -205,7 +205,7 @@ test('resuming a private handoff updates the paused message in the original conv
     return value
   }
   const start = await f.state()
-  const { runId } = await f.send('Review the order')
+  const { runId } = await f.send('Tell Helper to check the order')
   const paused = merge(start, await f.compare(start))
   assert.equal(paused.threads.length, 2)
   assert.equal(paused.runs[0].status, 'paused')

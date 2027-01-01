@@ -24,7 +24,7 @@ async function fixture(t) {
         if (event.type === 'run') events.push(...runtime.alertsFor(event))
       },
       runWithFallback: async ([provider], prompt) => {
-        const task = prompt.split('Current task: ').at(-1)
+        const task = prompt.split('Current task: ').at(-1).replace('Tell Beta to help. ', '')
         if (task === 'hold') throw Object.assign(Error('sensitive failure'), { code: 'unavailable' })
         let text = 'private reply'
         if (
@@ -56,7 +56,9 @@ async function fixture(t) {
     runtime.action({ type: 'setGroupAlerts', threadId: id, settings, expected })
   const send = async (text, id = threadId) => {
     const { cursor } = await runtime.snapshot()
-    const payload = { type: 'send', threadId: id, text, requestId: randomUUID() }
+    // A handoff needs the owner's word.
+    const asked = /delegate|elsewhere/.test(text) ? 'Tell Beta to help. ' + text : text
+    const payload = { type: 'send', threadId: id, text: asked, requestId: randomUUID() }
     const { runId } = await runtime.action(payload)
     await t.waitFor(async () => {
       const result = await runtime.snapshot(cursor)

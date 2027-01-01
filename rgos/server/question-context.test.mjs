@@ -56,7 +56,7 @@ test('an ordinary chat response only reuses the approved passage behind its pend
   )
   const { prompt, reply } = await send({ text: 'Yes' }, { text: 'Here is the result.' })
   assert.match(prompt, /SITE_42/)
-  assert.match(prompt, /owner answered this card/)
+  assert.match(prompt, /His reply answers your question/)
   assert.doesNotMatch(prompt, /PRIVATE_/)
   assert.ok(reply.context.includes(card.id))
 })

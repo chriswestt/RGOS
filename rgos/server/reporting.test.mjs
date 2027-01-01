@@ -163,7 +163,7 @@ test('the same prompts, models and handoff limits apply with or without reportin
   const linked = fixture(t, reply)
   await linked.app.action(line('a', 'b'))
   for (const { app } of [control, linked]) {
-    await app.action({ type: 'send', threadId: 'one', requestId: 'same', text: 'Proofread the title.' })
+    await app.action({ type: 'send', threadId: 'one', requestId: 'same', text: 'Tell Bea to check it. Proofread the title.' })
     await setImmediate()
   }
   assert.deepEqual(
@@ -187,7 +187,7 @@ test('the same prompts, models and handoff limits apply with or without reportin
   const limit =
     'Checking\n\nReview incomplete. Some requests named an unavailable bot or model, or passed the run limits.'
   const texts = before.messages.map((m) => m.text)
-  assert.deepEqual(texts, ['Proofread the title.', 'Checking', '@Bea Check privately', limit, limit])
+  assert.deepEqual(texts, ['Tell Bea to check it. Proofread the title.', 'Checking', '@Bea Check privately', limit, limit])
   assert.deepEqual(
     (await control.app.snapshot()).messages.map((m) => m.text),
     texts,

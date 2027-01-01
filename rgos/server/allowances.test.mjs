@@ -260,7 +260,7 @@ test('a queued Resume cannot override a newer hold while waiting for an earlier 
   const paused = await f.send(b)
   const before = (await f.provider()).quotaHold.since
   // Fill the remaining worker slots before the owner presses Resume.
-  for (const name of ['C', 'D', 'E']) await f.send(await f.bot(name, ['chatgpt']))
+  for (const name of ['C', 'D', 'E', 'F', 'G']) await f.send(await f.bot(name, ['chatgpt']))
   await f.resume(paused)
   assert.equal(f.task(paused).stages[0].state, 'queued')
   gate.reject(Object.assign(Error(), { code: 'quota' }))

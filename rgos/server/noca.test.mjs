@@ -463,7 +463,7 @@ test('only the owner’s own message reaches the computer', async (t) => {
           : 'Answered',
   })
   lead.other = (await lead.runtime.action({ type: 'createBot', name: 'Cy', order: ['claude'] })).botId
-  await lead.settled(await lead.send('Plan my week'))
+  await lead.settled(await lead.send('Tell Cy to plan my week'))
   await until(() => lead.prompts.length >= 3)
   assert.ok(lead.prompts.every((p) => !p.images))
 })

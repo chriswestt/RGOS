@@ -1055,6 +1055,7 @@ export function createAgents({
 
   return {
     autonomy,
+    handover,
     // Which clients may run this turn with tools, or nothing for a text turn.
     eligible(job, order, answerOnly) {
       if (
@@ -1066,17 +1067,16 @@ export function createAgents({
         job.comparison ||
         job.review ||
         job.computer ||
-        job.boardTask ||
         job.brief ||
         job.browserResult ||
-        job.manualRoutine ||
         job.sequence
       )
         return
-      // The owner's first choice of model for this turn stays in charge. A
-      // model that cannot call tools answers with text as before.
-      if (!providers.includes(order[0]) || answerOnly()) return
-      return order.filter((id) => providers.includes(id))
+      // Only Claude and ChatGPT call tools, so a list that starts elsewhere
+      // runs on the first of those. A model the owner picked for this message stays.
+      const able = order.filter((id) => providers.includes(id))
+      if (!able.length || (job.requested && !providers.includes(job.requested)) || answerOnly()) return
+      return able
     },
     // Bots waiting on a teammate do no work, so they do not fill the queue.
     idle: () => new Set([...waiting.values()].map((entry) => entry.parent)).size,

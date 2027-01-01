@@ -86,7 +86,7 @@ test('a bot delegates privately, ignores groupTitle and gets one final reply wit
     async (models, prompt) => {
       calls.push(models[0])
       if (prompt.endsWith('Current task: secret DM only')) return reply('OK')
-      if (prompt.endsWith('Current task: prepare report')) {
+      if (prompt.endsWith('prepare report')) {
         assert.match(prompt, /secret DM only/)
         if (prompt.includes('peer A result')) {
           assert.match(prompt, /peer B result/)
@@ -117,7 +117,7 @@ test('a bot delegates privately, ignores groupTitle and gets one final reply wit
   c = await app.action(create('Cam'))
   await app.action(send(a.threadId, 'secret DM only'))
   await until(app, (s) => s.runs[0].status === 'done')
-  const { runId } = await app.action(send(a.threadId, 'prepare report', '2'))
+  const { runId } = await app.action(send(a.threadId, 'Tell Ben and Cam to help. prepare report', '2'))
   const s = await until(app, (s) => s.runs[1].status === 'done')
   assert.deepEqual(calls, ['claude', 'claude', 'gemini', 'grok', 'claude'])
   assert.equal(peak, 2)
@@ -236,7 +236,7 @@ test('a declined helper ends the job visibly in the original DM and does not tri
   })
   const director = await app.action(create('First'))
   helperId = (await app.action(create('Next'))).botId
-  const { runId } = await app.action(send(director.threadId))
+  const { runId } = await app.action(send(director.threadId, 'Tell Next to review this'))
   const state = await until(app, (s) => s.runs[0].status === 'error')
   assert.equal(attempts, 2)
   assert.equal(state.messages.at(-1).threadId, director.threadId)
@@ -260,9 +260,10 @@ test('autonomous delegation is bounded even if members ask each other to keep go
     title: 'Test',
     botIds: [ada.botId, ben.botId],
   })
-  await app.action(send(threadId))
+  await app.action(send(threadId, 'Tell Ben to keep going'))
   const state = await until(app, (s) => s.runs[0].status === 'done')
-  assert.equal(calls, 5)
+  // A teammate cannot pass the work on: Ada, Ben, then Ada's last word.
+  assert.equal(calls, 3)
   assert.equal(state.messages.filter((m) => m.status === 'working').length, 0)
 })
 
@@ -487,7 +488,7 @@ test('a delegated review receives no DM or private instructions and discloses fa
   helper = await app.action(create('Helper'))
   await app.action(send(lead.threadId, 'Sensitive DM'))
   await until(app, (s) => s.runs[0].status === 'done')
-  await app.action(send(lead.threadId, 'Private request', 'two'))
+  await app.action(send(lead.threadId, 'Tell Helper to check this. Private request', 'two'))
   const state = await until(app, (s) => s.runs[1].status === 'done')
   assert.match(calls[2], /Check arithmetic/)
   assert.doesNotMatch(calls[2], /Private lead instructions|Sensitive DM|Confidential answer|Private request/)
@@ -573,4 +574,32 @@ test('restoring excluded reply context requires an explicit resume', async (t) =
   await app.action({ type: 'resume', runId })
   await until(app, (s) => s.runs.at(-1).status === 'done')
   assert.equal(calls, 3)
+})
+
+test('a message takes 64,000 characters, instructions 16,000, and a group 25 bots', async (t) => {
+  const app = setup(t, async () => reply('Done'))
+  const instructions = 'a'.repeat(16000)
+  const { threadId } = await app.action({ ...create('Ada'), instructions })
+  await assert.rejects(app.action({ ...create('Bea'), instructions: instructions + 'a' }), /too long/)
+  await assert.rejects(app.action(send(threadId, 'a'.repeat(64001))), /Enter a message/)
+  await app.action(send(threadId, 'a'.repeat(64000)))
+  await until(app, (s) => s.runs[0].status === 'done')
+  const ids = []
+  for (let n = 0; n < 26; n++) ids.push((await app.action(create('Bot ' + n))).botId)
+  await assert.rejects(app.action({ type: 'createGroup', title: 'All', botIds: ids }), /between 2 and 25/)
+  await app.action({ type: 'createGroup', title: 'All', botIds: ids.slice(0, 25) })
+})
+
+test('six jobs run at once', async (t) => {
+  let running = 0,
+    peak = 0
+  const app = setup(t, async () => {
+    peak = Math.max(peak, ++running)
+    await delay(30)
+    running--
+    return reply('Done')
+  })
+  for (let n = 0; n < 8; n++) await app.action(send((await app.action(create('Bot ' + n))).threadId, 'Work', 'req-' + n))
+  await until(app, (s) => s.runs.every((r) => r.status === 'done'))
+  assert.equal(peak, 6)
 })

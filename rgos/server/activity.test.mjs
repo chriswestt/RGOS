@@ -67,7 +67,7 @@ test('tracks an active call and a fallback without copying provider logs, prompt
 test('maps a parallel handoff back to the originating question and review', async (t) => {
   let b, c
   const app = fixture(t, async (_, prompt) => {
-    if (prompt.endsWith('Current task: Original') && !prompt.includes('peer result'))
+    if (prompt.endsWith('Original') && !prompt.includes('peer result'))
       return JSON.stringify({
         text: 'Starting',
         groupTitle: 'Checks',
@@ -81,7 +81,7 @@ test('maps a parallel handoff back to the originating question and review', asyn
   const a = await add(app)
   b = await add(app, 'Ben')
   c = await add(app, 'Cal')
-  const done = await wait(app, await send(app, a.threadId))
+  const done = await wait(app, await send(app, a.threadId, 'Tell Ben and Cal to check this. Original'))
   const [lead, ...group] = done.stages
   assert.equal(lead.review, true)
   assert.deepEqual(

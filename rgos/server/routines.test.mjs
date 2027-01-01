@@ -755,7 +755,7 @@ test('a manual run is bound to one approval, chat and revision, without moving t
   const state = await f.state()
   assert.equal(state.runs.length, 1)
   assert.equal(state.messages.length, 2)
-  assert.equal(state.messages.at(-1).text, 'Manual result')
+  assert.equal(state.messages.at(-1).text, 'Manual result\n\nRGOS: Pat was not messaged. To send it, say “tell Pat to …”.')
   assert.equal(state.messages.at(-1).questions, undefined)
   assert.equal(state.messages.at(-1).computer, undefined)
   const current = await f.first()
@@ -825,7 +825,8 @@ test('manual runs reject stale models or due schedules, protect pending work and
   await f.action({ type: 'resume', runId: a.runId })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal((await f.first()).history[0].status, 'done')
-  assert.equal(f.calls.length, 3)
+  // Like a scheduled run, it may take the steps it planned.
+  assert.equal(f.calls.length, 4)
 })
 
 test('selected weekdays round-trip, reject equivalent schedules and share one delivery across overlapping days', async (t) => {

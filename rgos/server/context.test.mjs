@@ -84,7 +84,7 @@ test('a denied review moves on to the next allowed provider and its private erro
     if (provider === 'gemini') throw Object.assign(Error('private denial'), { code: 'denied' })
     return JSON.stringify({ text: 'Checking', handoffs: [{ botId: helper.botId, task: 'Review' }] })
   }
-  const run = await app.send(bot, 'Draft')
+  const run = await app.send(bot, 'Tell Ben to review the draft')
   assert.equal(run.status, 'done')
   assert.deepEqual(
     app.calls.slice(0, 3).map((call) => call.provider),

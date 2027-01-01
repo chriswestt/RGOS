@@ -332,7 +332,7 @@ test('ordinary complete chat answers resolve by label, ordinal, number or number
     assert.equal(state.messages[2].text, text)
     assert.equal(state.messages[3].botId, f.bot.botId)
     assert.ok(state.messages[3].context.includes(message.id))
-    assert.match(f.prompts[1].prompt, /owner answered this card/)
+    assert.match(f.prompts[1].prompt, /His reply answers your question/)
     assert.ok(f.prompts[1].prompt.endsWith('Current task: ' + text))
     assert.equal((await f.state(data.cursor)).runs.length, 2)
     assert.equal((await f.action(input)).type, 'duplicate')

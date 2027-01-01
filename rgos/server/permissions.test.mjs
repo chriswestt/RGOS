@@ -48,7 +48,7 @@ function fixture(t, respond, path = ':memory:') {
     calls,
     bot: (name, order) => app.action({ type: 'createBot', name, order }),
     change: (bot, name, order) => app.action({ type: 'updateBot', botId: bot.botId, name, order }),
-    send: (thread, text = 'Draft', botId) =>
+    send: (thread, text = 'Tell Helper to check this', botId) =>
       dispatch({ type: 'send', requestId: String(++id), threadId: thread.threadId, text, botId }),
     resume: (runId) => dispatch({ type: 'resume', runId }),
   }
@@ -98,13 +98,13 @@ test('a review that names a model the helper does not have is flagged', async (t
 test('nested handoffs use each bot’s own models and preserve requested-first fallback', async (t) => {
   const f = fixture(t, (step, provider) => {
     if (step === 0) return assign(helper)
-    if (step === 1) return assign(reviewer, 'chatgpt')
+    // A helper cannot pass work to a teammate, only to another of its own models.
+    if (step === 1) return assign(helper, 'chatgpt')
     if (step === 2 && provider === 'chatgpt') quota()
     return 'Reviewed'
   })
   const lead = await f.bot('Lead', ['claude', 'gemini', 'chatgpt'])
   const helper = await f.bot('Helper', ['grok', 'gemini', 'chatgpt'])
-  const reviewer = await f.bot('Reviewer', ['grok', 'claude', 'gemini', 'chatgpt'])
   const state = await f.send(lead)
   assert.deepEqual(
     f.calls.map((call) => call.attempts),
@@ -213,7 +213,7 @@ test('reviewers with no model in common work independently and the lead merges t
   const lead = await f.bot('Lead', ['claude', 'grok'])
   const a = await f.bot('A', ['claude'])
   const b = await f.bot('B', ['grok'])
-  const state = await f.send(lead)
+  const state = await f.send(lead, 'Tell A and B to check this')
   assert.deepEqual(
     f.calls.flatMap((call) => call.attempts),
     ['claude', 'claude', 'grok', 'claude'],
@@ -252,7 +252,7 @@ test('group members with different models read the same group history and earlie
     title: 'Team',
     botIds: [lead.botId, helper.botId, third.botId],
   })
-  const first = await f.send(group, 'Aster budget owner-marker', lead.botId)
+  const first = await f.send(group, 'Tell Helper to check. Aster budget owner-marker', lead.botId)
   await f.send(group, 'Aster budget?', third.botId)
   assert.deepEqual(f.calls.at(-1).attempts, ['grok'])
   for (const marker of [/owner-marker/, /handoff-marker/, /result-marker/])
