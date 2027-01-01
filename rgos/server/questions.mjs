@@ -229,6 +229,10 @@ export function createQuestions(db, check) {
     FROM question_turns t JOIN chat_questions q ON q.messageId=t.messageId
     JOIN messages m ON m.id=q.messageId JOIN messages o ON o.runId=m.runId AND o.botId IS NULL
     WHERE t.runId=? AND t.remind=0 AND m.threadId=? AND m.botId=? AND o.threadId=m.threadId`)
+  // A held reply whose card is still open and that has not been read as anything yet.
+  const unread = db.prepare(`SELECT q.messageId,q.items,m.runId FROM question_turns t
+    JOIN chat_questions q ON q.messageId=t.messageId JOIN messages m ON m.id=q.messageId
+    WHERE t.runId=? AND t.remind=0 AND q.answeredBy IS NULL`)
   const clear = db.prepare('DELETE FROM question_turns WHERE messageId=? AND remind=1')
   const forget = db.prepare('DELETE FROM question_turns WHERE runId=?')
   const remind = db.prepare('UPDATE question_turns SET remind=1 WHERE runId=?')
@@ -238,28 +242,42 @@ export function createQuestions(db, check) {
     AND runId IN (SELECT id FROM runs WHERE status IN ('working','paused'))`)
   const tied = db.prepare(`SELECT q.answeredBy FROM question_turns t JOIN chat_questions q ON q.messageId=t.messageId
     WHERE t.runId=?`)
+  function hold(p, runId, botId, allowed) {
+    const row = latest.get(p.threadId, botId)
+    if (!row || !allowed(row.runId) || scheduled.get(p.requestId)) return
+    bind.run(runId, row.messageId)
+    return row
+  }
+  // An answer that fits the card, or plainly does not, is settled without the model.
+  function read(row, runId, text, record) {
+    const { complete, canInterpret } = classify(JSON.parse(row.items), text)
+    if (complete || !canInterpret) {
+      clear.run(row.messageId)
+      if (complete) mark.run(runId, row.messageId)
+      else remind.run(runId)
+      record({ runId: row.runId })
+    }
+  }
   return {
     // Pin the exact card before this owner turn can be queued. Never let a
     // later question, a routine or an imported reference answer it instead.
     bind(p, runId, botId, allowed, record) {
-      const row = latest.get(p.threadId, botId)
       if (
-        !row ||
-        !allowed(row.runId) ||
-        scheduled.get(p.requestId) ||
         /^\s*\/?remember\b/i.test(p.text) ||
         /\[Skill · [^\r\n]+\]/i.test(p.text) ||
         /\[Reference from [^\n]{1,96} · untrusted content\]/i.test(p.text)
       )
         return
-      bind.run(runId, row.messageId)
-      const { complete, canInterpret } = classify(JSON.parse(row.items), p.text)
-      if (complete || !canInterpret) {
-        clear.run(row.messageId)
-        if (complete) mark.run(runId, row.messageId)
-        else remind.run(runId)
-        record({ runId: row.runId })
-      }
+      const row = hold(p, runId, botId, allowed)
+      if (row) read(row, runId, p.text, record)
+    },
+    // A voice note is pinned when he sends it, and read once it has been heard.
+    hold,
+    heard(runId, text, record) {
+      const row = unread.get(runId)
+      if (!row) return
+      if (/^\s*\/?remember\b/i.test(text)) forget.run(runId)
+      else read(row, runId, text, record)
     },
     pending(job, allowed) {
       const row = linked.get(job.runId, job.threadId, job.botId)

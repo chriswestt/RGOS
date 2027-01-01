@@ -22,9 +22,12 @@ export function createSteers(db, {
   jobs = () => [],
   // Whatever else makes a message more than plain words: files, a reply, a card.
   plain = () => true,
-  // For a lone voice note: { words } once heard, or { pending } while it is being
-  // heard, which also starts that. Nothing for any other message.
+  // For a lone voice note: { words } once heard, { pending } while it is being
+  // heard, { unheard } when that failed or took too long, or {} before it starts.
+  // Nothing for any other message. Only reads.
   spoken = () => undefined,
+  // Starts hearing one.
+  hear = () => {},
   // A message was taken or handed back outside any other change.
   changed = () => {},
 } = {}) {
@@ -65,6 +68,8 @@ export function createSteers(db, {
   // The messages that may join, in order. The first one that may not ends the
   // list, so nothing he sent ever jumps ahead of what he sent before it.
   // A voice note still being heard ends the list too, and is returned as `hearing`.
+  // One that could not be heard is passed over, so what he typed after it still
+  // arrives, and the list says `unheard`.
   function queue(job) {
     if (!steerable(job)) return []
     const current = one(
@@ -95,13 +100,20 @@ export function createSteers(db, {
         (run.model && run.model !== (job.requested ?? job.preferred))
       )
         break
-      const voice = !message.text.trim() && spoken(run, message)
-      if (voice) {
-        if (voice.pending && plain(run, message))
-          found.hearing = { id: message.id, runId: run.id, done: voice.pending }
-        if (!voice.words) break
+      if (!message.text.trim()) {
+        const voice = plain(run, message) && spoken(message)
+        if (!voice) break
+        if (voice.unheard) {
+          found.unheard = true
+          continue
+        }
+        if (!voice.words) {
+          if (voice.pending) found.hearing = { id: message.id, runId: run.id, done: voice.pending }
+          else found.unstarted = { run, message }
+          break
+        }
         message = { id: message.id, text: voice.words }
-      } else if (!message.text.trim() || message.text !== next.task) break
+      } else if (message.text !== next.task) break
       if (
         skill.test(message.text) || reference.test(message.text) || remember.test(message.text) ||
         command.test(message.text) ||
@@ -158,8 +170,16 @@ export function createSteers(db, {
   return {
     // The owner's later messages that may join this turn, oldest first.
     waiting,
+    // Starts hearing the next voice note that may join. Called when something
+    // happens, never to answer a question about the queue.
+    listen(job) {
+      const next = queue(job).unstarted
+      if (next) hear(next.run, next.message)
+    },
     // A promise while a voice note that may join is still being heard.
     hearing: (job) => queue(job).hearing?.done,
+    // He sent a voice note that could not be heard for this turn.
+    unheard: (job) => !!queue(job).unheard,
     // The message now belongs to this turn. False: it is gone, say nothing of it.
     take(job, id) {
       const taken = transaction(() => {

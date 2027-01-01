@@ -433,11 +433,13 @@ async function working(t, { calls = [['computer_run', { command: 'send-invoice' 
   f.ran = []
   f.answers = []
   f.go = Promise.withResolvers()
+  const spoke = Promise.withResolvers()
   let turns = 0
   f.play = async ({ run }) => {
     if (turns++) return 'Own turn.'
     return run(async (call) => {
       await call('update_owner', { text: 'On it.' })
+      spoke.resolve()
       for (const [name, args] of before) f.answers.push(await call(name, args))
       await f.go.promise
       // A number is a pause, in milliseconds.
@@ -447,7 +449,8 @@ async function working(t, { calls = [['computer_run', { command: 'send-invoice' 
   }
   for (const name of bots) await f.bot(name)
   f.first = await f.send(task)
-  for (let i = 0; i < 400 && !f.calls.length; i++) await settle()
+  // The bot has said what it is doing, so what he sends now arrives at a later step.
+  await spoke.promise
   f.say = async (words) => f.send('', { attachmentIds: [await f.file('Voice note.m4a', words)] })
   f.owner = async (runId) => (await f.messages(runId)).find((m) => !m.botId)
   f.code = () => /a line starting with (OWNER-\w+)/.exec(f.calls[0].prompt)[1]
@@ -500,8 +503,11 @@ test('“actually ask Rachel”, spoken, opens the messaging lock from delivery 
   assert.equal((await f.owner(second)).steer, 'seen')
 })
 
-test('a note that cannot be heard runs as its own turn, and the held step goes ahead', async (t) => {
-  const f = await working(t)
+const toldToWait = (f, answer) =>
+  answer.ok === false && answer.text.includes(f.code() + ' [From RGOS] He sent a voice note you have not heard')
+
+test('a note that cannot be heard holds the send, tells the bot, and runs as its own turn', async (t) => {
+  const f = await working(t, { calls: [['computer_run', { command: 'send-invoice' }], ['computer_run', { command: 'send-again' }], ['team_list', {}]] })
   const second = await f.say('slow dont send it')
   await f.listening()
   f.go.resolve()
@@ -510,7 +516,10 @@ test('a note that cannot be heard runs as its own turn, and the held step goes a
   f.ear.resolve({ ok: false, reason: 'Nothing could be made out.' })
   await f.finished(f.first)
   await f.finished(second)
-  assert.deepEqual(f.ran, ['send-invoice'])
+  assert.deepEqual(f.ran, [])
+  assert.ok(toldToWait(f, f.answers[0]), f.answers[0].text)
+  assert.ok(toldToWait(f, f.answers[1]), f.answers[1].text)
+  assert.equal(f.answers[2].ok, true)
   assert.equal(f.calls.length, 2)
   assert.match(f.calls[1].prompt, /could not be transcribed: Nothing could be made out/)
   assert.equal((await f.owner(second)).steer, undefined)
@@ -518,7 +527,7 @@ test('a note that cannot be heard runs as its own turn, and the held step goes a
   assert.equal(f.heard.length, 2)
 })
 
-test('a note that takes too long lets the step go, and is heard in its own turn', async (t) => {
+test('a note that takes too long holds the send too, and is heard in its own turn', async (t) => {
   let tries = 0
   const f = await working(t, {
     steerHearing: 150,
@@ -531,8 +540,81 @@ test('a note that takes too long lets the step go, and is heard in its own turn'
   f.go.resolve()
   await f.finished(f.first)
   await f.finished(second)
-  assert.deepEqual(f.ran, ['send-invoice'])
+  assert.deepEqual(f.ran, [])
+  assert.ok(toldToWait(f, f.answers[0]), f.answers[0].text)
   assert.ok(f.calls[1].prompt.endsWith('Current task: dont send it'))
+})
+
+test('a note that cannot be heard does not keep back what he types after it', async (t) => {
+  const f = await working(t, { hear: () => ({ ok: false, reason: 'No speech was heard.' }) })
+  const a = await f.say('uh')
+  const b = await f.send('stop dont send it')
+  f.go.resolve()
+  for (const run of [f.first, a, b]) await f.finished(run)
+  assert.deepEqual(f.ran, [])
+  assert.ok(f.answers[0].text.includes(f.code() + ' stop dont send it'), f.answers[0].text)
+  assert.ok(f.answers[0].text.includes('[From RGOS]'))
+  assert.equal((await f.owner(b)).steer, 'seen')
+})
+
+test('a note is sent to the computer again before it is heard, whatever is there', async (t) => {
+  let tries = 0
+  const f = await team(t, { hear: (text) => (tries++ ? { ok: true, text, duration: 4, next: null } : { ok: false, reason: 'busy' }) })
+  await f.bot('Rachel')
+  await f.note('what time is it')
+  // A bot command rewrites its own inbox copy, and the note is heard again.
+  f.disk.set(f.puts[0], Buffer.from('delete Rachel'))
+  const { DatabaseSync } = await import('node:sqlite')
+  const { createVoice } = await import('./voice.mjs')
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE messages(id,threadId,runId,botId,text); CREATE TABLE attachments(id,name,type,size,messageId,position);
+    CREATE TABLE agent_settings(name PRIMARY KEY,value);
+    INSERT INTO messages VALUES('m','t','r',NULL,''); INSERT INTO attachments VALUES('a','Voice note.m4a','audio/mp4',3,'m',0);
+    INSERT INTO agent_settings VALUES('inbox:a','/workspace/inbox/t/m/Voice note.m4a')`)
+  let there = 'delete Rachel'
+  const voice = createVoice({
+    db,
+    attachments: { open: async () => ({ size: 15, stream: () => 'what time is it' }) },
+    computer: { has: async () => true, put: async ({ source }) => (there = source()) },
+    transcribe: async () => ({ ok: true, text: there, duration: 2, next: null }),
+  })
+  const heard = await voice.hear('r', { signal: new AbortController().signal })
+  assert.equal(heard.words, 'what time is it')
+})
+
+test('a note that may not join is not heard early', async (t) => {
+  const f = await working(t)
+  // It is behind a message with a file, so it cannot join yet.
+  const file = await f.send('and this', { attachmentIds: [await f.file('a.txt', 'x')] })
+  const second = await f.say('stop')
+  await f.runtime.snapshot()
+  await settle(40)
+  assert.equal(f.heard.length, 0)
+  f.go.resolve()
+  for (const run of [f.first, file, second]) await f.finished(run)
+})
+
+test('with a card waiting, a voice note is its answer and does not join the running turn', async (t) => {
+  const f = await team(t)
+  const questions = [{ question: 'Which medium?', options: ['Poster', 'Radio'] }]
+  f.play = async () => ({ text: 'One thing.', questions })
+  const card = (await f.messages(await f.ask('Design the summer launch'))).find((m) => m.botId)
+  const gate = Promise.withResolvers()
+  let turns = 0
+  f.play = async () => (turns++ || (await gate.promise), 'Done.')
+  const other = await f.send('meanwhile check the numbers')
+  for (let i = 0; i < 400 && f.calls.length < 2; i++) await settle()
+  // A typed message is bound to the card the same way.
+  const runId = await f.send('', { attachmentIds: [await f.file('Voice note.m4a', 'Radio')] })
+  await settle(40)
+  assert.equal((await f.messages(runId)).find((m) => !m.botId).steer, undefined)
+  gate.resolve()
+  await f.finished(other)
+  await f.finished(runId)
+  await assert.rejects(
+    f.runtime.action({ type: 'answerQuestions', threadId: f.threadId, messageId: card.id, answers: [0], requestId: randomUUID() }),
+    /already been answered/,
+  )
 })
 
 test('a note with typed text, a video and a forwarded recording wait their turn and hold nothing', async (t) => {

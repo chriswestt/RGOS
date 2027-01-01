@@ -104,8 +104,9 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
   async function copy(file, message, signal) {
     const key = 'inbox:' + file.id
     const had = db.prepare('SELECT value FROM agent_settings WHERE name=?').get(key)?.value
-    // It may have been cleared off the computer since.
-    if (had && (!computer.has || (await computer.has(had, signal).catch(() => false)))) return had
+    // It may have been cleared off the computer since. What counts as his words is
+    // always sent again: a bot may have rewritten the copy that is there.
+    if (had && !loneVoiceNote(db, message.id) && (!computer.has || (await computer.has(had, signal).catch(() => false)))) return had
     signal.throwIfAborted()
     const source = await attachments.open(file.id)
     const same = filesOf(db, message.id).filter((other) => other.name === file.name)

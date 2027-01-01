@@ -252,39 +252,46 @@ export function createRuntime({
     jobs: () => (closed ? [] : [...active.values()].flatMap((item) => (item.steer ? [item.steer] : []))),
     plain: plainMessage,
     spoken: spokenNote,
+    hear: hearNote,
     changed: (runId, threadId) => notify({ type: 'message', runId, threadId }),
   })
   // Voice notes heard for a running turn, one try each.
   const listening = new Map()
-  function spokenNote(run, owner) {
+  function spokenNote(owner) {
     if (!loneVoiceNote(db, owner.id)) return
     const words = spokenWords(db, owner.id)
     if (words) return { words }
-    let heard = listening.get(owner.id)
-    if (!heard) {
-      const stop = new AbortController()
-      heard = { stop, runId: run.id }
-      listening.set(owner.id, heard)
-      let timer
-      heard.pending = Promise.race([
-        // Not inside whatever read or change asked about it.
-        Promise.resolve().then(() =>
-          closed ? undefined : voiceNotes.hear(run.id, { signal: stop.signal, limit: steerHearing, trial: true })),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, steerHearing)
-          stop.signal.addEventListener('abort', resolve, { once: true })
-        }),
-      ])
-        .catch(() => {})
-        .then(() => {
-          clearTimeout(timer)
-          // Too slow or not heard: it runs as its own turn, which listens again.
-          stop.abort()
-          heard.pending = undefined
-          if (!closed) notify({ type: 'message', runId: run.id, threadId: run.threadId })
-        })
-    }
-    return { pending: heard.pending }
+    const heard = listening.get(owner.id)
+    return heard ? { pending: heard.pending, unheard: !heard.pending } : {}
+  }
+  const listen = () => {
+    for (const item of active.values()) if (!closed && item.steer) steers.listen(item.steer)
+  }
+  function hearNote(run, owner) {
+    if (listening.has(owner.id)) return
+    const stop = new AbortController()
+    const heard = { stop, runId: run.id }
+    listening.set(owner.id, heard)
+    let timer
+    heard.pending = Promise.race([
+      // Not inside whatever change asked for it.
+      Promise.resolve().then(() =>
+        closed ? undefined : voiceNotes.hear(run.id, { signal: stop.signal, limit: steerHearing, trial: true })),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, steerHearing)
+        stop.signal.addEventListener('abort', resolve, { once: true })
+      }),
+    ])
+      .catch(() => {})
+      .then(() => {
+        clearTimeout(timer)
+        // Too slow or not heard: it runs as its own turn, which listens again.
+        stop.abort()
+        heard.pending = undefined
+        if (closed) return
+        notify({ type: 'message', runId: run.id, threadId: run.threadId })
+        listen()
+      })
   }
   // Only what he typed or said, and nothing else riding on it, may join a running turn.
   function plainMessage(run, owner) {
@@ -1108,35 +1115,6 @@ export function createRuntime({
     }
   }
 
-  // A voice note can answer a question card, once its words are known. Only a
-  // card that was already there when he sent it.
-  function answerByVoice(job) {
-    const sent = one(
-      `SELECT m.id,m.createdAt,r.requestId FROM messages m JOIN runs r ON r.id=m.runId JOIN threads t ON t.id=m.threadId
-      WHERE m.runId=? AND m.botId IS NULL AND t.isGroup=0
-        AND NOT EXISTS(SELECT 1 FROM message_context WHERE messageId=m.id)
-        AND NOT EXISTS(SELECT 1 FROM question_turns WHERE runId=r.id)`,
-      job.runId,
-    )
-    if (!sent || job.review || job.comparison || agents.internal(sent.requestId)) return
-    const order = bots().find((bot) => bot.id === job.botId).order
-    questions.bind(
-      { threadId: job.threadId, requestId: sent.requestId, text: job.task },
-      job.runId,
-      job.botId,
-      (id) =>
-        permissions.forReply(id, order).length === order.length &&
-        !one(
-          `SELECT 1 FROM messages a JOIN task_attempts t ON t.messageId=a.id
-          WHERE a.runId=? AND a.botId=? AND (t.ended IS NULL OR t.ended>?)`,
-          id,
-          job.botId,
-          sent.createdAt,
-        ),
-      transcript.record,
-    )
-  }
-
   async function execute(job, controller) {
     job.specialists = specialists.has(job.runId)
     job.pageEdit = passages.isEdit(job.runId)
@@ -1186,7 +1164,7 @@ export function createRuntime({
         if (closed || controller.signal.aborted) return
         if (job.heard.words && !job.parent) {
           job.task = job.heard.words
-          answerByVoice(job)
+          questions.heard(job.runId, job.task, transcript.record)
         }
       }
       let recall = {}
@@ -1337,6 +1315,8 @@ export function createRuntime({
         const live = !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId) &&
           active.get(job.id)
         if (live) live.steer = job
+        // What he said before the tools opened is heard now.
+        if (live) steers.listen(job)
         const asked = !job.parent && one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         // Saved for this request before the tools open, from what the owner typed.
         agents.handover(ownWords(job), getThread(job.threadId))
@@ -1865,13 +1845,14 @@ export function createRuntime({
         !agents.internal(p.requestId) &&
         !t.group &&
         !previous &&
-        !ids.length &&
+        // A voice note sent alone is a reply like a typed one. Its words are read once heard.
+        (!ids.length || loneVoiceNote(db, messageId)) &&
         !comparison &&
         !taskApproval &&
         p.replyTo == null
       ) {
         const order = orders.get(targets[0])
-        questions.bind(
+        questions[ids.length ? 'hold' : 'bind'](
           p,
           runId,
           targets[0],
@@ -2201,6 +2182,7 @@ export function createRuntime({
       if (event.status === 'stopped' && board.get(event.runId)) await board.settle(event.runId, false)
       if (event.type !== 'duplicate') notify(event)
       if (event.type !== 'team' && event.type !== 'skill' && event.type !== 'groupAlerts') pump()
+      listen()
       return event
     },
     async snapshot(since) {
