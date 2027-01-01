@@ -216,6 +216,7 @@ export type Snapshot = {
   autonomy?: { approvals: boolean; paused: boolean }
   owner?: { name: string; photo?: string; version?: string }
   planUsage?: boolean
+  planIdentity?: boolean
   profileRevisions?: Record<string, string>
   skills?: Skill[]
   backgroundExports?: boolean

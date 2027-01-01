@@ -27,6 +27,7 @@ import { useDrawer } from './brand/drawer'
 import { useBack } from './brand/back'
 import { installHoverLabels } from './brand/hover-label'
 import { SidebarFoot, SidebarTop } from './brand/profile-menu'
+import { SidebarUsage } from './brand/sidebar-usage'
 import { SidebarResize } from './brand/sidebar-resize'
 import { startAutoUpdate, useUpdateGuard } from './brand/auto-update'
 import { binding, Shortcuts, mod } from './shortcuts'
@@ -878,6 +879,9 @@ function Workspace({ state: raw, refresh }: { state: Snapshot; refresh: () => Pr
               only={filter.chats}
               showAll={() => filter.choose('all')}
             />
+            {__BRANDED__ && (!phone || drawer) && (
+              <SidebarUsage state={state} location="sidebar" rail={!expanded} openUsage={() => settings('Usage')} />
+            )}
             {__BRANDED__ ? (
               <SidebarFoot
                 rail={!expanded}

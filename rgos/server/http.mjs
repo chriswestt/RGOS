@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
 import { videoLayout } from './visuals.mjs'
-import { publicUsage } from './plan-usage.mjs'
+import { publicIdentity, publicUsage } from './plan-usage.mjs'
 import { createHookReceiver, issueHookKey } from './hooks-http.mjs'
 import { createSessions, loginThrottle } from './sessions.mjs'
 const types = {
@@ -429,6 +429,7 @@ export function createApp({
             sessionAlerts: !!owner.endpoint && !!push?.registered?.(owner.endpoint),
           }),
           ...(subscriptions?.usage && { planUsage: true }),
+          ...(!pairing && subscriptions?.identity && { planIdentity: true }),
           ...(videoExports ? { backgroundExports: true } : {}),
           ...(browserEnabled && { browserEnabled: true }),
           ...(vault && { vaultEnabled: true }),
@@ -854,6 +855,25 @@ export function createApp({
       }
       const data = await input(req)
       if (!signedIn()) return signIn()
+      if (path === '/api/subscriptions/identity') {
+        if (
+          pairing ||
+          !subscriptions?.identity ||
+          req.url !== path ||
+          !['claude', 'chatgpt'].includes(data?.provider) ||
+          Object.keys(data).length !== 1
+        )
+          return deny()
+        const abort = new AbortController()
+        res.once('close', () => abort.abort())
+        const signal = owner ? AbortSignal.any([abort.signal, owner.readers.signal]) : abort.signal
+        let result
+        try {
+          result = await subscriptions.identity(data.provider, signal)
+        } catch {}
+        if (!signedIn()) return signIn()
+        return json(res, 200, publicIdentity(data.provider, result))
+      }
       if (path === '/api/subscriptions/usage') {
         if (
           !subscriptions?.usage ||

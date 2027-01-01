@@ -1,5 +1,4 @@
-// A message sent while a bot works: it says it waits, then that it was seen,
-// never gets a reply row or a task of its own, and the one reply sits below it.
+// Follow-ups appear as ordinary messages, with one task and one reply below them.
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit, expect } from '@playwright/test'
@@ -33,21 +32,23 @@ const bot = { botId, provider: 'claude' }
 const first = row('m1', 'r1', 0, 'draft the email to the landlord')
 const working = row('a1', 'r1', 1, '', { ...bot, status: 'working', progress: { started: start } })
 const second = (steer) => row('m2', 'r2', 1000, 'dont fucking send it yet', { steer })
+const third = row('m3', 'r3', 1500, 'and keep it short', { steer: 'seen' })
 const states = {
   waiting: {
     runs: [run('r1', 'working'), run('r2', 'working', { queued: true })],
     messages: [first, working, second('waiting'), row('a2', 'r2', 1001, '', { ...bot, status: 'working', queued: true })],
   },
   seen: {
-    runs: [run('r1', 'working'), run('r2', 'done')],
-    messages: [first, working, second('seen'), row('a2', 'r2', 1001, '', bot)],
+    runs: [run('r1', 'working'), run('r2', 'done'), run('r3', 'done')],
+    messages: [first, working, second('seen'), row('a2', 'r2', 1001, '', bot), third],
   },
   answered: {
-    runs: [run('r1', 'done'), run('r2', 'done')],
+    runs: [run('r1', 'done'), run('r2', 'done'), run('r3', 'done')],
     messages: [
       first,
       row('a1', 'r1', 1, 'Drafted. I have not sent it.', { ...bot, answeredAt: start + 2000 }),
       second('seen'),
+      third,
     ],
   },
 }
@@ -113,9 +114,13 @@ try {
   const log = page.getByRole('log')
   const line = log.locator('.steer-status')
   const activity = log.getByRole('button', { name: 'View task activity' })
-  const says = line.getByRole('status')
-  const cancel = line.getByRole('button', { name: 'Cancel this message' })
-  await expect(says).toHaveText('Nova will see this at its next step')
+  const cancel = page.getByRole('menuitem', { name: 'Cancel this message' })
+  const mine = log.locator('article.mine .msg')
+  const sent = [first.text, second('waiting').text]
+  await expect(mine).toHaveText(sent)
+  await expect(line).toHaveCount(0)
+  await expect(log).not.toContainText('Cancel this message')
+  await expect(log).not.toContainText('will see this at its next step')
   // The highlight must keep its phase when only the label or count changes.
   const highlight = activity.locator('.task-words')
   working.progress.doing = 'Working'
@@ -141,15 +146,18 @@ try {
     actions.length = 0
     states.waiting = original
     move('waiting')
-    await expect(cancel).toBeVisible()
+    await expect(mine).toHaveText(sent)
     await expect(activity).toHaveCount(1)
   }
 
   // Cancel stops only the waiting message, which then reads as stopped.
+  await log.locator('article.mine .bubble').last().click({ button: 'right' })
   await cancel.click()
   await expect.poll(stops).toEqual(['r2'])
+  expect(actions.find((a) => a.type === 'stop').waitingOnly).toBe(true)
   await expect(line).toHaveCount(0)
   await expect(log.locator('article.theirs', { hasText: 'Stopped.' })).toHaveCount(1)
+  await expect(log.getByRole('button', { name: 'Send again' })).toBeEnabled()
   await expect(activity).toHaveCount(1)
   await reset()
 
@@ -171,10 +179,11 @@ try {
   await expect.poll(stops).toEqual(['r2', 'r1'])
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
-  states.waiting = original
+  await reset()
   move('seen')
-  await expect(says).toHaveText('Seen while working')
-  await expect(cancel).toHaveCount(0)
+  await expect(mine).toHaveText([...sent, third.text])
+  await expect(line).toHaveCount(0)
+  await expect(log).not.toContainText('Seen while working')
   await expect(activity).toHaveCount(1)
   // Its own empty reply is not drawn.
   await expect(log.locator('article.theirs')).toHaveCount(1)
@@ -182,25 +191,23 @@ try {
   move('answered')
   await expect(log).toContainText('Drafted. I have not sent it.')
   await expect(activity).toHaveCount(0)
-  await expect(says).toHaveText('Seen while working')
+  await expect(line).toHaveCount(0)
+  await expect(mine).toHaveText([...sent, third.text])
   await expect(log.locator('article.theirs')).toHaveCount(1)
   expect(await log.locator('article').evaluateAll((rows) => rows.map((r) => r.classList.contains('mine')))).toEqual([
     true,
     true,
+    true,
     false,
   ])
-  // On his side of the chat, just under his message.
-  const message = await log.locator('article.mine .bubble').last().boundingBox()
-  const note = await line.boundingBox()
-  expect(note.y).toBeGreaterThanOrEqual(message.y + message.height - 1)
-  const words = await line.evaluate((el) => {
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    return range.getBoundingClientRect().right
-  })
-  expect(Math.abs(words - (message.x + message.width))).toBeLessThan(4)
+  // Stored delivery marks should not add a receipt when reopening the chat.
+  await page.reload()
+  await expect(mine).toHaveText([...sent, third.text])
+  await expect(log).toContainText('Drafted. I have not sent it.')
+  await expect(log).not.toContainText('Seen while working')
+  await expect(line).toHaveCount(0)
   if (process.env.RGOS_SHOT) await page.screenshot({ path: process.env.RGOS_SHOT })
-  console.log('PASS a message to a working bot shows waiting then seen, one task, cancel, stop takes the waiting message too, one reply below')
+  console.log('PASS follow-ups stay in order without receipts, Cancel and Stop work, one task and one reply')
 } finally {
   await browser?.close()
   server.closeAllConnections()

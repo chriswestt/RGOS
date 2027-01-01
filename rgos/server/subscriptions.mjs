@@ -443,6 +443,7 @@ export function createSubscriptions({
     status,
     action,
     usage: plans.usage,
+    identity: plans.identity,
     close() {
       plans.close()
       closed = true

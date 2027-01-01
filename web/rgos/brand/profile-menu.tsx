@@ -17,6 +17,7 @@ import type { RosterFilter, useRosterFilter } from '../roster'
 import { mod } from '../shortcuts'
 import { AppsIcon, DotsIcon, GearIcon, KeyboardIcon, LeaveIcon, PanelIcon, SparkIcon } from './menu-icons'
 import { OwnerFace, shortName } from './owner-face'
+import { SidebarUsage } from './sidebar-usage'
 import { UpdateIcon, UpdateItem } from './update-icon'
 
 // The same button sits above the open sidebar and in the column of the narrow
@@ -136,42 +137,6 @@ export function SidebarTop({
         <Plus />
       </button>
     </div>
-  )
-}
-
-// Read the saved plan reading only once the menu is on screen.
-function UsageItem({ state, open }: { state: Snapshot; open: () => void }) {
-  const [peak, setPeak] = useState<number>()
-  const { csrf, providers } = state
-  const ready = state.planUsage
-    ? (Object.keys(providers) as Model[]).filter((id) => providers[id]?.ready).join()
-    : ''
-  useEffect(() => {
-    if (!ready) return
-    let active = true
-    void Promise.allSettled(
-      ready
-        .split(',')
-        .map((provider) =>
-          request<{ windows: { usedPercent: number }[] }>(
-            '/api/subscriptions/usage',
-            { provider, refresh: false },
-            csrf,
-          ),
-        ),
-    ).then((results) => {
-      const used = results.flatMap((r) => (r.status === 'fulfilled' ? r.value.windows.map((w) => w.usedPercent) : []))
-      if (active && used.length) setPeak(Math.max(...used))
-    })
-    return () => {
-      active = false
-    }
-  }, [csrf, ready])
-  return (
-    <Menu.Item onClick={open}>
-      <Gauge /> Usage
-      {peak !== undefined && <span className="trailing">{Math.round(peak)}% used</span>}
-    </Menu.Item>
   )
 }
 
@@ -319,7 +284,10 @@ export function SidebarFoot({
         </Menu.Trigger>
         <Sheet side="top" align="start" className="sb-owner" offset={2} shift={-4}>
           <UpdateItem />
-          <UsageItem state={state} open={usage} />
+          <div className="profile-quota-row">
+            <Menu.Item onClick={usage}><Gauge /> Usage</Menu.Item>
+            <SidebarUsage state={state} location="menu" openUsage={usage} />
+          </div>
           <Menu.Separator />
           <Menu.Item onClick={settings}>
             <GearIcon /> Settings

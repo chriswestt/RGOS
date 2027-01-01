@@ -48,9 +48,16 @@ function windows(result) {
   return output
 }
 
-// Use the same isolated profile and login constraints as loginChatGPT. Never
-// request account identifiers, start a turn or forward raw protocol output.
-export async function readChatGPTUsage(profile, signal) {
+// The background usage probe only reads limits. The owner can separately ask
+// the same isolated client for its signed-in account, without a token refresh.
+export function readChatGPTUsage(profile, signal) {
+  return readAccount(profile, signal, false)
+}
+export function readChatGPTIdentity(profile, signal) {
+  return readAccount(profile, signal, true)
+}
+async function readAccount(profile, signal, identity) {
+  const empty = identity ? {} : []
   const { id, bin, env, home } = profile ?? {}
   if (
     signal?.aborted ||
@@ -62,12 +69,12 @@ export async function readChatGPTUsage(profile, signal) {
     env?.HOME !== home ||
     env.CODEX_HOME !== join(home, '.codex')
   )
-    return []
+    return empty
 
   let child, canonical
   try {
     const folder = lstatSync(env.CODEX_HOME)
-    if (!folder.isDirectory() || folder.uid !== process.getuid() || folder.mode & 0o077) return []
+    if (!folder.isDirectory() || folder.uid !== process.getuid() || folder.mode & 0o077) return empty
     canonical = realpathSync.native(env.CODEX_HOME)
     child = spawn(
       bin,
@@ -88,13 +95,13 @@ export async function readChatGPTUsage(profile, signal) {
       },
     )
   } catch {
-    return []
+    return empty
   }
   return new Promise((resolve) => {
     let expected = 1
     let buffer = ''
     let bytes = 0
-    const fail = () => finish([])
+    const fail = () => finish(empty)
     const timer = setTimeout(fail, 10_000)
     function finish(output) {
       if (!expected) return
@@ -116,12 +123,18 @@ export async function readChatGPTUsage(profile, signal) {
     function receive(message) {
       if (message.id === undefined && typeof message.method === 'string') return
       if (message.id !== expected || message.method || message.error || !message.result) return fail()
-      if (expected === 2) return finish(windows(message.result))
+      if (expected === 2) {
+        if (!identity) return finish(windows(message.result))
+        const account = message.result.account
+        if (account?.type !== 'chatgpt') return fail()
+        return finish({ email: account.email, plan: account.planType })
+      }
       const reported = message.result.codexHome
       if (reported !== env.CODEX_HOME && reported !== canonical) return fail()
       expected = 2
       send({ method: 'initialized' })
-      send({ method: 'account/rateLimits/read', id: 2 })
+      if (identity) send({ method: 'account/read', id: 2, params: { refreshToken: false } })
+      else send({ method: 'account/rateLimits/read', id: 2 })
     }
     child.once('error', fail)
     child.once('close', fail)

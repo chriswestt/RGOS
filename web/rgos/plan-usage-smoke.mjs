@@ -72,11 +72,13 @@ const server = createApp({
       const botId = data.bots[0].id
       data.routines.push({ id: 'schedule', threadId, title: 'Daily digest', history: [], paused: true })
       if (since) return data
-      for (let i = 0; i < 9; i++) {
+      // Eight requests this week, a bot-only run and an older request.
+      for (let i = 0; i < 10; i++) {
         const runId = 'example-' + i
-        const createdAt = Date.now() - [0, 1, 1, 3, 3, 3, 4, 5, 9][i] * 86400000
+        const createdAt = Date.now() - [0, 1, 1, 3, 3, 3, 4, 5, 5, 9][i] * 86400000
         const info = { threadId, createdAt, status: 'done' }
         data.runs.push({ ...info, id: runId, ...(i === 1 || i === 2 ? { routineId: 'schedule' } : {}) })
+        if (i !== 8) data.messages.push({ ...info, id: 'prompt-' + i, runId, text: 'Fixture request' })
         data.messages.push({
           ...info,
           id: runId,
@@ -146,21 +148,29 @@ async function verify(phone) {
         Date.now = () => actual() + 5 * 3600000
       })
     page.on('pageerror', (e) => errors.push(e.message))
-    const dialog = page.getByRole('dialog', { name: 'General', exact: true })
+    const dialog = page.getByRole('dialog')
     const plan = (name) => dialog.getByRole('region', { name: name + ' usage', exact: true })
     const refresh = (name) =>
       plan(name).getByRole('button', { name: 'Refresh ' + name + ' usage', exact: true })
-    const setup = dialog.getByRole('heading', { name: 'Setup', exact: true })
+    const week = dialog.locator('.wu')
     const bar = (name) => dialog.getByRole('progressbar', { name, exact: true })
     async function open() {
       const before = readings.length
       await page.goto(url)
       await expect(page.locator('.who strong')).toHaveText('River')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      assert.equal(readings.length, before, 'Usage must not load in the chat')
+      const branded = (await page.locator('.sb-foot').count()) > 0
+      const prefetch = branded && !phone ? ['chatgpt', 'claude'].filter((id) => ready.has(id)) : []
+      await expect.poll(() => readings.slice(before).map(({ id }) => id).sort()).toEqual(prefetch)
       await page.keyboard.press('Control+,')
-      await expect(dialog).toBeVisible()
-      await expect(setup).toBeVisible()
+      await expect(dialog).toHaveAccessibleName(branded && phone ? 'Settings' : 'General')
+      if (branded || mode === 'chart') {
+        if (branded && phone) await dialog.locator('button[data-tab="Usage"]').tap()
+        else await dialog.getByRole('button', { name: 'Usage', exact: true }).click()
+        await expect(dialog).toHaveAccessibleName('Usage')
+        await expect(week).toBeVisible()
+      }
+      return branded ? week : dialog.getByRole('heading', { name: 'Setup', exact: true })
     }
     async function checkMeter(name, value, label = String(value)) {
       const node = bar(name)
@@ -180,7 +190,7 @@ async function verify(phone) {
         await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
         const issues = Array.from(
           document.querySelectorAll(
-            'html,.rp-popup,.rp-page,.pu-section,.pu-section .rp-card,.pu-line,.pu-meter,.pu-empty,.pu-top h3',
+            'html,.rp-popup,.rp-page,.pu-section,.pu-section .rp-card,.pu-line,.pu-meter,.pu-empty,.pu-top h3,.wu,.wu-top',
           ),
         )
           .filter((el) => el.scrollWidth > el.clientWidth + 1)
@@ -196,7 +206,7 @@ async function verify(phone) {
       })
       assert.deepEqual(overflow, [], theme + ' horizontal overflow')
     }
-    await open()
+    const following = await open()
     await expect(dialog.getByRole('progressbar')).toHaveCount(4)
     assert.deepEqual(
       [...readings].sort((a, b) => a.id.localeCompare(b.id)),
@@ -208,7 +218,7 @@ async function verify(phone) {
     await expect(dialog.locator('.pu-plan')).toHaveCount(2)
     await expect(plan('Claude')).toBeInViewport()
     await expect(bar('Claude Current session · 5 hr')).toBeInViewport()
-    assert.ok((await plan('ChatGPT').boundingBox()).y < (await setup.boundingBox()).y)
+    assert.ok((await plan('ChatGPT').boundingBox()).y < (await following.boundingBox()).y)
     await checkMeter('Claude Current session · 5 hr', 38)
     await checkMeter('Claude Weekly · All models', 62)
     await checkMeter('ChatGPT 5-hour limit', 24)
@@ -280,36 +290,36 @@ async function verify(phone) {
     await expect(dialog).toHaveCount(0)
     ready.clear()
     const before = readings.length
-    await open()
+    const first = await open()
     await expect(dialog.locator('.pu-section')).toHaveCount(0)
-    await expect(setup).toBeInViewport()
+    await expect(first).toBeInViewport()
     await layout()
     assert.equal(readings.length, before)
     await page.keyboard.press('Escape')
     ready = new Set(PROVIDERS)
     mode = 'chart'
     await open()
-    await dialog.getByRole('button', { name: 'Usage', exact: true }).click()
-    const usage = page.getByRole('dialog', { name: 'Usage', exact: true })
-    const claude = usage.locator('.rp-card').filter({ hasText: 'Claude usage' })
-    await expect(usage.locator('.usage-graph')).toHaveCount(2)
-    await expect(usage).not.toContainText('Gemini')
-    await expect(usage).not.toContainText('Grok')
-    await expect(usage).not.toContainText('Fixture reply')
-    await expect(claude).toContainText('62% used')
-    await expect(claude).toContainText('7 RGOS replies')
-    await expect(claude).toContainText('28.6%')
-    await expect(claude.locator('polygon')).toHaveCount(3)
-    await expect(usage).toContainText('1 RGOS reply')
+    await week.scrollIntoViewIfNeeded()
+    await expect(dialog).not.toContainText('Fixture')
+    await expect(week.locator('.wu-top strong')).toHaveText('8')
+    await expect(week.locator('.wu-top')).toContainText('requests')
+    const filter = (name) => week.getByRole('button', { name, exact: true })
+    async function legend(view, names, counts) {
+      await expect(filter(view)).toHaveAttribute('aria-pressed', 'true')
+      await expect(week.locator('.wu-legend bdi')).toHaveText(names)
+      await expect(week.locator('.wu-legend li > span')).toHaveText(counts)
+      await expect(week.locator('.wu-bar i')).toHaveCount(counts.length)
+    }
+    await legend('By source', ['You', 'Routines'], ['6', '2'])
     await layout()
     if (process.env.RGOS_SCREENSHOTS)
       await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/charts-' + theme + '.png' })
-    await claude.getByRole('button', { name: 'By bot' }).click()
-    await expect(claude).toContainText('River')
-    await claude.getByRole('button', { name: 'By routine' }).click()
-    await expect(claude).toContainText('Daily digest')
-    await expect(claude).toContainText('2 RGOS routine replies')
-    await expect(claude).toContainText('100%')
+    await filter('By bot').click()
+    await legend('By bot', ['River'], ['8'])
+    await filter('By routine').click()
+    await legend('By routine', ['Daily digest'], ['2'])
+    await filter('By source').click()
+    await legend('By source', ['You', 'Routines'], ['6', '2'])
   } finally {
     pending?.resolve()
     await context.close()
@@ -321,7 +331,7 @@ try {
   await verify(true)
   assert.deepEqual(errors, [])
   console.log(
-    'PASS  General usage meters, provider isolation, refresh and failure recovery at desktop and 320px in ' +
+    'PASS  Settings usage meters, provider isolation, refresh, recovery and weekly requests at desktop and 320px in ' +
       (wk ? 'WebKit' : 'Chrome'),
   )
 } finally {

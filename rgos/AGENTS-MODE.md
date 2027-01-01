@@ -101,7 +101,7 @@ The owner does not have to wait for a reply to add something or call it off. His
 
 **Nothing is lost.** If no tool call follows, the message runs as the next turn. If the turn fails, restarts or moves to another model, it goes back to waiting or is written into the next try. Web search runs inside the model client, not through RGOS, so a message waits for the next tool call.
 
-**In the chat.** A waiting message reads "NAME will see this at its next step", with **Cancel**. Cancel stops only that message, and nothing once a turn has it. A delivered one reads "Seen while working". **Stop** on the turn also stops what waits for it. After delivery, Stop stops both.
+**In the chat.** Follow-ups appear as ordinary messages. Open a waiting message’s menu and choose **Cancel this message** to stop just that message. The option disappears once the bot gets it. **Stop** on the turn also stops what waits for it. After delivery, Stop stops both.
 
 A turn that starts or resumes after he wrote more to the same bot is told those messages, what was answered and what was done, and not to do what he called off. It gets the newest 20, plus every older one that calls something off.
 

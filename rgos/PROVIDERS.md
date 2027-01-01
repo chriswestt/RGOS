@@ -74,7 +74,7 @@ The app stores provider enablement and model IDs in `subscriptions.json` in the 
 
 ### Subscription usage
 
-**Settings → General** shows usage bars for connected providers. Each bar shows the percentage used. Session resets count down and longer windows use your device’s local time zone. The arrow opens the provider’s page or usage guide in a separate tab.
+The sidebar and profile show usage for Claude Code and Codex. The inner ring tracks the five-hour session and the outer ring tracks the week. A provider that reports only a weekly limit shows a single ring. Hover or tap for percentages, reset times and any model-specific limits, including weekly Fable. Account details appear when available on the owner client. **Settings → Usage** shows the full breakdown. Each bar shows the percentage used. Session resets count down and longer windows use your device’s local time zone. The arrow opens the provider’s page or usage guide in a separate tab.
 
 | Connection | Reading |
 | --- | --- |
@@ -83,7 +83,7 @@ The app stores provider enablement and model IDs in `subscriptions.json` in the 
 | Gemini | [Antigravity usage](https://antigravity.google/docs/cli/commands/usage/) for the Gemini model group. RGOS converts the remaining fraction to percent used. |
 | Grok | [Grok Build](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits) reports a weekly or monthly plan when supported by the client. |
 
-General checks usage while open. Results stay in the worker’s memory for up to three minutes or until the first reset. Repeated manual refreshes within 15 seconds can reuse the same result. Unsupported clients and missing limits show a message instead of an estimate. These checks use the connected clients without starting a model turn, sending chat history, or clearing a hold. **Settings → Usage** still counts RGOS tasks.
+Visible usage indicators share one reading per connected provider. Results stay in the worker’s memory for up to three minutes or until the first reset. Repeated manual refreshes within 15 seconds can reuse the same result. Unsupported clients and missing limits show a message instead of an estimate. These checks use the connected clients without starting a model turn, sending chat history, or clearing a hold. **Settings → Usage** still counts RGOS tasks.
 
 ### Check a configured connection
 

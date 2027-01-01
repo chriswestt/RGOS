@@ -838,13 +838,6 @@ function ChatView({
   const openCards = open.map(({ id }) => id).join()
   const asking = new Set(open.map(({ botId }) => botId))
   const asks = (m: Message) => !!m.botId && asking.has(talk?.helpers.get(m.id) ?? m.botId)
-  // Who gets a message that waits for a working bot's next step.
-  const steeredBot = (runId: string) => {
-    const id =
-      state.messages.find((m) => m.runId === runId && m.botId)?.botId ??
-      all.findLast((m) => m.botId && m.status === 'working')?.botId
-    return state.bots.find((b) => b.id === id)?.name ?? agent.name
-  }
   const drawRows = (draw: (m: Message, before?: Message, next?: Message) => ReactNode) =>
     __BRANDED__ ? (
       <Rows
@@ -3733,25 +3726,6 @@ function ChatView({
                       discard(waiting?.files)
                       release()
                     }} busy={openingDrafts} />}
-                    {own && m.steer && (m.steer === 'seen' || run?.status === 'working') && (
-                      <div className="recall-status steer-status">
-                        {m.steer === 'seen' ? <Check size={14} /> : <Clock3 size={14} />}
-                        <span role="status">
-                          {m.steer === 'seen'
-                            ? 'Seen while working'
-                            : steeredBot(m.runId) + ' will see this at its next step'}
-                        </span>
-                        {m.steer === 'waiting' && (
-                          <button
-                            type="button"
-                            aria-label="Cancel this message"
-                            onClick={() => void action({ type: 'stop', runId: m.runId, waitingOnly: true }).catch((e) => setError(failure(e)))}
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
-                    )}
                     {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (
                       <div className="recall-status">
                         <EyeOff size={13} />
@@ -3897,6 +3871,14 @@ function ChatView({
                       <Menu.Item disabled={!value} onClick={() => copy(value, m.id)}>
                         {__BRANDED__ ? <CopyMark /> : <Copy />}
                         Copy
+                      </Menu.Item>
+                    )}
+                    {!pill && !m.botId && m.steer === 'waiting' && runs.get(m.runId)?.status === 'working' && (
+                      <Menu.Item
+                        onClick={() => void action({ type: 'stop', runId: m.runId, waitingOnly: true }).catch((e) => setError(failure(e)))}
+                      >
+                        <X size={16} />
+                        Cancel this message
                       </Menu.Item>
                     )}
                     {__BRANDED__ && !pill && (

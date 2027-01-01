@@ -625,6 +625,7 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
     subscriptions: {
       status: () => ({ canLaunch: true, command: sensitive, providers: [{ id: 'grok', managed: false }] }),
       action: () => credentials++,
+      identity: () => credentials++,
     },
   })
   const pair = (body) => send('/api/pair', { body })
@@ -648,6 +649,7 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
   const state = (await send('/api/state', { headers: { cookie } })).json
   assert.equal(state.remote, true)
   assert.equal(state.phoneAlerts, false)
+  assert.equal(state.planIdentity, undefined)
   assert.equal(state.macAlerts, undefined)
   assert.equal(state.canPair, undefined)
   const headers = { cookie, 'x-csrf-token': state.csrf }
@@ -660,6 +662,8 @@ test('approved phone has a one-use ticket and no owner login or Mac credential c
     assert.equal((await send(path, { body: { action: 'connect' }, headers })).status, 403)
   assert.equal(credentials, 0)
   const post = (path, body = {}) => send(path, { body, headers })
+  assert.equal((await post('/api/subscriptions/identity', { provider: 'claude' })).status, 403)
+  assert.equal(credentials, 0)
   assert.equal((await post(pushPath + 'test')).status, 503)
   assert.equal((await post(pushPath + 'subscribe')).status, 200)
   assert.equal((await post(pushPath + 'test')).status, 200)
@@ -882,6 +886,70 @@ test('retired cross-installation endpoints stay closed even with an authenticate
   assert.equal((await send('/api/team-tasks', { headers, body: { action: 'openSetup' } })).status, 403)
 })
 
+test('account details are a separate owner-only, CSRF-checked, limited response', async (t) => {
+  const path = '/api/subscriptions/identity'
+  const body = { provider: 'claude' }
+  const calls = []
+  let result = { email: 'owner+one@example.invalid', plan: 'max', profile: sensitive }
+  const { send, login } = await setup(t, {
+    ...remote,
+    subscriptions: {
+      identity(id) {
+        calls.push(id)
+        if (!result) throw Error(sensitive)
+        return result
+      },
+    },
+  })
+  assert.equal((await send(path, { body })).status, 401)
+  const auth = await login()
+  const state = await send('/api/state', { headers: auth })
+  assert.equal(state.json.planIdentity, true)
+  assert.doesNotMatch(state.text, /example\.invalid/)
+  const headers = { ...auth, 'x-csrf-token': state.json.csrf }
+  assert.equal((await send(path, { headers })).status, 403)
+  assert.equal((await send(path, { body, headers: auth })).status, 403)
+  assert.equal((await send(path + '?provider=claude', { body, headers })).status, 403)
+  for (const invalid of [{}, { ...body, refresh: true }, { provider: 'gemini' }, { provider: ['claude'] }])
+    assert.equal((await send(path, { body: invalid, headers })).status, 403)
+  assert.deepEqual(calls, [])
+  const read = () => send(path, { body, headers })
+  const response = await read()
+  assert.equal(response.headers['cache-control'], 'no-store')
+  assert.deepEqual(response.json, { email: result.email, plan: 'Max' })
+  assert.deepEqual(calls, ['claude'])
+  result = { plan: 'pro_lite' }
+  assert.deepEqual((await send(path, { headers, body: { provider: 'chatgpt' } })).json, { plan: 'ProLite' })
+  for (const email of ['bad', 'private\ntext@example.invalid', 'a'.repeat(65) + '@example.com', {}]) {
+    result = { plan: 'Plus', email, diagnostic: sensitive }
+    assert.deepEqual((await read()).json, {})
+  }
+  result = null
+  assert.deepEqual((await read()).json, {})
+})
+
+test('owner sign-out aborts an identity read and withholds a late account response', async (t) => {
+  const started = Promise.withResolvers()
+  const { send, login } = await setup(t, {
+    ...remote,
+    subscriptions: {
+      async identity(id, signal) {
+        started.resolve()
+        await once(signal, 'abort')
+        return { email: 'owner@example.invalid', plan: 'Pro' }
+      },
+    },
+  })
+  const auth = await login()
+  const headers = { ...auth, 'x-csrf-token': (await send('/api/state', { headers: auth })).json.csrf }
+  const pending = send('/api/subscriptions/identity', { body: { provider: 'chatgpt' }, headers })
+  await started.promise
+  await send('/api/logout', { body: {}, headers })
+  const response = await pending
+  assert.equal(response.status, 401)
+  assert.doesNotMatch(response.text, /example\.invalid/)
+})
+
 test('plan usage is a private owner read with CSRF, explicit inputs and a minimal no-store response', async (t) => {
   const path = '/api/subscriptions/usage',
     body = { provider: 'claude', refresh: false }
@@ -897,6 +965,8 @@ test('plan usage is a private owner read with CSRF, explicit inputs and a minima
         return {
           checkedAt,
           profile: sensitive,
+          email: 'owner@example.invalid',
+          plan: 'Max',
           windows: [
             { ...row, raw: sensitive },
             { label: sensitive, usedPercent: 78 },

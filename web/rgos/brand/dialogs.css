@@ -674,7 +674,7 @@
 /* Usage: a label, a thin bar and a number on one line. */
 :root .rp-settings .pu-meter {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 120px 74px;
+  grid-template-columns: minmax(0, 1fr) 120px 86px;
   align-items: center;
   column-gap: 10px;
   min-height: 44px;
@@ -1922,7 +1922,7 @@
     max-width: 58%;
   }
   :root .rp-settings .pu-meter {
-    grid-template-columns: minmax(0, 1fr) clamp(40px, 18vw, 84px) 72px;
+    grid-template-columns: minmax(0, 1fr) clamp(38px, 16vw, 84px) 86px;
   }
   :root .rp-popup.rp-settings .vt-inline.vt-inline .vt-heading {
     position: static;

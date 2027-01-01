@@ -57,6 +57,7 @@ import {
 } from './microphone'
 import type { DraftBook } from './draft-book'
 import { WeekUsage } from './usage'
+import { SidebarUsage } from './brand/sidebar-usage'
 import { PlanUsage } from './plan-usage'
 import { FindSettings, type SettingsTab } from './settings-find'
 import { SignedInDevices } from './sessions'
@@ -588,29 +589,6 @@ function Usage({ state, connect }: Pick<SettingsProps, 'state' | 'connect'>) {
   )
 }
 
-// The fullest signed-in plan window, for the phone's Usage row.
-function usePlanPeak(state: Snapshot) {
-  const [peak, setPeak] = useState<number>()
-  const ready = state.planUsage ? models.filter((id) => state.providers[id]?.ready).join() : ''
-  const csrf = state.csrf
-  useEffect(() => {
-    if (!ready) return
-    let active = true
-    void Promise.allSettled(
-      ready.split(',').map((provider) =>
-        request<{ windows: { usedPercent: number }[] }>('/api/subscriptions/usage', { provider, refresh: false }, csrf),
-      ),
-    ).then((results) => {
-      const used = results.flatMap((r) => (r.status === 'fulfilled' ? r.value.windows.map((w) => w.usedPercent) : []))
-      if (active && used.length) setPeak(Math.max(...used))
-    })
-    return () => {
-      active = false
-    }
-  }, [ready, csrf])
-  return peak
-}
-
 function PhoneRow({ icon, label, detail, value, id, open }: {
   icon?: ReactNode
   label: string
@@ -705,7 +683,6 @@ function PhoneSections({ state, owner, alerts, go, open, connect, importMemory, 
   checks: () => void
 }) {
   const { theme } = usePreferences()
-  const peak = usePlanPeak(state)
   const rules = state.approvalRules?.length
   return (
     <nav className="rg-phone-settings" aria-label="Settings">
@@ -717,12 +694,13 @@ function PhoneSections({ state, owner, alerts, go, open, connect, importMemory, 
           detail={state.remote ? 'Signed in' : 'Local access'}
           open={() => go('Account')}
         />
-        <PhoneRow
-          id="Usage"
-          label="Usage"
-          value={peak === undefined ? undefined : Math.round(peak) + '%'}
-          open={() => go('Usage')}
-        />
+        <div className="rp-row profile-quota-row">
+          <button type="button" className="rp-grow" data-tab="Usage" onClick={() => go('Usage')}>
+            Usage
+          </button>
+          <SidebarUsage state={state} location="settings" openUsage={() => go('Usage')} />
+          <ChevronRight size={18} />
+        </div>
       </div>
       <Section title="General">
         {alerts ? (

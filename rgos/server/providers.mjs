@@ -684,7 +684,8 @@ async function authenticate(profile, signal) {
       status.authMethod === 'claude.ai' &&
       status.apiProvider === 'firstParty'
     ) {
-      if (['pro', 'max', 'ultra'].includes(status.subscriptionType)) return
+      if (['pro', 'max', 'ultra'].includes(status.subscriptionType))
+        return { email: status.email, plan: status.subscriptionType }
       // Separate a successful login with no recognized plan from a failed login.
       throw Object.assign(failure('unavailable'), { unverifiedPlan: true })
     }
@@ -1165,15 +1166,16 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
   profile.cwd = await mkdtemp(join(tmpdir(), 'rgos-turn-'))
   const tracking = images && directory && id === 'chatgpt' ? trackVision(directory) : undefined
   try {
+    let account
     try {
-      await authenticate(profile, signal)
+      account = await authenticate(profile, signal)
     } catch (err) {
       if (prompt === undefined && err?.unverifiedPlan) throw err
       throw failure(signal?.aborted ? 'failed' : err?.code === 'denied' ? 'denied' : 'unavailable')
     }
     // Some clients create settings as part of startup. Recheck before sending data.
     if ((await privateHome(id, settings.RGOS_AUTH_DIR)) !== profile.home) throw failure('unavailable')
-    if (prompt === undefined) return
+    if (prompt === undefined) return id === 'claude' ? account : undefined
     profile.permitted = permitted
     // One small move at a time needs a prompt answer more than long thought.
     if (quick && id === 'claude') profile.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
@@ -1243,8 +1245,11 @@ export function clearSignInCheck(id) {
 }
 // Used only after the owner confirms that the selected subscription is eligible.
 // Verify the proposed configuration without enabling it for other workers yet.
+export function probeSignIn(id, settings, signal) {
+  return worker(id, undefined, signal, settings)
+}
 export async function verifySignIn(id, settings, signal) {
-  await worker(id, undefined, signal, settings)
+  await probeSignIn(id, settings, signal)
   clearSignInCheck(id)
 }
 
@@ -1261,7 +1266,7 @@ export async function availability(settingsFor = () => process.env) {
           checks.set(id, {
             key,
             until: Date.now() + 30000,
-            promise: worker(id, undefined, undefined, settings).then(
+            promise: probeSignIn(id, settings).then(
               () => ({ ready: true, reason: 'Signed in' }),
               () => ({ ready: false, reason: 'Verify subscription sign-in' }),
             ),

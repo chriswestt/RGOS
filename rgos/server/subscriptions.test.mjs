@@ -27,9 +27,20 @@ const args=process.argv.slice(2)
 fs.appendFileSync(home+'/actions', JSON.stringify({args,env:process.env,cwd:process.cwd()})+'\n')
 if (args[0]==='auth' && args[1]==='status') {
   const subscriptionType = fs.existsSync(home+'/approved') ? 'pro' : null
-  console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType}))
+  console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType,email:'owner+one@example.invalid',orgName:'PRIVATE'}))
 } else if (args.includes('status')) {
   console.error(fs.existsSync(home+'/approved')?'Logged in using ChatGPT':'Private user id and token')
+} else if (args[0]==='app-server') {
+  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    const msg = JSON.parse(line)
+    fs.appendFileSync(home+'/wire', line+'\n')
+    if(msg.method==='initialize') console.log(JSON.stringify({id:1,result:{codexHome:process.env.CODEX_HOME}}))
+    if(msg.method==='account/read') {
+      const type = fs.existsSync(home+'/wrong')?'apiKey':'chatgpt'
+      const account = {type,email:'owner@example.invalid',planType:'plus',other:'PRIVATE'}
+      if (!fs.existsSync(home+'/hang')) console.log(JSON.stringify({id:2,result:{account}}))
+    }
+  })
 } else if (args[0]==='-p') {
   const input = fs.readFileSync(0,'utf8')
   if (fs.existsSync(home+'/quota')) console.log(JSON.stringify({type:'result',is_error:true,result:'Usage limit reached'}))
@@ -76,6 +87,54 @@ async function setup(t) {
 const row = (response, id) => response.providers.find((p) => p.id === id)
 const chat = { provider: 'chatgpt' }
 const enable = { ...chat, action: 'enable', confirmed: true }
+
+test('owner identity requires a fresh verified sign-in and stays out of settings and readiness', async (t) => {
+  const f = await setup(t)
+  const service = f.create()
+  t.after(() => service.close())
+  for (const provider of ['claude', 'chatgpt']) {
+    await service.action({ provider, action: 'prepare' })
+    await writeFile(join(f.home(provider), 'approved'), '')
+    assert.deepEqual(await service.identity(provider), {})
+    await assert.rejects(stat(join(f.home(provider), 'actions')), { code: 'ENOENT' })
+    await service.action({ ...enable, provider })
+  }
+  const wire = join(f.home('chatgpt'), 'wire')
+  for (const data of [await service.status(), await service.availability(), await readFile(f.config, 'utf8')])
+    assert.doesNotMatch(JSON.stringify(data), /example\.invalid|PRIVATE/)
+  await assert.rejects(stat(wire), { code: 'ENOENT' })
+  assert.deepEqual(await service.identity('claude'), { email: 'owner+one@example.invalid', plan: 'Pro' })
+  assert.deepEqual(await service.identity('chatgpt'), { email: 'owner@example.invalid', plan: 'Plus' })
+  const messages = (await readFile(wire, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(messages.map((m) => m.method), ['initialize', 'initialized', 'account/read'])
+  assert.deepEqual(messages[2].params, { refreshToken: false })
+  await writeFile(join(f.home('chatgpt'), 'wrong'), '')
+  assert.deepEqual(await service.identity('chatgpt'), {})
+  const before = await readFile(wire, 'utf8')
+  for (const provider of ['claude', 'chatgpt']) {
+    await rm(join(f.home(provider), 'approved'))
+    assert.deepEqual(await service.identity(provider), {})
+  }
+  assert.equal(await readFile(wire, 'utf8'), before)
+  for (const id of ['grok', 'gemini', 'constructor', ['claude']]) assert.deepEqual(await service.identity(id), {})
+})
+
+test('disconnect aborts an open account read and suppresses its result', async (t) => {
+  const f = await setup(t)
+  const service = f.create()
+  t.after(() => service.close())
+  await service.action({ ...chat, action: 'prepare' })
+  const home = f.home('chatgpt')
+  for (const name of ['approved', 'hang']) await writeFile(join(home, name), '')
+  await service.action(enable)
+  const pending = service.identity('chatgpt')
+  await t.waitFor(async () => assert.match(await readFile(join(home, 'wire'), 'utf8'), /account\/read/), {
+    timeout: 7500,
+  })
+  await service.action({ ...chat, action: 'disable' })
+  assert.deepEqual(await pending, {})
+  assert.deepEqual(await service.identity('chatgpt'), {})
+})
 
 test('manual sign-in check bypasses the selected cached probe only, without a prompt or settings change', async (t) => {
   const f = await setup(t)
