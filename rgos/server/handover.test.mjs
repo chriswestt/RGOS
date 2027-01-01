@@ -260,8 +260,10 @@ test('"him" is the one teammate the owner last named', () => {
   for (const text of ['John from the bank called. Tell him I said no', 'Dave wants the file. Send him the file', 'My dad is sick. Call the doctor and ask him about it', 'Call the doctor and ask him about it'])
     assert.deepEqual(after(text, ['thanks Sales']), [], text)
   // Named to be left out is not named to be asked.
-  for (const said of ['never message Sales again', 'do not involve Sales', 'stop pinging Sales about this'])
+  for (const said of ['never message Sales again', 'do not involve Sales', 'stop pinging Sales about this', 'leave Sales out of this', 'keep the media buyer out of it', 'do it without Sales', 'handle it without the media buyer'])
     assert.deepEqual(after('ask him', [said]), [], said)
+  for (const said of ['leave it to Sales', 'keep Sales posted', 'Sales is out today', 'without delay, Sales has it'])
+    assert.deepEqual(after('ask him', [said]), ['Sales'], said)
   assert.deepEqual(after('ask him', ["the media buyer didn't save it"]), ['Media Buyer'])
   assert.deepEqual(after('so just ask him then'), ['Media Buyer'])
   // The way he really says it.

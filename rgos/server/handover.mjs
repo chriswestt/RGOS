@@ -297,12 +297,26 @@ function direct(list) {
   for (let step; (step = (opening.has(list[at]) ? 1 : 0) || take(list, at, leads) || take(list, at, requests)); ) at += step
   return says.has(list[at]) && pronouns.has(list[at + 1])
 }
+// So do "leave Bea out of this" and "do it without Bea".
+const leaves = set('leave leaving keep keeping cut count')
+function leftOut(read, text) {
+  const list = words(text)
+  for (let i = 0; i < list.length; i++) {
+    const someone = read.person(list, i)
+    if (!someone) continue
+    const lead = list.slice(Math.max(0, i - 3), i)
+    if (lead.at(-1) === 'without' || (lead.at(-2) === 'without' && small.has(lead.at(-1)))) return true
+    if (lead.some((word) => leaves.has(word)) && list.slice(someone.next, someone.next + 2).includes('out')) return true
+    i = someone.next - 1
+  }
+  return false
+}
 function before(read, self, earlier, reply) {
   for (const text of [...earlier.toReversed(), reply]) {
     if (String(text ?? '').length > longest) break
     const found = read.named(text, self)
     // "Never message Bea again" names her to keep her out.
-    if (found.size) return found.size === 1 && !ruledOut.test(String(text)) ? found : new Set()
+    if (found.size) return found.size === 1 && !ruledOut.test(String(text)) && !leftOut(read, text) ? found : new Set()
   }
   return new Set()
 }
