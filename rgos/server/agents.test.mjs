@@ -6,7 +6,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createVault } from './vault.mjs'
+import { Readable } from 'node:stream'
 import { createRuntime } from './runtime.mjs'
+import { createAttachments } from './attachments.mjs'
 import { findSecrets } from './secret-text.mjs'
 import { PROVIDERS } from './providers.mjs'
 
@@ -1918,4 +1920,149 @@ test('a run taken out of recall is left out of team_routines', async (t) => {
   const [said] = await f.turn('What does Bea run?', [['team_routines', { teammate: 'Bea' }]])
   const [routine] = JSON.parse(said.text)
   assert.deepEqual([routine.lastRuns, routine.lastAnswer], [[], undefined])
+})
+
+// A team whose files are really kept, and a computer that can hold and hand back files.
+async function filing(t, { put, ...options } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-agent-files-'))
+  const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
+  const disk = new Map()
+  const puts = []
+  const machine = {
+    ...computer(),
+    async put({ path, data }) {
+      if (put) await put(path)
+      puts.push(path)
+      disk.set(path, data)
+      return { bytes: data.length }
+    },
+    async take({ path, max }) {
+      const data = disk.get(path)
+      if (!data) throw Object.assign(Error('No such file: ' + path), { expose: true })
+      if (data.length > max) throw Object.assign(Error('That file is too big to fetch.'), { expose: true })
+      return { data }
+    },
+  }
+  const f = await team(t, { attachments, botComputer: machine, ...options })
+  // After the runtime has closed.
+  t.after(() => {
+    attachments.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  f.attach = async (name, body = 'contents of ' + name) => {
+    const request = Readable.from([Buffer.from(body)])
+    request.headers = { 'x-rgos-name': encodeURIComponent(name) }
+    request.headersDistinct = { 'x-rgos-name': [encodeURIComponent(name)] }
+    request.complete = true
+    return (await attachments.upload(request, () => true)).id
+  }
+  return Object.assign(f, { attachments, disk, puts })
+}
+const inboxPath = /\/workspace\/inbox\/[^"]+/g
+
+test('attached files are on the computer before the turn, once, for the bot and its helper', async (t) => {
+  const f = await filing(t)
+  await f.bot('Bea')
+  f.play = async () => 'Looked.'
+  const runId = await f.ask('Cut this.', { attachmentIds: [await f.attach('raw clip.mp4'), await f.attach('raw clip.mp4', 'two')] })
+  const owner = (await f.messages(runId)).find((m) => !m.botId)
+  const paths = [
+    `/workspace/inbox/${f.threadId}/${owner.id}/raw clip.mp4`,
+    `/workspace/inbox/${f.threadId}/${owner.id}/2-raw clip.mp4`,
+  ]
+  assert.deepEqual(f.puts, paths)
+  assert.equal(String(f.disk.get(paths[1])), 'two')
+  assert.deepEqual(f.calls[0].prompt.match(inboxPath), paths)
+  assert.match(f.calls[0].prompt, /call file_send with its path\. Never ask him to paste a file as text/)
+  assert.doesNotMatch(f.calls[0].prompt, /You cannot see an attachment/)
+  // A later turn of the same chat still knows where they are.
+  await f.ask('And now?')
+  assert.deepEqual(f.calls[1].prompt.match(inboxPath), paths)
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt)) return 'Seen.'
+    await run((call) => call('ask_teammate', { teammate: 'Bea', request: 'Check the brief.' }))
+    return 'Done.'
+  }
+  await f.ask('Have Bea check this.', { attachmentIds: [await f.attach('brief.pdf')] })
+  const helper = f.calls.find((call) => /Private delegated task/.test(call.prompt))
+  assert.equal(helper.prompt.match(inboxPath).length, 1)
+  assert.match(helper.prompt, /brief\.pdf/)
+  assert.equal(f.puts.length, 3)
+})
+
+test('a file that cannot be copied is named, and the turn goes on', async (t) => {
+  const f = await filing(t, {
+    put: async (path) => {
+      if (path.endsWith('bad.zip')) throw Object.assign(Error('The computer’s disk is full.'), { expose: true })
+    },
+  })
+  f.play = async () => 'Looked.'
+  await f.ask('Open these.', { attachmentIds: [await f.attach('bad.zip'), await f.attach('good.txt')] })
+  assert.match(f.calls[0].prompt, /Could not be copied to your computer: bad\.zip \(The computer’s disk is full\.\)/)
+  assert.deepEqual(f.calls[0].prompt.match(inboxPath).length, 1)
+})
+
+test('files sent with no words start a turn that opens them', async (t) => {
+  const f = await filing(t)
+  f.play = async () => 'Two photos.'
+  const runId = await f.ask('', { attachmentIds: [await f.attach('one.jpg'), await f.attach('two.jpg')] })
+  assert.equal(f.calls.length, 1)
+  assert.match(f.calls[0].prompt, /The owner sent these files with no words: one\.jpg, two\.jpg\. Open them, say in two lines/)
+  assert.equal(f.puts.length, 2)
+  const messages = await f.messages(runId)
+  assert.equal(messages.find((m) => !m.botId).text, '')
+  assert.equal(messages.find((m) => m.botId).text, 'Two photos.')
+  // A bot whose model has no tools leaves the file in the chat.
+  const grok = await f.bot('Gro', ['grok'])
+  f.threadId = grok.threadId
+  await f.ask('', { attachmentIds: [await f.attach('three.jpg')] })
+  assert.equal(f.calls.length, 1)
+})
+
+test('a bot sends a file back, and a file that may not go is refused plainly', async (t) => {
+  const f = await filing(t, { vault: { names: () => [], containsSecret: (text) => text.includes('vault-value-123456') } })
+  f.disk.set('agents/alex/out.txt', Buffer.from('the finished script'))
+  f.disk.set('big.mov', Buffer.alloc(25 * 1024 ** 2 + 1))
+  f.disk.set('keys.txt', Buffer.from('token is vault-value-123456'))
+  f.disk.set('id_rsa', Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n'))
+  f.disk.set('clip.bin', Buffer.concat([Buffer.from([0]), Buffer.from('vault-value-123456')]))
+  const answers = {}
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      for (const path of ['big.mov', 'gone.txt', 'keys.txt', 'id_rsa', 'clip.bin'])
+        answers[path] = await call('file_send', { path })
+      answers.sent = await call('file_send', { path: 'agents/alex/out.txt', name: 'script.txt' })
+      return 'I sent you the script.'
+    })
+  const runId = await f.ask('Send me the script.')
+  assert.match(answers['big.mov'].text, /larger than 25 MiB\. Compress it or split it/)
+  assert.match(answers['gone.txt'].text, /No such file: gone\.txt/)
+  for (const path of ['keys.txt', 'id_rsa', 'clip.bin']) {
+    assert.equal(answers[path].ok, false)
+    assert.match(answers[path].text, /holds a key or password/)
+  }
+  assert.equal(answers.sent.ok, true)
+  // Saying it was sent is true, so nothing is doubted.
+  assert.equal(f.calls.length, 1)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.equal(reply.text, 'I sent you the script.')
+  assert.deepEqual(reply.attachments.map((file) => file.name), ['script.txt'])
+  assert.equal(reply.actions.at(-1).summary, 'Sent the file script.txt')
+  assert.equal(String(await f.attachments.read(reply.attachments[0].id)), 'the finished script')
+})
+
+test('a new try at a reply starts without the files of the last one', async (t) => {
+  const f = await filing(t)
+  f.play = async () => {
+    throw Object.assign(Error(), { code: 'quota' })
+  }
+  const runId = await f.send('Make the file.')
+  await f.finished(runId, 'paused')
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  const { id } = await f.attachments.add(reply.id, 'half.txt', Buffer.from('half'))
+  f.play = async () => 'Done.'
+  await f.runtime.action({ type: 'resume', runId })
+  await f.finished(runId)
+  assert.equal((await f.messages(runId)).find((m) => m.botId).attachments, undefined)
+  assert.throws(() => f.attachments.source(id), /File unavailable/)
 })

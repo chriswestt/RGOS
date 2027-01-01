@@ -25,9 +25,14 @@ function fileName(req) {
   let name
   if (raw && raw.length <= 765 && req.headersDistinct['x-rgos-name']?.length === 1) {
     try {
-      name = decodeURIComponent(raw).trim().normalize('NFC')
+      name = decodeURIComponent(raw)
     } catch {}
   }
+  return plainName(name)
+}
+
+function plainName(value) {
+  const name = value?.trim().normalize('NFC')
   if (
     !name ||
     Buffer.byteLength(name) > 255 ||
@@ -275,6 +280,63 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     }
   }
 
+  // A file a bot sends back with its reply.
+  async function add(messageId, label, data) {
+    const name = plainName(label)
+    if (!data.length) throw issue(400, 'That file is empty.')
+    if (data.length > limit) throw issue(413, 'Choose a file up to 25 MiB.')
+    const { state, freeBytes } = storage.status()
+    if (state === 'critical' || freeBytes == null || freeBytes - reserved - data.length < 1024 ** 3)
+      throw issue(507, 'RGOS needs at least 1 GiB of free space after saving a file.')
+    const id = randomUUID()
+    const type = contentType(data.subarray(0, 4096), '')
+    db.prepare('INSERT INTO attachments(id,name,createdAt) VALUES (?,?,?)').run(id, name, now())
+    reserved += data.length
+    let file
+    try {
+      file = await open(join(root, id), 'wx', 0o600)
+      await file.writeFile(data)
+      await file.sync()
+      await file.close()
+      db.prepare(
+        `UPDATE attachments SET type=?,size=?,messageId=?,
+        position=(SELECT COALESCE(MAX(position)+1,0) FROM attachments WHERE messageId=?) WHERE id=?`,
+      ).run(type, data.length, messageId, messageId, id)
+      return { id, name, type, size: data.length }
+    } catch {
+      await file?.close().catch(() => {})
+      discard(id)
+      throw issue(507, 'Could not save the file. Check RGOS storage.')
+    } finally {
+      reserved -= data.length
+    }
+  }
+  // A new try at a reply starts without the files of the last one.
+  function drop(messageId) {
+    for (const { id } of list(messageId)) {
+      db.prepare('UPDATE attachments SET messageId=NULL,position=NULL WHERE id=?').run(id)
+      discard(id)
+    }
+  }
+  // The files the owner attached in one chat, newest message first.
+  function listFor(threadId, { limit: most = 100 } = {}) {
+    return db
+      .prepare(
+        `SELECT a.id,a.name,a.type,a.size,a.messageId FROM attachments a JOIN messages m ON m.id=a.messageId
+        WHERE m.threadId=? AND m.botId IS NULL AND a.size IS NOT NULL ORDER BY m.rowid DESC,a.position LIMIT ?`,
+      )
+      .all(threadId, most)
+  }
+  // The bytes of a sent file, for the copy on the bots' computer.
+  async function read(id) {
+    const file = await open(source(id).path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      return await file.readFile()
+    } finally {
+      await file.close()
+    }
+  }
+
   function list(messageId) {
     return db
       .prepare('SELECT id,name,type,size FROM attachments WHERE messageId=? ORDER BY position')
@@ -342,7 +404,11 @@ export function createAttachments({ directory, storage, now = Date.now }) {
   return {
     init,
     bind,
+    add,
+    drop,
     list,
+    listFor,
+    read,
     source,
     byMessage,
     upload,

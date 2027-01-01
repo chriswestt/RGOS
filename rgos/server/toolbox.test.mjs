@@ -168,7 +168,7 @@ test('passes the right inputs to each dependency', async () => {
   assert.equal(options.signal, ctx.signal)
   assert.equal(options.approved, ctx.approved)
   await call('computer_run', { command: 'ls' })
-  assert.equal(of('run')[1][0].timeoutMs, 120000)
+  assert.equal(of('run')[1][0].timeoutMs, 600000)
 
   await call('chat_search', { query: 'q' })
   assert.equal(of('older')[0][0].task, 'q')
@@ -222,7 +222,7 @@ test('rejects bad arguments before calling anything', async () => {
     ['file_read', { path: 'a', limit: 2001 }, /from 1 to 2000/],
     ['file_write', { path: 'a', content: 'x'.repeat(1000001) }, /too long/],
     ['computer_run', { command: 'x'.repeat(20001) }, /too long/],
-    ['computer_run', { command: 'ls', timeout_seconds: 901 }, /from 1 to 900/],
+    ['computer_run', { command: 'ls', timeout_seconds: 2401 }, /from 1 to 2400/],
     ['computer_run', { command: 'ls', keys: [1] }, /keys\[0\] must be a string/],
     ['knowledge_search', { query: 'q'.repeat(501) }, /too long/],
     ['ask_teammate', { teammate: 'Rachel', request: 'r'.repeat(8001) }, /too long/],
@@ -330,7 +330,7 @@ test('reports a non-zero exit as a result to read', async () => {
   })
   const result = await call('computer_run', { command: 'x' })
   assert.equal(result.ok, true)
-  assert.match(result.content, /^exit code: 2\n.*stopped after 120.*\n.*too long/)
+  assert.match(result.content, /^exit code: 2\n.*stopped after 600.*\n.*too long/)
   assert.ok(result.content.endsWith('stderr:\nboom'))
   assert.ok(result.content.length <= 60000)
 })
@@ -426,7 +426,7 @@ test('review checks arguments and shows complete commands and routines without r
   for (const part of [command, '/workspace/agents/eva', '33 seconds', ...keys]) assert.ok(run.details.includes(part))
   const plain = await review('computer_run', { command })
   assert.deepEqual(plain.keys, [])
-  assert.match(plain.details, /\/workspace\n.*120 seconds/)
+  assert.match(plain.details, /\/workspace\n.*600 seconds/)
   const base = { title: 'Brief', prompt: 'Read the notes.\n' + 'p'.repeat(500) }
   for (const [args, parts] of [
     [{ cron: '0 8 * * 1', timezone: 'UTC' }, ['Mondays at 8:00 AM', '0 8 * * 1', 'UTC']],

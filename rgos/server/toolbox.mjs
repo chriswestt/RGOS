@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe as describeCron, parse as parseCron } from './cron.mjs'
 import { credential } from './memory.mjs'
+import { hasPrivateKey } from './secret-text.mjs'
 import { mailboxAddress } from './gmail-drafts.mjs'
 import { mayLeave } from './outside.mjs'
 
@@ -141,7 +142,46 @@ function reason(error) {
 
 // ---- tool behaviour
 
-async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 120, keys }) {
+const sendLimit = 25 * 1024 ** 2
+
+// A file that carries a key never goes into the chat.
+function carriesKey(outbox, data) {
+  const words = data.toString('utf8')
+  if (outbox.saved(words) || hasPrivateKey(words)) return true
+  // Bytes of a picture or video look like a key by chance, so only text is read for the rest.
+  if (data.includes(0)) return false
+  // In pieces, so a long file cannot stall the server.
+  for (let at = 0; at < words.length; at += 100000) if (outbox.secret(words.slice(at, at + 101000))) return true
+  return false
+}
+
+async function fileSend(deps, ctx, args) {
+  const name = (args.name ?? args.path.split('/').filter(Boolean).pop() ?? '').trim()
+  const big = () =>
+    fail(
+      'Not sent. That file is larger than 25 MiB. Compress it or split it into parts, then send those.',
+      'Did not send a file over 25 MiB',
+    )
+  let data
+  try {
+    ;({ data } = await deps.computer.take({ path: args.path, max: sendLimit }, ctx.signal))
+  } catch (error) {
+    if (!ctx.signal?.aborted && error?.expose && /too (big|large)|larger than|MiB|\bMB\b/i.test(error.message)) return big()
+    throw error
+  }
+  if (data.length > sendLimit) return big()
+  if (deps.outbox.secret(name) || carriesKey(deps.outbox, data))
+    return fail(
+      'Not sent. This file holds a key or password, and those never go into the chat. Take it out and send a clean copy.',
+      'Did not send a file that holds a key',
+    )
+  await deps.outbox.add(ctx, name, data)
+  // It has reached him, so saying so is true.
+  ctx.reach?.()
+  return done(`Sent. ${name} is attached to your reply.`, `Sent the file ${short(name, 100)}`)
+}
+
+async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 600, keys }) {
   const folder = cwd ? short(cwd.replace(/^\/workspace\/?/, '') || 'the workspace', 80) : 'the workspace'
   let result
   try {
@@ -586,7 +626,7 @@ const tools = [
       {
         command: text(20000, 'The bash command or script.'),
         cwd: path('Folder to run in, relative to /workspace or absolute.'),
-        timeout_seconds: whole(1, 900, 'Default 120.'),
+        timeout_seconds: whole(1, 2400, 'Default 600.'),
         keys: keyNames('Vault key names from secrets_list to pass as environment variables.'),
       },
       ['command'],
@@ -644,6 +684,17 @@ const tools = [
     needs('computer'),
     async (deps, ctx, args) =>
       done(await deps.computer.search(args, ctx.signal), `Searched files for ${quoted(args.query)}`),
+  ),
+  tool(
+    'file_send',
+    'act',
+    'Give the owner a file from your computer. It is attached to your reply in this chat. Up to 25 MiB.',
+    object(
+      { path: path('The file, relative to /workspace or absolute.'), name: text(200, 'The file name he sees. Default: the name in the path.') },
+      ['path'],
+    ),
+    (deps) => !!deps.outbox && !!deps.computer?.take,
+    fileSend,
   ),
   tool(
     'knowledge_search',
@@ -1071,7 +1122,7 @@ export function createToolbox(deps) {
     if (wrong) return { problem: wrong.content }
     try {
       if (name === 'computer_run') {
-        const { command, cwd = '/workspace', timeout_seconds = 120, keys = [] } = args
+        const { command, cwd = '/workspace', timeout_seconds = 600, keys = [] } = args
         const folder = cwd.startsWith('/') ? cwd : '/workspace/' + cwd
         const details = [
           `Folder: ${folder}`,

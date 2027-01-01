@@ -878,6 +878,14 @@ export function createAgents({
     approvals: { request: async (ctx, request) => ask(ctx, request) },
     mac,
     attachments: attachments && { open: (id) => attachments.source(id) },
+    outbox: attachments?.add && {
+      saved: (value) => !!vault?.containsSecret?.(value),
+      secret: (value) => secretLike(value),
+      async add(ctx, name, data) {
+        await attachments.add(ctx.job.messageId, name, data)
+        notify({ type: 'progress', runId: ctx.job.runId, threadId: ctx.job.threadId })
+      },
+    },
   })
 
   // With approvals switched on, outside actions wait on a card that carries
@@ -990,6 +998,8 @@ export function createAgents({
   }
 
   const open = new Set()
+  // Files on their way to the computer, so two bots never copy one at once.
+  const copying = new Map()
   // The rules the owner gave this bot, kept in its own memory file.
   const rules = new Map()
   const playbooks = new Map()
@@ -1191,6 +1201,60 @@ export function createAgents({
         bridge = opened
         const [memoryRules, playbook] = computer ? await Promise.all([standing(slug, signal), lessons(slug, signal)]) : ['', '']
         if (signal.aborted) throw signal.reason ?? Error('Stopped')
+        // What the owner attached goes onto the computer, so the bot can open it.
+        const inbox = []
+        const uncopied = []
+        const request =
+          computer?.put && attachments?.listFor && one('SELECT id,threadId FROM messages WHERE runId=? AND botId IS NULL', job.runId)
+        if (request) {
+          const wanted = attachments.list(request.id).map((file) => ({ ...file, messageId: request.id, chat: request.threadId }))
+          // A teammate gets only the files of the message that started the request.
+          if (!job.parent) {
+            const recent = new Set(
+              many('SELECT id,runId FROM messages WHERE threadId=? ORDER BY rowid DESC LIMIT 20', job.threadId)
+                .filter((row) => row.id !== request.id && job.scope.canRead(row.runId))
+                .map((row) => row.id),
+            )
+            for (const file of attachments.listFor(job.threadId, { limit: 200 }))
+              if (recent.has(file.messageId)) wanted.push({ ...file, chat: job.threadId })
+          }
+          let copies = 0
+          let bytes = 0
+          for (const file of wanted) {
+            const name = secretLike(file.name) ? 'file-' + file.id.slice(0, 8) : file.name
+            const key = 'inbox:' + file.id
+            await copying.get(file.id)
+            let path = one('SELECT value FROM agent_settings WHERE name=?', key)?.value
+            if (!path) {
+              if (copies >= 20 || bytes + file.size > 100 * 1024 ** 2) {
+                uncopied.push(name + ' (too much for one turn)')
+                continue
+              }
+              copies++
+              bytes += file.size
+              // Two files of one message may share a name.
+              const same = attachments.list(file.messageId).filter((other) => other.name === file.name)
+              const twin = same.findIndex((other) => other.id === file.id)
+              path = `/workspace/inbox/${file.chat}/${file.messageId}/${twin ? twin + 1 + '-' : ''}${name}`
+              progress('Copying your files')
+              const put = (async () => {
+                await computer.put({ path, data: await attachments.read(file.id) }, signal)
+                write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', key, path)
+              })()
+              copying.set(file.id, put.catch(() => {}))
+              try {
+                await put
+              } catch (error) {
+                if (signal.aborted) throw signal.reason
+                uncopied.push(name + ' (' + (error?.expose ? error.message : 'the copy did not work') + ')')
+                continue
+              } finally {
+                copying.delete(file.id)
+              }
+            }
+            inbox.push(path)
+          }
+        }
         const approvals = setting('approvals')
         // A turn that broke off may already have changed something outside.
         const steps = (messageId) =>
@@ -1240,6 +1304,18 @@ export function createAgents({
             memoryRules
               ? 'Your standing notes from MEMORY.md, kept by you and the team from what the owner said before. Follow them unless the owner’s newer words say otherwise:\n' +
                 memoryRules
+              : '',
+            inbox.length || uncopied.length
+              ? [
+                  inbox.length
+                    ? 'Files the owner attached are on your computer: ' +
+                      JSON.stringify(inbox.slice(0, 40)) +
+                      '. Open them with your tools (unzip, ffmpeg, python3, pdftotext). To give him a file, call file_send with its path. Never ask him to paste a file as text.'
+                    : '',
+                  uncopied.length
+                    ? 'Could not be copied to your computer: ' + uncopied.slice(0, 20).join('; ') + '. Tell him if you need one of these.'
+                    : '',
+                ].filter(Boolean).join(' ')
               : '',
             playbook
               ? 'How the owner likes to work with you, learned from his real chats with this team. Copy the manner of the examples, never their facts, which are from December. His newer words win:\n' + playbook
@@ -1323,6 +1399,8 @@ export function createAgents({
     // A card belongs to one try at a reply. Any new try starts without it.
     reset(messageId) {
       write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", messageId)
+      // A bot sent back for a second try keeps the files it already sent.
+      if (!second(messageId)) attachments?.drop?.(messageId)
     },
     // Called after any job ends, so a waiting bot hears from its teammate.
     settled(jobId) {

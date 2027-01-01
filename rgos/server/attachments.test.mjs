@@ -230,3 +230,31 @@ test('file binding is transactional, ordered, retry-safe and private across rest
   assert.equal((await f.send(route + '/' + d.id)).status, 404)
   assert.deepEqual(readdirSync(f.root).sort(), [a.id, b.id, c.id].sort())
 })
+
+test('a reply can carry a file, and the owner’s files of a chat are listed newest first', async (t) => {
+  const f = await fixture(t)
+  const { threadId } = (await f.action({ type: 'createBot', name: 'Test', order: ['claude'] })).json
+  const first = (await f.upload('first.png', png)).json
+  const second = (await f.upload('second.png', png)).json
+  await f.action({ type: 'send', threadId, requestId: 'a', text: '', attachmentIds: [first.id] })
+  await f.action({ type: 'send', threadId, requestId: 'b', text: 'More.', attachmentIds: [second.id] })
+  const { messages } = (await f.send('/api/state')).json
+  const reply = messages.find((m) => m.botId)
+  const made = await f.attachments.add(reply.id, 'made.png', png)
+  assert.deepEqual(made, { id: made.id, name: 'made.png', type: 'image/png', size: png.length })
+  await assert.rejects(f.attachments.add(reply.id, '../x', png), { status: 400 })
+  await assert.rejects(f.attachments.add(reply.id, 'big', Buffer.alloc(25 * 1024 ** 2 + 1)), { status: 413 })
+  f.space(1024 ** 3)
+  await assert.rejects(f.attachments.add(reply.id, 'no-space', png), { status: 507 })
+  assert.deepEqual(f.attachments.list(reply.id).map((file) => ({ ...file })), [made])
+  assert.deepEqual((await f.send(route + '/' + made.id)).data, png)
+  // Only the owner's files, not the ones a bot sent back.
+  assert.deepEqual(
+    f.attachments.listFor(threadId).map((file) => [file.name, file.messageId]),
+    [['second.png', messages.filter((m) => !m.botId)[1].id], ['first.png', messages[0].id]],
+  )
+  assert.equal(f.attachments.listFor(threadId, { limit: 1 }).length, 1)
+  f.attachments.drop(reply.id)
+  assert.deepEqual(f.attachments.list(reply.id), [])
+  assert.equal((await f.send(route + '/' + made.id)).status, 404)
+})
