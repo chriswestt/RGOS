@@ -52,7 +52,8 @@ try {
     const task = await runtime.action({
       type: 'send',
       threadId,
-      text: 'Draft a script for the harbor shoot.',
+      // A short reply is drawn as a page only when it was asked for as one.
+      text: 'Draft a script for the harbor shoot as a page.',
       requestId: crypto.randomUUID(),
     })
     await expect.poll(() => runtime.taskDetails(task.runId).status).toBe('done')
@@ -231,7 +232,11 @@ try {
     await expect(composer).toHaveValue(draft)
     await press(page.locator('#details-toggle'))
     const details = page.locator('#chat-details')
-    await press(details.getByRole('tab', { name: 'Library' }))
+    // A phone reaches the Library from the menu beside the bot's name.
+    if (mobile) {
+      await press(details.getByRole('button', { name: 'More', exact: true }))
+      await press(page.getByRole('menuitem', { name: 'Library', exact: true }))
+    } else await press(details.getByRole('tab', { name: 'Library' }))
     await press(btn(card, details))
     await expect(paper).toContainText('lighthouse')
     const editedMessage = (await runtime.snapshot()).messages.find(
@@ -281,7 +286,7 @@ try {
     await page.goto(address)
     await btn('Message actions', page.getByRole('article').last()).press('Enter')
     await press(page.getByRole('menuitem', { name: 'Open as page', exact: true }))
-    await expect(btn('Crew brief')).toBeVisible()
+    await expect(panel.getByRole('link', { name: 'Crew brief' })).toHaveAttribute('href', 'https://example.org/private')
     await press(btn('Save'))
     await expect(btn('Save document', saveDialog)).toBeEnabled()
     await press(btn('Close', saveDialog))
