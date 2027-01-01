@@ -52,9 +52,9 @@ export function deletes(text, names) {
 // same way: the sentence must be that order, naming the bot, the routine by its
 // title, or all routines. "Don't turn on Sales", a question or a bare mention is no.
 const on = new RegExp(
-  `^${lead}(${request})${lead}(?:(?:turn|switch) (?:back )?on|resume|restart|start|enable|unpause|activate|reactivate|re-enable) (.+?)${tail}$`,
+  `^${lead}(${request})${lead}(?:(?:turn|switch) (?:back )?on|resume|restart|start|enable|unpause|activate|reactivate|re-enable) (.+?)(?: again)?${tail}$`,
 )
-const onAfter = new RegExp(`^${lead}(${request})${lead}(?:turn|switch) (.+?) (?:back )?on${tail}$`)
+const onAfter = new RegExp(`^${lead}(${request})${lead}(?:turn|switch) (.+?) (?:back )?on(?: again)?${tail}$`)
 const all = /^(?:all|every|each)(?: of)?(?: the| my| our)? routines?$/
 export function switchesOn(text, bot, title, names) {
   if (typeof text !== 'string' || text.length > longest) return false
@@ -66,14 +66,18 @@ export function switchesOn(text, bot, title, names) {
     .toLowerCase()
   if (/["“”`«»]/.test(clean)) return false
   clean = clean.replace(swearing, '').replace(/[ \t]+/g, ' ')
-  const named = String(title ?? '').trim().toLowerCase()
+  const named = String(title ?? '').trim().replace(/[’‘]/g, "'").toLowerCase()
   if (named.length >= 3) clean = clean.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(named)}(?![\\p{L}\\p{N}])`, 'gu'), '¤')
   const mine = names.indexOf(bot)
   for (const [name, i] of names.map((name, i) => [name.toLowerCase(), i]).sort((a, b) => b[0].length - a[0].length))
     clean = clean.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(name)}(?![\\p{L}\\p{N}])`, 'gu'), `§${i}§`)
   if (doubt.test(clean)) return false
   const own = `(?:the |my |our )?§${mine}§(?:'s|')?`
-  const what = new RegExp(`^(?:${own}(?: [a-z0-9¤-]+){0,4}|(?:the |my |our )?(?:${own} )?¤(?: routine| schedule| check)?)$`)
+  // The bot alone, its routine by title, or its "… routine". "Start the Sales report" names no routine.
+  const noun = '(?:routines?|schedules?|checks?)'
+  const what = new RegExp(
+    `^(?:${own}(?: ¤)?|${own}(?: (?:¤|[a-z0-9-]+))? ${noun}|(?:the |my |our )?(?:${own} )?¤(?: ${noun})?|(?:the |all |all the |all of the )?${noun} (?:for|of) ${own})$`,
+  )
   for (const [sentence, end] of clean.matchAll(/[^.!?;\n]+([.!?;]*)/g)) {
     const words = sentence.slice(0, sentence.length - end.length).trim().replace(/^(?:@§\d+§[,:]? |§\d+§ ?[,:] ?)/, '')
     const match = on.exec(words) ?? onAfter.exec(words)

@@ -11,7 +11,7 @@ const money =
 const clouds = /^(?:digital_?ocean|aws|amazon_web_services|google_?cloud|gcp|azure|hetzner|render|supabase|linode|vultr|fly_?io|heroku|railway|neon|planetscale|mongodb_?atlas)(?:_mcp)?$/
 const billed = /_(?:CREATE|RUN|LAUNCH|PROVISION|SCALE|RESIZE|UPGRADE)_/
 // Where an "order", a "subscription" or a "payment link" is a record about a customer, not a purchase.
-const records = /^(?:hubspot|salesforce|pipedrive|zoho_?crm|attio|close|copper|twenty|mailchimp|klaviyo|activecampaign|sendgrid|brevo|convertkit|kit|beehiiv|airtable|notion)(?:_mcp)?$/
+const records = /^(?:hubspot|salesforce|highlevel|gohighlevel|pipedrive|zoho_?crm|attio|close|copper|twenty|mailchimp|klaviyo|activecampaign|sendgrid|brevo|convertkit|kit|beehiiv|airtable|notion)(?:_mcp)?$/
 // Shops can refund and sell through one open-ended request.
 const shops = /^(?:shopify|woocommerce|bigcommerce|squarespace|wix|ecwid|magento)(?:_mcp)?$/
 const open = /_(?:GRAPH_?QL|GRAPH_QL|RAW|PROXY|CUSTOM_(?:API_)?(?:REQUEST|CALL)|API_REQUEST|HTTP_REQUEST|EXECUTE_REQUEST)_/
@@ -78,6 +78,9 @@ export function spends(app, action) {
   const name = '_' + list.join('_') + '_'
   // Whop also runs ads, and those are ad spend.
   if (/^whop(?:_mcp)?$/.test(slug) && list.some((word) => /^(?:AD|ADS)$/.test(word))) return false
+  // Whop is also where he talks to his students and posts lessons. That moves no money.
+  if (/^whop(?:_mcp)?$/.test(slug) && list.some((word) => /^(?:MESSAGE|MESSAGES|CHAT|FORUM|POST|COURSE|COURSES|LESSON|LESSONS|CHAPTER|COMMENT|ANNOUNCEMENT)$/.test(word)) && !list.some((word) => paying.has(word)))
+    return false
   if ((money.test(slug) || shops.test(slug)) && open.test(name)) return true
   if (reads(slug, action)) return false
   if (money.test(slug)) return true

@@ -75,6 +75,9 @@ test('a teammate’s routine is switched on only by an order that names it', () 
     'Can you turn on all the routines?',
     'ok just fucking turn on every routine',
     'CEO, enable Sales’s morning check now',
+    'turn the Sales routine on again please',
+    'turn on the routine for Sales',
+    'start the routines of Sales',
   ])
     assert.equal(on(text), true, text)
   for (const text of [
@@ -88,6 +91,17 @@ test('a teammate’s routine is switched on only by an order that names it', () 
     'Should I turn on the Sales routine?',
     'He said: "turn on the Sales routine"',
     'Turn on the lights.',
+    // A bot's name in front of something else is not its routine.
+    'Start the Sales report.',
+    'start the Sales deck',
+    'enable Sales tax on the invoice',
+    'activate the Sales discount code',
+    'restart the Sales server',
+    'turn the Sales heading on',
+    'start Sales page redesign',
+    'enable Sales to export the csv',
+    'Start sales outreach to Acme yourself.',
+    'start Sales on the new leads',
     'Turn on Rachel’s inbox routine.',
     'What is on today?',
     '',
@@ -97,4 +111,6 @@ test('a teammate’s routine is switched on only by an order that names it', () 
   assert.equal(on('Turn on Media Buyer’s ads check', 'Media Buyer', 'Ads read'), true)
   assert.equal(on('Which is the best evaluation method?', 'EVA', 'Daily plan'), false)
   assert.equal(on('turn on the daily plan', 'EVA', 'Daily plan'), true)
+  // The sentence the refusal suggests, with a title that has an apostrophe.
+  assert.equal(on('turn on Sales’s Don’t miss leads', 'Sales', 'Don’t miss leads'), true)
 })

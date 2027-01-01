@@ -1004,8 +1004,10 @@ export function createRuntime({
           progress('computer', provider, computer)
         },
         async think(prompt, image) {
+          // The Mac task writes its own prompt: a saved key in it shows only as its name too.
+          const shown = veil(prompt)
           const ask = () =>
-            allowances.run([provider], prompt, { signal, permitted, images: [image], quick: true }, versions)
+            allowances.run([provider], shown, { signal, permitted, images: [image], quick: true }, versions)
           try {
             return (await ask()).text
           } catch (error) {

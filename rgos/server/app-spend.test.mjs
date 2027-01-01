@@ -86,6 +86,9 @@ test('spending that is not ad spend is recognized', () => {
     ['hetzner', 'HETZNER_CREATE_SERVER'],
     ['namecheap', 'NAMECHEAP_DOMAINS_CREATE'],
     ['rippling', 'RIPPLING_RUN_PAYROLL'],
+    ['whop', 'WHOP_REFUND_PAYMENT'],
+    ['whop', 'WHOP_CREATE_PAYOUT'],
+    ['whop', 'WHOP_CREATE_PRODUCT'],
   ])
     assert.equal(spends(app, action), true, action)
 })
@@ -135,6 +138,11 @@ test('reads, ads and ordinary actions are not spending', () => {
     ['vercel', 'VERCEL_CREATE_DEPLOYMENT'],
     ['cloudflare', 'CLOUDFLARE_UPDATE_DNS_RECORD'],
     ['twilio', 'TWILIO_SEND_SMS'],
+    ['whop', 'WHOP_SEND_MESSAGE'],
+    ['whop', 'WHOP_CREATE_CHAT_MESSAGE'],
+    ['whop', 'WHOP_CREATE_FORUM_POST'],
+    ['whop', 'WHOP_CREATE_COURSE_LESSON'],
+    ['highlevel', 'HIGHLEVEL_CREATE_ORDER'],
   ])
     assert.equal(spends(app, action), false, action)
   // With approvals switched on, everything that changes something waits: these are not looks.
