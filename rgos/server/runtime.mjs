@@ -730,6 +730,11 @@ export function createRuntime({
   }
 
   function complete(job, result) {
+    // "Got it, I'll send them now" and nothing sent: the owner sees the line, and the bot goes back to do it.
+    if (job.agent && agents.promised(job, response(result.text))) {
+      write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
+      return
+    }
     permissions.checkpoint(job)
     if (job.sources) memory.record(job.messageId, job.sources)
     for (const id of job.evidence)

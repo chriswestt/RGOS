@@ -585,6 +585,56 @@ test('a bot that starts working in silence is told to speak first, once', async 
   assert.deepEqual(heard, [false, true, true])
 })
 
+test('a bot that only promises is sent back to do it, once', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  let turn = 0
+  f.play = async ({ run, prompt }) => {
+    if (!turn++) return 'Got it. I’ll tell every creator directly: no fixed fees.'
+    assert.match(prompt, /You already sent the owner this: "Got it\. I’ll tell every creator directly: no fixed fees\."/)
+    assert.doesNotMatch(prompt, /Your first action in this turn/)
+    return run(async (call) => {
+      await call('computer_run', { command: 'send' })
+      return 'All three have it.'
+    })
+  }
+  const runId = await f.ask('Just tell them. No retainers.')
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.deepEqual(reply.updates, ['Got it. I’ll tell every creator directly: no fixed fees.'])
+  assert.equal(reply.text, 'All three have it.')
+  // Not a loop, and not for answers that wait for the owner, acknowledge or did the work.
+  for (const [answer, turns] of [
+    ['On it. I’m moving the clips now.', 2],
+    ['I’ll reorder the queue once you connect Postiz.', 1],
+    ['Send POSTIZ_API_KEY=your key and I’ll reorder it.', 1],
+    ['Got it. I’ll remember that.', 1],
+    ['You’re right, I’ll stop asking.', 1],
+    ['Use the 5G hotspot first. It is free.', 1],
+    ['Should I use the blue one? I’ll match the rest.\nWhich size?', 1],
+  ]) {
+    turn = 0
+    f.play = async () => (turn++, answer)
+    const id = await f.ask('Do it.')
+    assert.equal(turn, turns, answer)
+    assert.equal((await f.messages(id)).find((m) => m.botId).text, answer)
+  }
+})
+
+test('a bot knows which of its routines are on', async (t) => {
+  const f = await team(t)
+  for (const [title, paused] of [['Morning check', false], ['Discord watch', true]])
+    await f.runtime.action({
+      type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+      title, prompt: title, frequency: 'interval', everyMinutes: 60, timezone: 'UTC', paused,
+    })
+  const { routines } = await f.runtime.snapshot()
+  const watch = routines.find((r) => r.title === 'Discord watch')
+  if (!watch.paused) await f.runtime.action({ type: 'setRoutinePaused', id: watch.id, revision: watch.revision, paused: true })
+  await f.ask('How often are you checking Discord?')
+  assert.match(f.calls[0].prompt, /On: Morning check\. Paused, so not running: Discord watch\. Nothing else runs on its own/)
+})
+
 test('a bot works the way its playbook says', async (t) => {
   const machine = computer()
   const read = machine.read

@@ -17,6 +17,11 @@ const shown = 80
 const maxUpdates = 12
 // Not a step of the work, so it is never listed as one.
 const unsaid = 'Had not told the owner yet'
+// An answer that only says what the bot is about to do, and waits for nothing from the owner.
+const promise =
+  /(?:^|[.!\n,:]\s*)(?:i'll|i will|i'm (?:going to|gonna|about to|now|keeping|moving|sending|pulling|checking|updating|fixing|writing|removing|adding|switching|putting|rebuilding|working))\b(?! (?:assume|default|treat|remember|stop|be|wait|let you|avoid|never|not|skip|keep (?:it|that|this) in mind)\b)/i
+const waiting_on_owner =
+  /\b(?:once|when|after|as soon as|if|until) (?:you|it|that|they|the|i (?:get|have)|we)\b|\b(?:send|paste|share|drop|give|connect|upload|tell|pick|choose) (?:me|it|the|your|that|this|one|a|over)\b|\b[A-Z][A-Z0-9_]{5,}=|\?\s*$/i
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
 const clip = (value, max) => (value.length > max ? value.slice(0, max - 1) + '…' : value)
 const webTools = {
@@ -118,6 +123,22 @@ export function createAgents({
       job.messageId,
       seq,
     )
+  }
+
+  const routineRun = (job) => !!one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId)
+  // A reply ends the turn, so a promise in it is never kept. Once per reply.
+  const sentBack = new Map()
+  function promised(job, { text, questions, appRequest }) {
+    const words = text?.trim().replace(/[’‘]/g, "'") ?? ''
+    if (job.parent || sentBack.has(job.messageId) || questions || appRequest || !words || words.length > 700) return false
+    if (!promise.test(words) || waiting_on_owner.test(words) || secretLike(words) || routineRun(job)) return false
+    if (one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", job.messageId)) return false
+    if (one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId)) return false
+    sentBack.set(job.messageId, text.trim())
+    if (sentBack.size > 500) sentBack.delete(sentBack.keys().next().value)
+    const seq = one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM agent_actions WHERE messageId=?', job.messageId).n
+    write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", job.messageId, seq, text.trim())
+    return true
   }
 
   // A short message while the bot is still working. It shows above the answer,
@@ -566,6 +587,7 @@ export function createAgents({
     idle: () => new Set([...waiting.values()].map((entry) => entry.parent)).size,
     // A message RGOS wrote for the owner after an approval. It is not their
     // typing, so nothing in it is saved as a key.
+    promised,
     internal: (requestId) => !!one('SELECT 1 FROM agent_grants WHERE requestId=?', requestId),
     async begin({ job, bot, thread, controller, files, asked, progress, allowed = () => true }) {
       await acquire(controller.signal)
@@ -615,7 +637,8 @@ export function createAgents({
         const slug = folder(bot)
         const reachable = handover(job, thread)
         // Nobody is waiting on a schedule or behind another bot.
-        const live = !job.parent && !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId)
+        const live = !job.parent && !routineRun(job)
+        const own = job.parent || thread.group ? [] : schedules.list(thread.id)
         const ctx = {
           live,
           handover: reachable,
@@ -729,6 +752,13 @@ export function createAgents({
             playbook
               ? 'How the owner likes to work with you, learned from his real chats with this team. Copy the manner of the examples, never their facts, which are from December. His newer words win:\n' + playbook
               : '',
+            own.length
+              ? 'Your routines, as they are right now. On: ' +
+                (own.filter((r) => !r.paused).map((r) => r.title).slice(0, 20).join('; ') || 'none') +
+                '. Paused, so not running: ' +
+                (own.filter((r) => r.paused).map((r) => r.title).slice(0, 20).join('; ') || 'none') +
+                '. Nothing else runs on its own, whatever a file says about how often you check something.'
+              : '',
             mine
               ? 'The owner approved this request of yours: ' +
                 JSON.stringify(grant.summary) +
@@ -762,6 +792,13 @@ export function createAgents({
               ? 'When you finish, reply with exactly one JSON object and nothing else. Its "text" is a text message, not a report: the answer or result first, with its link or proof, then only what the owner has to know or do. Two to five short sentences, under 600 characters, no headings, no list of what you checked. Go longer only when they asked for the thing itself, such as a list, a script, a draft or a plan, and even then start with it. Details you leave out can wait until they ask.'
               : 'When you finish, reply with exactly one JSON object and nothing else. Its "text" leads with the answer or result, then says what you did in a few short lines, then anything you need from the owner.',
             live
+              ? 'When this reply is sent you stop, and nothing you promise in it happens later. So do it in this turn, or set it up with routine_create, and then say that it is done. Never finish with what you will do.'
+              : '',
+            sentBack.has(job.messageId)
+              ? 'You already sent the owner this: ' +
+                JSON.stringify(sentBack.get(job.messageId)) +
+                '. They have read it. Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what is missing.'
+              : live
               ? 'Your first action in this turn: unless you can answer right now from what is in front of you, without any tool and without searching the web, call update_owner before any tool, command or web search. One line that says what you are starting, in your own words, like "On it, checking Postiz now." The owner is looking at the chat and sees nothing until you do.'
               : '',
           ].filter(Boolean),
