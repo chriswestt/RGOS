@@ -543,8 +543,8 @@ export function createAgents({
   const untouched = /^(?:The page changed\. Look again\.|No page is open\.|That could not be clicked\.)/
   const stillOwed = ({ button, site, total, spend }) =>
     `His approval still stands for pressing ${button ? `“${button}”` : 'that button'} on ${site}${total ? ` (${total})` : ''}: open the page again, get back to it and ${spend ? 'finish the purchase' : 'press it once'}.`
-  // A tap on a spending card covers finishing that purchase: the same site, and no
-  // total he has not seen or above the one he saw.
+  // A tap on a spending card covers the steps and one press that pays: the same
+  // site, and no total he has not seen or above the one he saw.
   const covers = (ok, site, sum) =>
     !!ok?.spend && ok.site === site && (!sum || (!!ok.sum && ok.sum.unit === sum.unit && sum.value <= ok.sum.value))
   // Which step of the turn an approval or a judged element belongs to, so steps
@@ -557,12 +557,7 @@ export function createAgents({
     // What about() judged. The page refuses the press if that is no longer it.
     const token = ctx.judged?.get(stepKey(move))
     ctx.judged?.delete(stepKey(move))
-    // A purchase he approved stays approved for the turn. Any other press is used up.
-    const spend = () => {
-      if (!using) return
-      if (using.spend) ctx.press = { ...using, used: true }
-      else forgetPage(ctx.job.runId)
-    }
+    const spend = () => using && forgetPage(ctx.job.runId)
     try {
       const page = await step(token === undefined ? move : { ...move, token })
       spend()
@@ -638,7 +633,7 @@ export function createAgents({
     } catch (error) {
       if (ctx.signal.aborted) throw error
       let content = error?.expose ? error.message : 'Nothing was pressed, because the page could not be checked. Look again.'
-      if (ctx.press && !ctx.press.used) content += ' ' + stillOwed(ctx.press)
+      if (ctx.press) content += ' ' + stillOwed(ctx.press)
       return { ok: false, content, summary: 'Could not check the page', kind: 'read' }
     }
     const spend = choosing ? holdsChoice(page) : holds({ ...page, key: press.key })
@@ -657,9 +652,8 @@ export function createAgents({
     const framePath = page.frame ? pathOf(page.frame) : ''
     const sum = shownSum(page)
     const ok = ctx.press
-    if (
+    const exact =
       ok &&
-      !ok.used &&
       ok.site === site &&
       ok.inside === inside &&
       ok.path === path &&
@@ -667,14 +661,13 @@ export function createAgents({
       folded(ok.button) === folded(button) &&
       folded(ok.words) === folded(words) &&
       figures(ok.total) === figures(total)
-    ) {
-      // One press: taken now, and given back only if the page is never touched.
+    if (exact || (spend.hold && covers(ok, site, sum))) {
+      // One press that pays: taken now, and given back only if the page is never touched.
       ctx.press = undefined
       if (choosing) ctx.press = ok
       else (ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), ok)
       return judged()
     }
-    if (spend.hold && covers(ok, site, sum)) return judged()
     const named = button ? `“${clip(button, 100)}”` : 'an unnamed button'
     const shows = words && folded(words) !== folded(button) ? `“${clip(words, 100)}”` : ''
     if (ctx.job.parent) {
@@ -718,7 +711,7 @@ export function createAgents({
         done +
         (spend.hold ? ' This spends money, so the owner has been asked.' : ' The owner has switched on approval and has been asked.') +
         ' End your turn now: say what is ready and the total on the page. When he approves you get a new turn: get back to that page and ' +
-        (spend.hold ? 'finish the purchase. He is not asked again unless the total goes up.' : 'press that button once.'),
+        (spend.hold ? 'finish the purchase. One press that pays is covered, unless the total goes up.' : 'press that button once.'),
       summary: 'Asked for approval',
       kind: 'act',
     }
@@ -2033,7 +2026,7 @@ export function createAgents({
             ctx.press
               ? stillOwed(ctx.press) +
                 (ctx.press.spend
-                  ? ' It covers this one purchase on that site, up to the total he saw, and nothing else. Do not order anything twice.'
+                  ? ' It covers the steps on that site and one press that pays, up to the total he saw. Anything after that asks him again.'
                   : ' It covers that button, that once.') +
                 ' If the page is gone, that is expected.'
               : '',

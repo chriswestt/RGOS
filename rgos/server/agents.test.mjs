@@ -2933,7 +2933,7 @@ async function each(call, steps) {
   return out
 }
 
-test('a purchase waits for a tap, and the tap covers finishing it', async (t) => {
+test('a purchase waits for a tap, and the tap covers one paying press', async (t) => {
   const web = await browserService(t)
   web.about = { e1: order, e2: { ...order, label: 'Buy now' }, Enter: order, e3: { ...order, label: 'Password', role: 'textbox', form: 'Place order' } }
   const f = await team(t, { botBrowser: web.botBrowser })
@@ -2969,9 +2969,10 @@ test('a purchase waits for a tap, and the tap covers finishing it', async (t) =>
   await f.runtime.action({ type: 'approveRequest', messageId: reply.id })
   const approved = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
   await f.finished(approved.runId)
-  // The tap covers the purchase: the next steps run with no second card.
-  assert.deepEqual(web.moves.map((m) => [m.do, m.ref]), [['click', 'e2'], ['click', 'e1'], ['click', 'e1']])
-  assert.deepEqual(got.map((answer) => answer.ok), [true, true, true])
+  // The tap covers one press that pays: anything after it gets a new card.
+  assert.deepEqual(web.moves.map((m) => [m.do, m.ref]), [['click', 'e2']])
+  assert.match(got[1].text, /nothing was pressed/i)
+  assert.match(got[2].text, /nothing was pressed/i)
 })
 
 test('an approved press does not cover a higher total or a later turn', async (t) => {
@@ -3210,8 +3211,8 @@ test('an approved press that never clicked is still owed, also after the tab clo
   assert.match(got[0].text, /No page is open\. Open one first\. His approval still stands/)
   assert.match(got[1].text, /could not be clicked.*still stands/)
   assert.equal(got[2].ok, true)
-  assert.equal(got[3].ok, true)
-  assert.equal(web.moves.length, 2)
+  assert.match(got[3].text, /nothing was pressed/i)
+  assert.equal(web.moves.length, 1)
 })
 
 test('a teammate stops at a paying press and hands it back in one sentence', async (t) => {
@@ -3321,12 +3322,14 @@ async function tapped(t, first, later) {
   return { card: card.approval, ran: got.map((answer) => !/nothing was pressed/i.test(answer.text)), next: (await f.messages(approved.runId)).find((m) => m.botId).approval }
 }
 
-test('an approved total covers the next steps, a higher one or another site asks again', async (t) => {
+test('an approved total covers one paying press, a higher one or another site asks again', async (t) => {
   const shop = (label, total = '', site = 'shop.example.com') => ({ label, role: 'button', url: `https://${site}/checkout`, total })
   const total = 'Total: $32.39'
   const same = await tapped(t, shop('Place order', total), [shop('Confirm order', total), shop('Pay now', total), shop('Pay now')])
-  assert.deepEqual(same.ran, [true, true, true])
-  assert.equal(same.next, undefined)
+  assert.deepEqual(same.ran, [true, false, false])
+  assert.equal(same.next.summary, 'Pay $32.39 on shop.example.com?')
+  const twice = await tapped(t, shop('Place order', total), [shop('Place order', total), shop('Place order', total)])
+  assert.deepEqual(twice.ran, [true, false])
   const higher = await tapped(t, shop('Place order', total), [shop('Pay now', 'Total: $1,032.39')])
   assert.deepEqual(higher.ran, [false])
   assert.equal(higher.next.summary, 'Pay $1,032.39 on shop.example.com?')
@@ -3338,4 +3341,8 @@ test('an approved total covers the next steps, a higher one or another site asks
   assert.equal(unseen.card.summary, 'Press “Place order” on shop.example.com?')
   assert.deepEqual(unseen.ran, [true, false])
   assert.equal(unseen.next.summary, 'Pay $32.39 on shop.example.com?')
+  // Steps that pay nothing leave the approval whole.
+  const steps = await tapped(t, shop('Place order', total), [shop('Checkout'), shop('Continue'), shop('Place order', total)])
+  assert.deepEqual(steps.ran, [true, true, true])
+  assert.equal(steps.next, undefined)
 })
