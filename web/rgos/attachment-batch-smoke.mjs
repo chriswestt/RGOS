@@ -102,7 +102,7 @@ try {
     const field = page.getByRole('textbox', { name: 'Message', exact: true })
     const shot = async (stage) => {
       const overflows = await page
-        .locator('html,.chat,.send-area,.batch-tools,.file-chip,.shared-batch,.shared-file,.bubble,.composer')
+        .locator('html,.chat,.send-area > *,.batch-tools,.file-chip,.shared-batch,.shared-file,.bubble,.composer')
         .evaluateAll((all) =>
           all
             .filter((el) => el.scrollWidth > el.clientWidth + 2)

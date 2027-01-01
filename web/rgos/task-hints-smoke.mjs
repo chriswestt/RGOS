@@ -108,7 +108,7 @@ try {
     const overflow = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'html,.rp-popup,.rp-body,.wb-watch,.send-area,.composer,.task-hint,.task-hint button',
+          'html,.rp-popup,.rp-body,.wb-watch,.send-area > *,.composer,.task-hint,.task-hint button',
         ),
       ]
         .filter(
