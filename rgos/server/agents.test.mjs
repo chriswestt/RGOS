@@ -161,6 +161,7 @@ test('a bot works with tools, and the owner sees what it did', async (t) => {
     assert(!tools.mcp.tools.includes(name), name)
   assert.match(prompt, /You have tools in this turn/)
   assert.match(prompt, /Sign off as Alex\./)
+  assert.match(prompt, /through them you can write\. Anything else you were told about a sandbox/)
   assert.doesNotMatch(prompt, /More|Notes/)
   assert.match(prompt, /Before any purchase, subscription, payout or refund that is not ad spend, call request_approval/)
   assert.match(prompt, /You cannot message teammates in this turn, because the owner has not told you to/)
