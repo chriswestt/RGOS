@@ -226,7 +226,6 @@ async function check(browser, tls, phone) {
     await expect(page.locator('.composer textarea')).toHaveValue('')
     await page.goBack()
     await expect(page.locator('.composer textarea')).toHaveValue('Unsent note')
-    if (phone) await button('Conversations').tap()
     await open()
     await checker.tap()
     await pick.selectOption('dm-bot1')
