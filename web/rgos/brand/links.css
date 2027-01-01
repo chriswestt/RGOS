@@ -19,6 +19,10 @@
   user-select: inherit;
   -webkit-user-select: inherit;
 }
+:root .rl-link:has(.ca-app-icon.has-logo) {
+  --rl-mark: 1.1em;
+  padding-inline-start: calc(var(--rl-mark) + 3px);
+}
 :root .rl-link > bdi {
   text-decoration: underline 1px;
   text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);

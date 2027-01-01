@@ -25,12 +25,16 @@ export function externalURL(href: string) {
 export function fileKind(url: URL) {
   if (url.protocol !== 'https:' || url.port) return
   if (url.hostname === 'drive.google.com') return ['drive', 'Google Drive']
+  if (url.hostname === 'forms.gle' || url.hostname === 'forms.google.com') return ['forms', 'Google Forms']
+  if (url.hostname === 'slides.google.com') return ['slides', 'Google Slides']
+  if (url.hostname === 'sheets.google.com') return ['sheets', 'Google Sheets']
   if (url.hostname !== 'docs.google.com') return
-  const kind = url.pathname.split('/')[1]
+  // Workspace links can include /a/<domain>/ before the product.
+  const kind = url.pathname.replace(/^\/a\/[^/]+\//, '/').split('/')[1]
   if (kind === 'document') return ['docs', 'Google Docs']
   if (kind === 'spreadsheets') return ['sheets', 'Google Sheets']
   if (kind === 'presentation') return ['slides', 'Google Slides']
-  if (kind === 'forms') return ['docs', 'Google Forms']
+  if (kind === 'forms') return ['forms', 'Google Forms']
 }
 
 export function ReviewLink({ url, close }: { url: URL; close: () => void }) {
@@ -120,11 +124,23 @@ const known: [RegExp, string, string][] = [
   [/^(?:.+\.)?trello\.com$/, 'trello', 'Trello'],
   [/^(?:.+\.)?slack\.com$/, 'slack', 'Slack'],
   [/^(?:(?:.+\.)?discord\.com|discord\.gg)$/, 'discord', 'Discord'],
-  [/^teams\.microsoft\.com$/, 'teams', 'Microsoft Teams'],
+  [/^teams\.(?:microsoft\.com|live\.com|cloud\.microsoft)$/, 'teams', 'Microsoft Teams'],
+  [/^(?:onedrive\.live\.com|1drv\.ms)$/, 'onedrive', 'OneDrive'],
+  [/^word\.(?:cloud\.microsoft|office\.com)$/, 'word', 'Microsoft Word'],
+  [/^excel\.(?:cloud\.microsoft|office\.com)$/, 'excel', 'Microsoft Excel'],
+  [/^powerpoint\.(?:cloud\.microsoft|office\.com)$/, 'powerpoint', 'PowerPoint'],
   [/^(?:.+\.)?zoom\.us$/, 'zoom', 'Zoom'],
   [/^meet\.google\.com$/, 'googlemeet', 'Google Meet'],
   [/^calendar\.google\.com$/, 'calendar', 'Google Calendar'],
   [/^mail\.google\.com$/, 'gmail', 'Gmail'],
+  [/^(?:maps\.google\.com|maps\.app\.goo\.gl)$/, 'maps', 'Google Maps'],
+  [/^(?:photos\.google\.com|photos\.app\.goo\.gl)$/, 'photos', 'Google Photos'],
+  [/^(?:.+\.)?figma\.com$/, 'figma', 'Figma'],
+  [/^(?:.+\.)?loom\.com$/, 'loom', 'Loom'],
+  [/^(?:.+\.)?linkedin\.com$/, 'linkedin', 'LinkedIn'],
+  [/^(?:.+\.)?facebook\.com$/, 'facebook', 'Facebook'],
+  [/^(?:.+\.)?(?:x|twitter)\.com$/, 'x', 'X'],
+  [/^(?:.+\.)?vercel\.com$/, 'vercel', 'Vercel'],
   [/^outlook\.(?:live|office)\.com$/, 'outlook', 'Outlook'],
   [/^(?:.+\.)?dropbox\.com$/, 'dropbox', 'Dropbox'],
   [/^(?:(?:.+\.)?notion\.(?:so|com)|.+\.notion\.site)$/, 'notion', 'Notion'],
@@ -142,6 +158,9 @@ function identify(url: URL): { slug?: string; maker?: 'chatgpt' | 'claude' | 'ge
   if (maker) return { maker: maker[0], name: maker[1] }
   const kind = fileKind(url)
   if (kind) return { slug: kind[0], name: kind[1] }
+  // A hosted preview belongs to the project. Keep its own hostname on the card.
+  if (host.endsWith('.vercel.app')) return { slug: 'vercel', name: host }
+  if (host === 'google.com' && /^\/maps(?:\/|$)/.test(url.pathname)) return { slug: 'maps', name: 'Google Maps' }
   const hit = known.find(([match]) => match.test(host))
   return hit ? { slug: hit[1], name: hit[2] } : {}
 }
