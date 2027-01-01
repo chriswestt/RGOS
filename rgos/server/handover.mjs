@@ -22,14 +22,14 @@ const crowds = phrases(
     'all my bots|all my agents|every bot|every agent|each bot|each agent|bots|agents|teammates|other bots|other agents|all the other bots|all the other agents',
 )
 const leads = phrases(
-  "please|pls|just|also|now|then|so|and|ok|okay|yes|yeah|yep|sure|hey|yo|bro|dude|man|alright|cool|great|perfect|first|next|finally|fucking|fuckin|freaking|" +
+  "please|pls|just|also|now|then|so|and|ok|okay|yes|yeah|yep|sure|hey|yo|bro|dude|man|alright|all right|obviously|-|•|cool|great|perfect|first|next|finally|you can|you'll|you will|fucking|fuckin|freaking|" +
     "go ahead and|go and|go|basically|honestly|look|listen|let's|i need you to|i want you to|i'd like you to|you need to|make sure you|make sure to|be sure to|don't forget to|do not forget to",
 )
 const requests = phrases("can you|could you|would you|will you|can u|could u|why don't you")
 const offers = phrases('want me to|do you want me to|should i|shall i|would you like me to|okay if i|ok if i')
 const says = set('tell ask message msg mesage dm ping notify inform instruct brief wake')
 const pairs = phrases('check with|talk to|talk with|speak to|speak with|coordinate with|work with|follow up with|reach out to|delegate to|loop in|bring in|forward to|hand over to|hand off to')
-const passes = set('give send assign hand pass forward delegate')
+const passes = set('give send assign hand pass forward delegate relay')
 const objects = set('it this that these those them everything the a an my our')
 const handed = set('it this that these those them the my our')
 // What may follow the names. "Tell Sales apart", "ask the team at FedEx" and "message Rachel left" may not.
@@ -37,7 +37,7 @@ const follows = set(
   "to not that about for what what's when which how if whether where why who , : i i'm i'll i've we we're we'll he she it it's they the my our this these those please now right today tomorrow tonight asap again too only",
 )
 const works = set(
-  'add analyze answer book build buy call change check clean compare connect create delete do download draft edit figure find finish fix get go grab handle list look make move open pause pay plan post ' +
+  'add analyze answer book build buy call change check clean compare connect create delete deploy design do download draft edit figure find finish fix get go grab handle help launch list load look make move open pause pay plan post ' +
     'prepare publish pull put record remove reply report research resume review run save schedule send set start stop summarize switch take test try turn update upload use write',
 )
 const negations = set("don't never without shouldn't stop quit not")
@@ -147,10 +147,12 @@ function reader(roster, members) {
     if (members && found.crowd && list[found.next] === 'in' && /^(?:chat|group|room|thread)$/.test(list[found.next + 2])) found.next += 3
     return found
   }
+  // "Message Sales and tell them to switch", "give it to the CEO and see what is
+  // missing" go on with the order. "Sales and Marketing" does not.
+  const carries = (list, at) => (says.has(list[at]) && pronouns.has(list[at + 1])) || ['have', 'let', 'get'].includes(list[at]) && pronouns.has(list[at + 1]) || ['see', 'make', 'check', 'find'].includes(list[at])
   const clear = (list, to) => {
     const next = to && list[to.next]
-    // "Message Sales and tell them to switch" goes on with the same order.
-    const on = next === 'and' && says.has(list[to.next + 1]) && pronouns.has(list[to.next + 2])
+    const on = next === 'and' && carries(list, to.next + 1)
     return to && (next === undefined || follows.has(next) || on) ? to : undefined
   }
 
@@ -164,6 +166,9 @@ function reader(roster, members) {
       asked ||= !!request
       at += lead
     }
+    // "I think we should have the CTO build it" is how he decides. "We should tell them one day" is not.
+    for (const [musing, verb] of [[['i', 'think', 'we', 'should'], 'have'], [['we', 'should'], 'have'], [['we', 'can'], 'have'], [['i', 'need', 'to'], 'get']])
+      if (starts(list, at, musing) && list[at + musing.length] === verb) at += musing.length
     const word = list[at]
     if (word?.startsWith('@')) {
       // "@Rachel please switch over", not "@Rachel hasn't replied".
@@ -180,11 +185,16 @@ function reader(roster, members) {
     if (['get', 'have', 'let', 'loop', 'bring'].includes(word)) {
       const to = recipients(list, at + 1)
       const next = to && list[to.next]
-      if (word === 'get') return next === 'to' ? to : undefined
+      if (word === 'get') return next === 'to' || (to && starts(list, to.next, ['up', 'to', 'date'])) ? to : undefined
       if (word === 'let') return next === 'know' ? to : undefined
       if (word !== 'have') return next === 'in' ? to : undefined
       // "Have the bots set it up yet" asks, whatever the punctuation.
       return works.has(next) && !to.crowd && !list.includes('yet') && !list.includes('already') ? to : undefined
+    }
+    // "Make sure all the bots have that."
+    if (word === 'make' && list[at + 1] === 'sure') {
+      const to = recipients(list, at + 2)
+      return to && ['have', 'has', 'know', 'knows'].includes(list[to.next]) ? to : undefined
     }
     if (!passes.has(word)) return
     // "Give Rachel the list" and "give the list to Rachel", with a short object.
@@ -194,7 +204,7 @@ function reader(roster, members) {
     for (let i = at + 2; i <= at + 6; i++) {
       if (list[i] !== 'to') continue
       const to = recipients(list, i + 1)
-      return to && (!list[to.next] || /^(?:,|so|please|now|today|tomorrow|tonight|asap|right)$/.test(list[to.next])) ? to : undefined
+      return to && (!list[to.next] || /^(?:,|so|please|now|today|tomorrow|tonight|asap|right)$/.test(list[to.next]) || (list[to.next] === 'and' && carries(list, to.next + 1))) ? to : undefined
     }
   }
   function resolve(to, people) {
@@ -226,7 +236,7 @@ function reader(roster, members) {
       if (word === 'but') shut = false
       else if (reported.has(word) || papers.has(word) || waits.has(word) || (negations.has(word) && !own && list[i + 1] !== 'forget')) shut = true
       // "I can't join, so tell …", "Get the numbers and tell …", "…, but tell …"
-      if (word === 'but' || (word === ',' && ['so', 'just', 'please'].includes(list[i + 1])) || (['and', 'then'].includes(word) && doing)) at = i + 1
+      if (word === 'but' || (word === 'so' && (says.has(list[i + 1]) || ['make', 'have', 'give', 'send'].includes(list[i + 1]))) || (word === ',' && ['so', 'just', 'please'].includes(list[i + 1])) || (['and', 'then'].includes(word) && doing)) at = i + 1
     }
   }
 
