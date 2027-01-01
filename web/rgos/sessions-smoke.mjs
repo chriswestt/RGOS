@@ -16,6 +16,7 @@ import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createPush } from '../../rgos/server/push.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { openSettings, showSettingsPart } from './check-ui.mjs'
+import { openAccountPage } from './check-ui-b.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-sessions-'))
@@ -23,6 +24,12 @@ const secret = randomBytes(32).toString('hex')
 const bot = 'Private project'
 const endpoint = 'https://web.push.apple.com/fixture-sessions-only'
 const button = (parent, name) => parent.getByRole('button', { name, exact: true })
+// A wide screen lists the chat in the sidebar; a phone opens on the chat itself.
+const signedIn = (page) =>
+  button(page, bot)
+    .or(page.getByRole('heading', { name: bot, level: 1, exact: true }))
+    .filter({ visible: true })
+    .first()
 const signIn = (page) => page.getByLabel('Owner key', { exact: true })
 const region = (page) => page.getByRole('region', { name: 'Signed-in devices', exact: true })
 const confirm = (page, n) =>
@@ -71,7 +78,8 @@ async function account(page, mobile = false, reconnect = false) {
     assert.equal(push.hasDevices(), true)
     assert.equal((await push.test()).sent, 1)
   }
-  await activate(button(page.getByRole('dialog').getByRole('navigation'), 'Account'))
+  // A phone keeps the devices on their own page; Sign out stays on Account.
+  await openAccountPage(page, mobile ? 'Manage devices' : 'Account', mobile ? 'tap' : 'click')
   await expect(region(page)).toContainText('This device')
   const current = (await sessions(page)).find((row) => row.current)
   await expect(region(page)).toContainText(current.label)
@@ -220,7 +228,7 @@ try {
           await signIn(page).fill(secret)
           await button(page, 'Sign in').click()
         }
-        await expect(button(page, bot)).toBeVisible()
+        await expect(signedIn(page)).toBeVisible()
       })(),
     ])
     return page
@@ -283,6 +291,7 @@ try {
   // The reviewed login disappears. Its replacement on the same browser
   // has the same label, but must require a fresh decision.
   await account(late, true)
+  await openAccountPage(late, 'Account', 'tap')
   await button(late, 'Sign out').tap()
   await button(late.getByRole('dialog', { name: 'Sign out of RGOS?' }), 'Confirm sign out').tap()
   await expect(signIn(late)).toBeVisible()
@@ -307,7 +316,7 @@ try {
   assert(after[0].id === before.find((row) => row.current).id)
   await expect(all).toHaveCount(0)
   await owner.reload()
-  await expect(button(owner, bot)).toBeVisible()
+  await expect(signedIn(owner)).toBeVisible()
   assert.deepEqual(faults, [])
   console.log(
     'PASS hosted device list, refresh, cancel, live tab revocation, alert reconnection, new and replaced sessions, retained login and phone layout in ' +
