@@ -90,7 +90,8 @@ function readingPlace(stream: HTMLElement, follow: RefObject<boolean>, gliding: 
   const resize = new ResizeObserver(restore)
   stream.addEventListener('scroll', restore, { passive: true })
   resize.observe(transcript)
-  resize.observe(stream)
+  // evenOut adjusts padding during a transcript resize. The viewport stays the same.
+  resize.observe(stream, { box: 'border-box' })
   return {
     remember,
     restore,
@@ -377,7 +378,7 @@ export function Rows({
       for (const row of stream.querySelectorAll('.turn[data-resting]')) row.setAttribute('data-stale', '')
       later = window.setTimeout(measure, 200)
     })
-    resize.observe(stream)
+    resize.observe(stream, { box: 'border-box' })
     return () => {
       observer.disconnect()
       resize.disconnect()

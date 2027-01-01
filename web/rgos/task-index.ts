@@ -135,7 +135,11 @@ export function taskLabels(tasks: CurrentTask[], threadId: string, threads: Thre
         ? origin
           ? 'Handoff from ' + origin
           : 'Delegated task'
-        : excerpt(request?.text || '') || request?.attachments?.[0]?.name || 'Attachment'
+        : run.approvalMessageId || run.boardTask
+          ? 'Approved task'
+          : run.routineId
+            ? 'Routine'
+            : excerpt(request?.text || '') || request?.attachments?.[0]?.name || 'Attachment'
     labels.set(run.id, { text })
     const key = Array.from(text.normalize()).slice(0, 24).join('')
     const ids = matches.get(key) ?? []

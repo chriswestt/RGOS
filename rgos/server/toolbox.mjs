@@ -671,7 +671,10 @@ async function routineCreate(deps, ctx, args) {
   const { title, paused } = input
   const result = await deps.routines.create(ctx, input)
   ctx.reach?.()
-  return done(result ?? { created: true }, `Created the routine ${quoted(title)}${paused ? ', paused' : ''}`)
+  return {
+    ...done(result ?? { created: true }, `Created the routine ${quoted(title)}${paused ? ', paused' : ''}`),
+    ...(result?.created && { routineChange: { kind: 'created', id: result.id, title } }),
+  }
 }
 
 function describeSchedule(input) {
@@ -1013,9 +1016,9 @@ const tools = [
   tool(
     'update_owner',
     'read',
-    'Send the owner a short message now, while you keep working. First call on any job that takes more than one quick look-up: say in one line what you are starting. Later only when something real happened: a result, a problem, a change of plan. Never filler, and never the final answer.',
+    'Send the owner a short message now, while you keep working. Skip this tool for routine management. For other jobs that take more than one quick look-up, first say in one line what you are starting. Later only when something real happened: a result, a problem, a change of plan. Never filler, and never the final answer.',
     object({ text: text(700, 'What a colleague would text. Plain, one or two sentences.') }, ['text']),
-    (deps, ctx) => !!deps.say && !!ctx.live,
+    (deps, ctx) => !!deps.say && !!ctx.live && !ctx.job?.quietLaunch,
     (deps, ctx, { text: words }) => {
       const problem = deps.say(ctx, words)
       return problem ? fail(problem, 'Did not send an update') : done('Sent. Keep working.', 'Sent an update')
@@ -1215,9 +1218,9 @@ const tools = [
     object({ id: text(100), paused: flag('true to pause, false to resume.') }, ['id', 'paused']),
     direct,
     async (deps, ctx, { id, paused }) => {
-      const result = await deps.routines.pause(ctx, id, paused)
+      const { routineChange, ...result } = (await deps.routines.pause(ctx, id, paused)) ?? { id, paused }
       ctx.reach?.()
-      return done(result ?? { id, paused }, paused ? 'Paused a routine' : 'Resumed a routine')
+      return { ...done(result, paused ? 'Paused a routine' : 'Resumed a routine'), routineChange }
     },
   ),
   tool(
@@ -1491,9 +1494,10 @@ export function createToolbox(deps) {
     const entry = table.get(name)
     const kind = entry?.kind ?? 'read'
     // Whatever a tool brings back, a saved key in it shows as its name.
-    const shape = ({ ok, content, summary, outcome }) => ({
+    const shape = ({ ok, content, summary, outcome, routineChange }) => ({
       ok,
       ...(outcome && { outcome }),
+      ...(routineChange && { routineChange }),
       content: clip(veil(typeof content === 'string' ? content : (JSON.stringify(content) ?? '')), contentLimit),
       summary: summary.length > summaryLimit ? summary.slice(0, summaryLimit - 1) + '…' : summary,
       kind,

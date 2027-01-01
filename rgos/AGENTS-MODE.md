@@ -43,7 +43,7 @@ A text turn hands work to a teammate only when the owner's own words say so. Oth
 | `routine_save` | act | Not helpers. Own routines by id. A teammate’s only when the owner’s words allow messaging it. Refused while the approvals switch is on |
 | `bot_create`, `bot_update` | act | Not helpers. An update keeps what it leaves out |
 | `bot_delete` | act | Not helpers. Only when the owner's message of this turn orders deleting that bot by name (`bot-orders.mjs`). Never itself |
-| `update_owner` | read | Only while the owner waits: not helpers, not routines |
+| `update_owner` | read | Only on interactive turns. Helpers, routines, board assignments and approval follow-ups work silently |
 | `chat_read` | read | The owner's chat with any teammate, any group chat (`chat`, by title), or older messages of this chat. `before` pages further back |
 | `secret_save` | act | Adds a key under a new name. Replaces a saved one only when the owner's own message says to |
 | `ask_teammate` | act | Not helpers |
@@ -177,7 +177,7 @@ By default bots act at once and report. These wait for a tap.
 2. A command that names a [gated key](VAULT.md#keys-in-bot-commands) does not run. The bot is told to call `request_approval` with the key names.
 3. The call saves a card on the reply: a one-line summary, details and key names. One card per reply. Text that looks like a key or password is refused.
 4. The bot ends its turn. **Approve** and **Dismiss** work once the reply has finished.
-5. **Approve** posts the fixed line "Approved." in the chat and starts one new turn for the bot that asked. That turn may use the named keys. The bot's own wording is never posted as yours.
+5. **Approve** starts one new turn for the bot that asked. That turn may use the named keys. The bot goes straight to work and reports the result. RGOS keeps the internal request with the card ID in its history so chat can omit the launch message.
 6. The grant is used up when that turn starts, even if the turn then fails. Ask again for another try.
 
 An `app_act` that spends money other than ad spend becomes a card by itself. [How spending is judged](CONNECTED-APPS.md#bots-act-in-your-apps).
@@ -186,7 +186,7 @@ So does a [press in the bots' browser](#money). Typing a gated key on a website 
 
 ### Using the Mac
 
-Websites and ordinary sign-ins are done in the bots' browser when it is connected. The Mac is for what only it can do. `mac_request` puts the task on a card. The tap sends "Use Noka to …" with that task in the chat, and the Mac run starts.
+Websites and ordinary sign-ins are done in the bots' browser when it is connected. The Mac is for what only it can do. `mac_request` puts the task on a card. A tap starts the Mac run with that exact task. RGOS keeps the “Use Noka to …” command internal.
 
 ### The approvals switch
 
@@ -265,6 +265,8 @@ If a model refuses or its reply cannot be read, the next model in the bot's orde
 If the owner takes a model away from a bot while it works, its tools refuse to run further.
 
 ## How a bot writes while it works
+
+Routines, board assignments and approval follow-ups skip progress messages and give the result in the final reply. A bot managing routines can use the routine tools directly. Each confirmed change shows the routine title under the answer, even if the owner later renames it. A step awaiting approval gets a receipt only once the change succeeds.
 
 The owner's December chats with the old team showed the difference he felt: those bots answered within a minute with one line about what they were starting, in about 7 of 10 jobs before the first tool, then sent short updates. `update_owner` gives a turn the same rhythm. Asked in words alone, ChatGPT wrote first in 1 of 13 turns, so the first tool call of a silent bot is held once and it is told to speak first. Each message is kept as an `agent_actions` row with tool `update`, shown as its own bubble above the answer, and left out of the list of steps. At most 12 per reply, 700 characters each, never with a key in it.
 

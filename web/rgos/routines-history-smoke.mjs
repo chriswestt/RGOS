@@ -102,8 +102,8 @@ async function seed() {
     lead,
     teammate: state.threads.find((t) => t.id === other.threadId).botIds[0],
     first: message(daily.history[4], true),
-    failed: message(daily.history[2], false),
-    paused: message(daily.history[1], false),
+    failed: message(daily.history[2], true),
+    paused: message(daily.history[1], true),
     single: message(single.history[0], true),
   }
 }
@@ -178,7 +178,8 @@ try {
       await expect(dialog).toHaveCount(0)
       await expect(page).toHaveURL(address + '#m-' + m.id)
       const row = page.locator('article[aria-current=location]')
-      await expect(row).toContainText(m.text)
+      if (m.status === 'paused') await expect(row.getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
+      else await expect(row).toContainText(m.text)
       await expect(row).toBeFocused()
       await expect(row).toBeInViewport()
       await expect(draft).toHaveValue(unsent)
@@ -219,16 +220,16 @@ try {
     await jump(btn('View reply', last), first)
     await open()
     await click(region.locator('summary'))
-    await jump(btn('View request', rows.nth(2)), failed)
+    await jump(btn('View status', rows.nth(2)), failed)
     await open()
     await click(btn('Edit ' + title))
     await click(dialog.locator('summary'))
     const promptBox = dialog.getByRole('textbox', { name: 'Message', exact: true })
     await promptBox.fill('Unsaved instructions')
-    const openRequest = btn('View request').first()
-    await expect(openRequest).toBeDisabled()
+    const openStatus = btn('View status').first()
+    await expect(openStatus).toBeDisabled()
     await promptBox.fill(prompt)
-    await jump(openRequest, paused)
+    await jump(openStatus, paused)
     await open()
     await click(btn('View ' + onceTitle))
     await click(dialog.locator('summary'))
@@ -240,7 +241,7 @@ try {
     await page.close()
   }
   console.log(
-    'PASS  Routine history after restart, local timestamps, skipped and failed states, exact reply and request links, one-time schedules and draft safety in ' +
+    'PASS  Routine history after restart, local timestamps, skipped and failed states, exact reply and status links, one-time schedules and draft safety in ' +
       (wk ? 'WebKit' : 'Chrome'),
   )
 } finally {

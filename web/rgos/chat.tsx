@@ -89,6 +89,7 @@ import {
 import { askedIn, hasSecret, keyLines } from '../../rgos/server/secret-text.mjs'
 import { chatSecret, plainWord } from './brand/secret-text.mjs'
 import { chatTimeline, showWaiting } from './brand/chat-timeline'
+import { isBackgroundRun } from './background'
 import { ApprovalCard } from './agent-approval-card'
 import { PostizCard } from './postiz-card'
 import { UsingComputer } from './own-computer'
@@ -297,6 +298,19 @@ function labelDate(time: number) {
 function clock(time: number) {
   return formats.hour.format(time)
 }
+function RoutineLabel({ label, title }: { label: string; title?: string }) {
+  return (
+    <small className="routine-label">
+      <span>{label}</span>
+      {title && (
+        <>
+          <Clock3 size={12} aria-hidden="true" />
+          <bdi>{title}</bdi>
+        </>
+      )}
+    </small>
+  )
+}
 function download(thread: Thread, rows: Message[], bots: Bot[]) {
   const content = rows
     .filter((m) => m.status !== 'working')
@@ -409,6 +423,7 @@ function ChatView({
   showFound,
   importMemory,
   state,
+  taskState,
   thread,
   focus,
   action: post,
@@ -433,6 +448,7 @@ function ChatView({
 }: {
   showFound?: (focus?: MessageFocus) => void
   state: Snapshot
+  taskState: Snapshot
   thread: Thread
   focus?: MessageFocus
   action: Action
@@ -457,9 +473,10 @@ function ChatView({
   settings: (page?: 'Vault') => void
 }) {
   const detailsOpen = !!detailsTab
-  const latestState = useRef(state)
+  // Stop needs the original job markers, even when the chat hides a background turn.
+  const latestState = useRef(taskState)
   useLayoutEffect(() => {
-    latestState.current = state
+    latestState.current = taskState
   })
   // Every Stop in this chat goes through here: waiting messages stop first.
   const action = useCallback<Action>(
@@ -1758,8 +1775,8 @@ function ChatView({
   }
   const [tasksOpen, showTasks] = useState(false)
   const currentTasks = useMemo(
-    () => taskIndex(state.runs, state.messages).get(thread.id),
-    [state.runs, state.messages, thread.id],
+    () => taskIndex(taskState.runs, taskState.messages).get(thread.id),
+    [taskState.runs, taskState.messages, thread.id],
   )
   const singleTask =
     currentTasks &&
@@ -2727,6 +2744,7 @@ function ChatView({
             <TaskActivity
               key={viewed.id}
               state={state}
+              taskMessages={taskState.messages}
               run={viewed}
               action={action}
               edit={detail?.edit}
@@ -3164,9 +3182,10 @@ function ChatView({
                   : (m.provider ?? (summary ? plan?.writer : plan?.answers.find((a) => a.id === m.id)?.model))
                 const fresh = __BRANDED__ && m.id === unseen
                 const dated = __BRANDED__ ? opensBlock(m, before) : separate
-                // A quick first note and the answer after it belong together.
+                // A routine receipt separates this reply from the next one.
                 const near = (a: Message, b: Message) =>
-                  b.createdAt - a.createdAt < 180000 || (__BRANDED__ && a.runId === b.runId && !opensBlock(b, a))
+                  !a.routineResult && !a.routineChanges?.length && !b.routineResult &&
+                  (b.createdAt - a.createdAt < 180000 || (__BRANDED__ && a.runId === b.runId && !opensBlock(b, a)))
                 const cont = before?.botId === m.botId && !separate && !fresh && near(before, m)
                 const leads =
                   !!next &&
@@ -3395,26 +3414,6 @@ function ChatView({
                           </button>
                         )}
                         {!__BRANDED__ && quoted && quote(quoted, false, m.quoteRange, m.runId)}
-                        {own && run?.boardTask && (
-                          <div className="recall-status project-receipt">
-                            <ListChecks size={14} />
-                            <button onClick={() => setTool('tasks')}>Team tasks</button>
-                            <span>
-                              {run.boardTask.sync === 'synced'
-                                ? run.status === 'done'
-                                  ? 'Sent for review'
-                                  : 'Marked blocked'
-                                : run.boardTask.sync === 'check' ||
-                                    ['done', 'stopped', 'error'].includes(run.status)
-                                  ? 'Check task status'
-                                  : run.status === 'paused'
-                                    ? 'Paused'
-                                    : run.boardTask.started
-                                      ? 'Working'
-                                      : 'Checking assignment'}
-                            </span>
-                          </div>
-                        )}
                         {run?.visual && m.attachments?.length ? (
                           <div className="recall-status">
                             <ScanEye size={14} />
@@ -3708,6 +3707,35 @@ function ChatView({
                     {!own && m.postiz && <PostizCard message={m} action={action} />}
                     {!own && m.approval && <ApprovalCard message={m} action={action} />}
                     {!own && !typing && !!m.steps?.length && <ToolSteps steps={m.steps} />}
+                    {!own && !typing && m.routineChanges?.map((change, i) => (
+                      <RoutineLabel
+                        key={i}
+                        label={change.kind === 'created' ? 'Created routine' : 'Updated routine'}
+                        title={change.title}
+                      />
+                    ))}
+                    {m.routineResult && (
+                      <RoutineLabel
+                        label="Ran routine"
+                        title={state.routines?.find((r) => r.id === run?.routineId)?.title}
+                      />
+                    )}
+                    {!own && run?.boardTask && run.threadId === thread.id &&
+                      run.status !== 'working' && lastInRun.get(m.runId) === m.id && (
+                        <div className="recall-status project-receipt">
+                          <ListChecks size={14} />
+                          <button onClick={() => setTool('tasks')}>Team tasks</button>
+                          <span>
+                            {run.boardTask.sync === 'synced'
+                              ? run.status === 'done'
+                                ? 'Sent for review'
+                                : 'Marked blocked'
+                              : run.status === 'paused' && run.boardTask.sync !== 'check'
+                                ? 'Paused'
+                                : 'Check task status'}
+                          </span>
+                        </div>
+                      )}
                     {!sent && stuck && <Unsent again={sendWaiting} remove={() => {
                       discard(waiting?.files)
                       release()
@@ -4029,7 +4057,7 @@ function ChatView({
                           <History /> Chat memory sources
                         </Menu.Item>
                       )}
-                    {requests.has(m.runId) && !runs.get(m.runId)?.importedNote && (
+                    {(requests.has(m.runId) || isBackgroundRun(runs.get(m.runId))) && !runs.get(m.runId)?.importedNote && (
                       <Menu.Item onClick={() => inspect({ id: m.runId })}>
                         <Activity />
                         Task activity

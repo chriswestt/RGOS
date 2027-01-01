@@ -172,7 +172,7 @@ function when(time: number, timezone: string) {
   }
 }
 
-type Destination = { request?: string; answer?: string; started: number }
+type Destination = { answer?: string; started: number }
 type HistoryProps = { targets: Map<string, Destination>; jump: (id: string) => void }
 
 // Only link to the original run in the routine's chat.
@@ -192,13 +192,10 @@ function messageTargets(state: Snapshot, thread: Thread) {
     if (row.threadId !== threadId) continue
     const target = results.get(row.runId)
     if (!target) continue
-    if (!row.botId) target.request ??= row.id
-    else if (row.botId === botIds[0]) {
-      // A teammate's assignment can appear after the bot's own reply. The
-      // server marks it, so a real answer that opens with a mention still counts.
-      if (!row.text.trim() || row.handoffTo || (row.between && row.text.startsWith('@'))) continue
-      if (!target.answer || row.status === 'done') target.answer = row.id
-    }
+    // Jump only to visible replies and interruptions. Launch instructions
+    // are available in the routine editor and no longer have a chat bubble.
+    if (row.botId !== botIds[0] || row.status === 'working' || row.handoffTo || row.handoffFrom) continue
+    if (!target.answer || row.routineResult || row.status !== 'done') target.answer = row.id
   }
   return results
 }
@@ -226,8 +223,7 @@ function History({ routine, targets, jump, locked }: HistoryProps & { routine: R
       <ol aria-label={'Recent runs for ' + routine.title}>
         {routine.history.map((entry) => {
           const target = entry.runId && targets.get(entry.runId)
-          const reply = entry.status === 'done' && target && target.answer
-          const id = reply || (target && target.request)
+          const id = target && target.answer
           const start = target && target.started
           return (
             <li key={entry.runId ?? entry.at} data-state={entry.status}>
@@ -248,7 +244,7 @@ function History({ routine, targets, jump, locked }: HistoryProps & { routine: R
                   onClick={() => jump(id)}
                   aria-description={localStamp.format(entry.at)}
                 >
-                  {reply ? 'View reply' : 'View request'}
+                  {entry.status === 'done' ? 'View reply' : 'View status'}
                   <ArrowUpRight size={14} />
                 </button>
               )}
@@ -554,7 +550,7 @@ function RoutineEditor({
           </div>
           {from?.saved && <p className="rp-note">Scheduling replaces this draft. Nothing sends now.</p>}
           <p className="rp-note">
-            Replies appear in this chat. Keep your host online. A message more than an hour late is skipped.
+            Runs in the background. Results appear in this chat. Keep your host online. A message more than an hour late is skipped.
           </p>
           {current?.paused && <p className="rp-note">This routine stays paused after you save.</p>}
         </div>
@@ -849,7 +845,7 @@ export default function Routines({
         {error && <div role="alert">{error}</div>}
         {accepted && (
           <p className="rp-note" role="status">
-            Sent to {bot.name}. Check Run history for the result.
+            Started in the background. You’ll see the result in chat.
           </p>
         )}
         {items.map((r) => (

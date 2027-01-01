@@ -146,7 +146,9 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     }
     const plans = comparisons.transcript(ids)
     const runs = many(
-      `SELECT r.id,r.threadId,r.status,r.createdAt,h.routineId,x.sync AS boardSync,x.started AS boardStarted,
+      `SELECT r.id,r.threadId,r.status,r.createdAt,x.sync AS boardSync,x.started AS boardStarted,
+        COALESCE(h.routineId,json_extract(tap.value,'$.routineId')) AS routineId,
+        json_extract(tap.value,'$.messageId') AS approvalMessageId,
         r.id IN (SELECT runId FROM run_images) AS visual,
         r.id IN (SELECT runId FROM import_permissions) AS importedNote,
         r.id IN (SELECT runId FROM specialist_reviews) AS specialistReview,
@@ -155,6 +157,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
         r.id IN (SELECT runId FROM effective_exclusions) AS blocked
       FROM runs r JOIN threads th ON th.id=r.threadId AND th.members<>'[]' LEFT JOIN board_runs x ON x.runId=r.id
       LEFT JOIN routine_history h ON h.requestId=r.requestId AND h.reason IS NULL
+      LEFT JOIN agent_settings tap ON tap.name='approval:' || r.requestId AND json_valid(tap.value)
       LEFT JOIN recall_exclusions e ON e.runId=r.id LEFT JOIN run_edits v ON v.runId=r.id
       ${ids ? 'WHERE r.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY r.rowid`,
       ...params,
@@ -215,6 +218,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
       runs: runs.map(
         ({
           routineId,
+          approvalMessageId,
           boardSync,
           boardStarted,
           excluded,
@@ -228,6 +232,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           ...run
         }) => ({
           ...(routineId ? { routineId } : {}),
+          ...(approvalMessageId ? { approvalMessageId } : {}),
           ...(boardSync ? { boardTask: { sync: boardSync, started: !!boardStarted } } : {}),
           ...run,
           // A message a turn holds is no second task. Its one reply is that turn's.

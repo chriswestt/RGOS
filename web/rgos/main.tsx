@@ -58,6 +58,7 @@ import type { PageSession } from './page-model'
 import { useDraftBook, clearOnSignOut } from './draft-book'
 import { createLimit, createSeats, dropped, grace, noteSignOut } from './brand/reconnect'
 import { useUnread } from './unread'
+import { visibleChatState } from './background'
 import {
   HiddenChats,
   RosterList,
@@ -494,7 +495,8 @@ function Welcome({
   )
 }
 
-function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise<void> }) {
+function Workspace({ state: raw, refresh }: { state: Snapshot; refresh: () => Promise<void> }) {
+  const state = useMemo(() => visibleChatState(raw), [raw])
   const [current, setCurrent] = useState(route)
   const [launch] = useState(() => new URLSearchParams(location.search).get('connect'))
   const [modal, show] = useState<Modal | undefined>(launch ? 'connections' : undefined)
@@ -538,7 +540,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   )
   const workspace = useRef<HTMLDivElement>(null)
   const closing = useRef(false)
-  useUpdateGuard({ threadId: thread?.id, messages: state.messages, modal: !!modal || !!botPage, drafts, canvases, pageSessions })
+  useUpdateGuard({ threadId: thread?.id, messages: raw.messages, modal: !!modal || !!botPage, drafts, canvases, pageSessions })
   const agent = state.bots.find((b) => b.id === thread?.botIds[0])
   const editingBot = state.bots.find((b) => b.id === editor?.id)
   useEffect(() => {
@@ -554,7 +556,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
   // The list never quotes what one bot told another. A problem still shows.
   for (const m of state.messages)
     if (!notes?.has(m.id) && !(__BRANDED__ && aside(m) && m.status === 'done')) last.set(m.threadId, m)
-  const unread = useRosterUnread(useUnread(state, thread?.id), thread?.id)
+  const unread = useRosterUnread(useUnread(raw, thread?.id), thread?.id)
   const filter = useRosterFilter(state, roster, unread, last, phone)
   const [settingsPage, setSettingsPage] = useState<'Usage' | 'Account' | 'Vault'>()
   useTheme(agent, thread)
@@ -572,7 +574,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     if (__BRANDED__ && thread?.id) write(lastChatKey, thread.id)
   }, [thread?.id])
   // Apply queued taps after pinning so the initial thread cannot erase a message link.
-  useTaskAlerts(state, (id, messageId) => {
+  useTaskAlerts(raw, (id, messageId) => {
     const focus = messageId ? { id: messageId } : undefined
     const known = state.threads.some((t) => t.id === id)
     if (!known || (messageId && !state.messages.some((m) => m.threadId === id && m.id === messageId)))
@@ -934,6 +936,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           )}
           {thread && (
             <Chat
+              taskState={raw}
               state={state}
               thread={thread}
               key={thread.id}
@@ -1037,7 +1040,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
             thread={thread}
             action={action}
             drafts={drafts}
-            state={state}
+            state={raw}
             close={close}
             edit={edit}
             connect={connect}

@@ -34,6 +34,7 @@ export type Thread = {
 type State = 'working' | 'paused' | 'error' | 'done' | 'stopped'
 export type Comparison = { models: Model[]; writer?: Model }
 export type Run = {
+  approvalMessageId?: string
   routineId?: string
   alertTargets?: { botId?: string; messageId?: string }[]
   boardTask?: { sync: 'pending' | 'synced' | 'check'; started: boolean }
@@ -95,6 +96,9 @@ export type QuestionCard = {
   hints?: Record<number, { description?: string; recommended?: boolean; danger?: boolean }>
 }
 export type Message = {
+  /** Display only, on the final reply of a background routine. */
+  routineResult?: true
+  routineChanges?: { kind: 'created' | 'updated'; title: string; id?: string }[]
   handoffFrom?: string
   handoffTo?: string
   /** Two bots talking in private: who asked, and who was asked. */

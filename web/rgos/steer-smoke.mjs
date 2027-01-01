@@ -116,6 +116,25 @@ try {
   const says = line.getByRole('status')
   const cancel = line.getByRole('button', { name: 'Cancel this message' })
   await expect(says).toHaveText('Nova will see this at its next step')
+  // The highlight must keep its phase when only the label or count changes.
+  const highlight = activity.locator('.task-words')
+  working.progress.doing = 'Working'
+  move('waiting')
+  await expect(highlight).toHaveText('Working')
+  await expect.poll(() => highlight.evaluate((el) => getComputedStyle(el).animationName)).toBe('task-sweep')
+  const sweep = await highlight.evaluateHandle((el) => el.getAnimations()[0])
+  working.progress.doing = 'Preparing an answer'
+  working.progress.steps = 2
+  move('waiting')
+  await expect(highlight).toContainText('Preparing an answer')
+  expect(await highlight.evaluate((el, before) => el.getAnimations()[0] === before, sweep)).toBe(true)
+  await sweep.dispose()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(() => highlight.evaluate((el) => el.getAnimations().length)).toBe(0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  delete working.progress.doing
+  delete working.progress.steps
+  move('waiting')
   const original = states.waiting
   const stops = () => actions.filter((a) => a.type === 'stop').map((a) => a.runId)
   const reset = async () => {

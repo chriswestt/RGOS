@@ -162,7 +162,7 @@ try {
     await expect.poll(() => calls.length).toBe(initial + 1)
     await press(run)
     await expect(dialog).toHaveAccessibleName('Routines')
-    await expect(dialog.getByRole('status')).toContainText('Sent to ' + name)
+    await expect(dialog.getByRole('status')).toContainText('Started in the background.')
     assert.equal(requests.length, 2)
     assert.deepEqual(requests[0], requests[1])
     assert.deepEqual(calls[initial].order, ['claude'])

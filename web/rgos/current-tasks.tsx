@@ -1,5 +1,6 @@
 import { Activity, ArrowUpRight, ChevronRight, Clock3, Pause } from 'lucide-react'
 import type { Snapshot, Thread } from './client'
+import { isBackgroundRun } from './background'
 import { Avatar } from './marks'
 import { progressCopy } from './progress'
 import { Panel } from './panels'
@@ -54,7 +55,8 @@ export function CurrentTasks({
     const { text, number } = labels!.get(run.id)!
     const label = number ? text + ' · #' + number : text
     const bot = state.bots.find((item) => item.id === marker?.botId)
-    const anchor = marker ?? request
+    const target = marker ?? request
+    const anchor = target && state.messages.find((m) => m.id === target.id)
     const go = marker?.status === 'paused' ? 'Show paused message' : 'Show message'
     const time = clock.format(run.createdAt)
     const routes = run.visual ? [run.imageProvider ?? ('chatgpt' as const)] : bot?.order
@@ -68,7 +70,7 @@ export function CurrentTasks({
           : marker?.progress
             ? progressCopy(marker.progress)
             : !marker && run.status === 'working' && !run.queued
-              ? 'Waiting for other bots'
+              ? (isBackgroundRun(run) ? 'Running in background' : 'Waiting for other bots')
               : (bot?.name ?? thread.title)
     return (
       <div key={run.id} className="ct-row">

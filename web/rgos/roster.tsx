@@ -28,6 +28,7 @@ import type { Message, Snapshot, Thread } from './client'
 import { botColor, initials, Portrait } from './marks'
 import { Panel } from './panels'
 import { taskIndex } from './task-index'
+import { isBackgroundRun } from './background'
 import { SectionsDialog, shift, useSections, type SectionDialog } from './sections'
 import { plainText } from './writing-tools'
 import { clearThreadUnread, markThreadUnread, useChatPress } from './roster-support'
@@ -108,7 +109,12 @@ type Roster = ReturnType<typeof useRoster>
 
 function useOngoing({ runs, messages, threads }: Snapshot) {
   return useMemo(() => {
-    const index = taskIndex(runs, messages)
+    // Work hidden from the chat should not ring the sidebar avatar either.
+    const visible = new Set(messages.filter((m) => m.botId && m.status === 'working').map((m) => m.runId))
+    const index = taskIndex(
+      runs.filter((r) => r.status === 'paused' || (visible.has(r.id) && !isBackgroundRun(r))),
+      messages,
+    )
     // A question or a sign-in page there waits for the owner.
     const asking = new Set(threads.filter((t) => t.approvals?.length || t.signIns?.length).map((t) => t.id))
     return (id: string) => {

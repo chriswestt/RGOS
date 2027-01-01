@@ -10,7 +10,7 @@ For example, a new order can prompt a bot to flag missing details in your chat. 
 4. Copy **Webhook URL**. Choose **Create key**, confirm and put the key in the sender’s secret store. A paired phone cannot view or issue keys. Closing the panel hides the key. **Replace key** immediately invalidates the old one.
 5. Send one harmless example. Check **History** and the bot’s reply before leaving the routine on. **Pause** blocks new runs. **Remove webhook** retires the key and leaves previous messages in chat.
 
-The prompt includes the bot name, your instructions and the incoming event. RGOS treats the event as untrusted text, skips memory lookup, excludes the exchange from recall by default and accepts only a text response. It cannot use that response to delegate work, execute actions or start more steps. Event text is visible in the chat and sent to the approved model. Choose fields carefully. Credential filters cannot catch every secret.
+The prompt includes the bot name, your instructions and the incoming event. RGOS treats the event as untrusted text, skips memory lookup, excludes the exchange from recall by default and accepts only a text response. It cannot use that response to delegate work, execute actions or start more steps. The approved model receives the event text. Chat shows the result and the routine name. Choose fields carefully. Credential filters cannot catch every secret.
 
 ## Receive events through Composio
 
