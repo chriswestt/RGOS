@@ -235,6 +235,42 @@ try {
     await expect.poll(() => log.includes('DELETE')).toBe(true)
   }
   next = () => undefined
+  // Small and big together: one part fails, then he cancels. What the server
+  // already has is not sent again.
+  const posts = []
+  await page.route('**/api/attachments', (route) => {
+    const name = decodeURIComponent(route.request().headers()['x-rgos-name'])
+    posts.push(name)
+    const file = { id: randomUUID(), name, type: 'text/plain', size: 5 }
+    files.set(file.id, { ...file })
+    return route.fulfill({ status: 201, json: file })
+  })
+  const notes = ['one.txt', 'two.txt'].map((name) => made(name, 5, Buffer.from('notes')))
+  const had = sentFiles()
+  uploads.clear()
+  let failing = 'refused',
+    open
+  const hung = new Promise((resolve) => (open = resolve))
+  next = async (part) => {
+    if (part !== 2) return
+    if (failing === 'refused') return [413, { message: 'Too big, stop.' }]
+    if (failing === 'cancelled') await hung
+  }
+  await picker.setInputFiles([notes[0], big, notes[1]])
+  await send.click()
+  await expect(page.getByText('Too big, stop.').first()).toBeVisible()
+  await expect(remove).toBeVisible()
+  failing = 'cancelled'
+  await send.click()
+  await page.getByRole('button', { name: 'Cancel upload of big.bin' }).click()
+  await expect(page.getByText('Upload cancelled.').first()).toBeVisible()
+  await expect(remove).toBeVisible()
+  open()
+  failing = ''
+  await send.click()
+  await expect.poll(() => sentFiles(), { timeout: 30000 }).toBe(had + 3)
+  expect(posts.sort()).toEqual(['one.txt', 'two.txt'])
+
   await picker.setInputFiles(made('over.bin', 4 * 1024 * MIB + 1))
   await expect(page.getByText('Choose files up to 4 GB each.')).toBeVisible()
   await picker.setInputFiles(['a', 'b', 'c'].map((name) => made(name + '.bin', 3 * 1024 * MIB)))
@@ -255,7 +291,7 @@ try {
   // A sent file over 100 MB: not in backups, deleted after one confirm.
   await picker.setInputFiles(join(directory, 'huge.bin'))
   await send.click()
-  await expect.poll(() => sentFiles(), { timeout: 60000 }).toBe(3)
+  await expect.poll(() => sentFiles(), { timeout: 60000 }).toBe(had + 4)
   await page.getByRole('button', { name: 'Open huge.bin in chat files' }).click()
   const dialog = page.getByRole('dialog', { name: 'Chat files' })
   await expect(dialog.getByText('Not in backups')).toBeVisible()

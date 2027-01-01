@@ -110,15 +110,15 @@ async function upload(
     const big = item.file.size > smallFile
     try {
       // A lost-response send may already own the upload. Only reuse a
-      // completed file when replaying the exact same request ID, or a big one
-      // from a try that never got as far as sending.
-      if (!item.uploaded || (item.uploadedFor !== requestId && !(big && item.uploadedFor === ''))) {
+      // completed file when replaying the exact same request ID, or when its
+      // try never got as far as sending.
+      const unsent = !item.uploaded || item.uploadedFor === ''
+      if (!item.uploaded || (item.uploadedFor !== requestId && item.uploadedFor !== '')) {
         if (big) item.uploaded = await uploadBig(item.file, csrf, stop.signal)
         else {
           const response = await fetch('/api/attachments', {
             method: 'POST',
             redirect: 'error',
-            signal: stop.signal,
             headers: {
               'X-CSRF-Token': csrf,
               'Content-Type': item.file.type || 'application/octet-stream',
@@ -131,12 +131,12 @@ async function upload(
           item.uploaded = result as Attachment
         }
         fresh.push(item)
-      }
+      } else if (unsent) fresh.push(item)
       item.uploadedFor = requestId
       ids[index] = item.uploaded.id
       onProgress?.(++done, files.length)
     } catch (e) {
-      if (stop.signal.aborted) return
+      if (error) return
       const reason = e instanceof Error ? e.message : 'Could not upload the file.'
       error = Error(files.length > 1 ? 'File ' + (index + 1) + ' of ' + files.length + ' · ' + reason : reason)
       stop.abort()
@@ -147,9 +147,11 @@ async function upload(
   const small = indexes.filter((i) => files[i].file.size <= smallFile)
   const large = indexes.filter((i) => files[i].file.size > smallFile)
   async function worker(queue: number[]) {
-    while (queue.length && !stop.signal.aborted) await one(queue.shift()!)
+    while (queue.length && !error) await one(queue.shift()!)
   }
-  // Wait for the aborted siblings to settle before offering a retry.
+  // Wait for the others to settle before offering a retry. A small file that
+  // is on its way finishes, so it is kept and never sent twice. A big one
+  // stops and goes on later from where it was.
   await Promise.all([
     ...Array.from({ length: Math.min(3, small.length) }, () => worker(small)),
     worker(large),
