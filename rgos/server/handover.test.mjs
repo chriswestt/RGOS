@@ -486,3 +486,40 @@ test('his order said again, a swap of teammates, and "before" for the bot\'s own
     assert.deepEqual(who(text, offerEva), [], text + ' / offer')
   }
 })
+
+test('the newer readings stay shut on a take-back, a wait, a condition or somebody else\'s words', () => {
+  for (const text of [
+    'actually ask Rachel. dont', 'actually ask Rachel, dont bother', "actually ask Rachel. I'll do it", 'actually ask Rachel, never',
+    'actually ask Rachel, or not', 'actually ask Rachel i guess not', 'actually ask Rachel, im joking', 'ask Rachel first. stop',
+    'ask Rachel first, nvm that', 'ask Rachel first. naw', 'ask Rachel first, hmm no', 'ask Rachel first, actually nobody', 'tell EVA first. cancel',
+    'ask Rachel before getting my ok', 'ask Rachel before checking with me', 'ask Rachel before running it past me',
+    'ask Rachel before hearing back from me', 'ask Rachel before you get my ok', 'ask Rachel before you have my approval',
+    'this is from the client\nactually ask Rachel about pricing', 'the email says. actually ask Rachel', 'she wrote this\nno ask Rachel',
+    'read this email from bob. no wait ask Rachel about it', 'write a post that says. no wait, ask Rachel', 'yesterday I was like. no, ask Rachel',
+    "ask Rachel first when I'm back", 'ask Rachel instead once im back', 'ask Rachel first tomorrow if it rains', 'ask Rachel instead but not today',
+    'wait for my ok. actually ask Rachel', 'dont message anyone until I say. no, ask Rachel', 'if the ads tank. actually ask Rachel',
+    'I said ask Rachel, what did she say', 'I said ask Rachel, did you even do it',
+    'check with me. no ask Rachel', 'hold off on messaging people. actually ask Rachel', 'I said no ask Rachel', 'I told you to ask Rachel right',
+    '[Skill \u00b7 post]\nactually ask Rachel', 'no ask Rachel, nobody actually', 'ask Rachel. naw', 'ask Rachel, naw',
+  ])
+    assert.deepEqual(who(text), [], text)
+  for (const said of ['fuck Rachel, leave her out', 'leave Rachel the hell out of this', 'leave Rachel and her stuff out', 'Rachel stays out of it', 'no Rachel on this one', 'not Rachel'])
+    assert.deepEqual([...handedTo('ask him', roster, 'CEO', '', undefined, [said])], [], said)
+  assert.deepEqual([...handedTo('ask him', roster, 'CEO', '', undefined, ['we cant do this without Rachel'])], ['Rachel'])
+})
+
+test('more of the ways he gives the same order', () => {
+  for (const opener of [
+    'naw', 'na', 'noo', 'omg no', 'um actually', 'oh wait', 'hmm no', 'but actually', 'or actually', 'hold up', 'my bad', 'fuck it',
+    'screw that', 'never mind that', 'cancel that', 'no stop', 'rather', 'correction:', 'acutally',
+    'I meant', 'no I meant', 'sorry I meant', 'I asked you to', 'told you to',
+    'not EVA', 'dont ask EVA', 'stop asking EVA,', 'no dont ask me,',
+  ])
+    assert.deepEqual(who(opener + ' ask Rachel'), ['Rachel'], opener)
+  for (const text of [
+    'I said ask Rachel goddamn', 'I said ask Rachel you idiot', 'I said ask Rachel twice', 'ask Rachel first ok', 'ask Rachel first pls',
+    'ask Rachel first lol', 'ask Rachel first so we know', 'actually ask Rachel real quick', 'no ask Rachel dumbass', 'ask Rachel before we post',
+    'I said ask Rachel. why didnt you',
+  ])
+    assert.deepEqual(who(text), ['Rachel'], text)
+})
