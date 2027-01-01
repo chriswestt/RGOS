@@ -107,9 +107,13 @@ try {
   await selection.evaluate((el, [a, b]) => el.setSelectionRange(a, b), [start + 5, start + part.length - 1])
   const excerpt = part.slice(5, -1)
   await expect(picker.getByRole('status')).toContainText(excerpt)
+  // The whole sentence holds the excerpt too, so wait for it to give way.
+  await expect(picker.getByRole('status')).not.toContainText(part)
   await btn('Quote selection').tap()
   await expect(reply).toContainText('“' + excerpt + '”')
   await expect(page.getByText('Draft saved on this device', { exact: true })).toBeVisible()
+  // That line can still speak for the draft before this change.
+  await page.waitForTimeout(1500)
   await page.reload()
   await expect(reply).toContainText('“' + excerpt + '”')
   await capture('restored')
@@ -119,7 +123,7 @@ try {
   assert.deepEqual(sends[0].quoteRange, [start + 5, start + part.length - 1])
   assert.equal(sends[0].replyTo, answer.id)
   await page.reload()
-  const ref = btn('Jump to quoted message from Niko', article.nth(2))
+  const ref = btn('Jump to quoted message from Niko', article.nth(2).locator('xpath=..'))
   await expect(ref).toContainText('“' + excerpt + '”')
   await ref.tap()
   await expect(page).toHaveURL(url + '#m-' + answer.id)
