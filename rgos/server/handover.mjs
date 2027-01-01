@@ -87,7 +87,7 @@ const toThem = set("i i'm i'll i've im we we're we'll he she it it's they don't 
 const others = set('you she he they it the her')
 function topic(list, at, tells) {
   const [word, then] = [list[at], list[at + 1]]
-  if (topics.has(word)) return true
+  if (topics.has(word) || wonders(list.slice(at, at + 3))) return true
   // A last "stop" or "dont" is no message to anyone.
   if (works.has(word)) return then !== undefined
   if (word === 'not') return then === 'to'
@@ -97,25 +97,51 @@ function topic(list, at, tells) {
 // A wait he must lift is still his, however far into the message it sits: "… once
 // you hear from me", "… when I tell you", "… ill do it". "When she's back" is hers.
 const holding = set('if when once until unless after')
-const leave = set('ok okay approval yes go')
 const waiters = set("i i've ive i'm im i'll we we've we're we'll")
 const asking = set("what what's whats how whether why who where")
-const heard = phrases('you hear from me|you hear back from me|hear back from me')
-const signed = phrases('approves|signs off|says so|gives the ok|gives the okay|gives an ok|gives the go ahead|gives the green light')
 const mineNow = phrases("ill do it|i'll do it|i got it|ima do it|imma do it|or don't")
 const idle = set('lol bro man dude haha')
+// A wait on his signal: a waiting word, then within the clause his ok, his word
+// or somebody's say-so. "When I'm back" and "after my call with Dan" are only
+// when, and "not to post until friday" is what the teammate is told.
+const waiting = phrases('if|when|once|until|till|after|unless|as soon as|the moment|not before')
+const first = set("i i've ive i'm im i'll ill we we've we're we'll me my our us")
+const signals = phrases(
+  'ok|okay|oks|okays|okayed|k|go|go-ahead|green light|greenlight|thumbs up|nod|blessing|yes|word|say|said|say-so|sign-off|signoff|sign off|signed off|' +
+    'approval|approve|approved|permission|confirm|confirmed|confirmation|review|reviewed|check|checked|look|looked|decide|decided|decision|' +
+    'tell|told|text|texted|ping|pinged|message|messaged|call|called|let you know|get back to|got back to|hear from|heard from|hear back|reply|replied|answer|answered|talk|talked',
+)
+const fromHim = phrases(
+  "you get my|you have my|you got my|you hear my|you've got my|you get it from me|you hear from me|you hear back from me|you get word from me|hear back from me",
+)
+const saySo = phrases(
+  "says ok|says okay|says yes|says so|says go|say ok|say yes|say so|approves|approve|signs off|sign off|agrees|agree|confirms|greenlights|oks it|" +
+    "gives the go-ahead|gives the go ahead|gives the ok|gives the okay|gives an ok|gives the green light|gives a thumbs up|is fine with|is ok with|is okay with|is good with",
+)
+function onHisSignal(list) {
+  return list.some((_, i) => {
+    const length = take(list, i, waiting)
+    if (!length) return false
+    const comma = list.indexOf(',', i + length)
+    const clause = list.slice(i + length, comma < 0 ? list.length : comma)
+    const signal = clause.some((word, j) => {
+      const said = take(clause, j, signals)
+      // "My call with Dan" is on his calendar, and "go to" is a trip.
+      return said > 0 && !(word === 'call' && clause[j + 1] === 'with') && !(word === 'go' && clause[j + 1] === 'to')
+    })
+    return (signal && clause.some((word) => first.has(word))) || clause.some((_, j) => take(clause, j, fromHim) || take(clause, j, saySo))
+  })
+}
+// "Ask Bea if I should …" is the question itself.
+const wonders = (list) => list[0] === 'if' && ['i', 'we'].includes(list[1]) && ['should', 'can', 'could', 'need'].includes(list[2])
 function held(content) {
   let end = content.length
   while (end && idle.has(content[end - 1])) end--
   // "Tell Bea I got it" is the message itself. After something else it is him taking the job back.
   if (mineNow.some((phrase) => end > phrase.length && starts(content, end - phrase.length, phrase))) return true
-  // "Ask her what happens if I cancel" puts the condition in the question.
-  const question = asking.has(content[0])
-  let waiting = false
-  return content.some((word, i) => {
-    waiting ||= holding.has(word)
-    return take(content, i, heard) > 0 || (holding.has(word) && content[i + 1] === 'my' && leave.has(content[i + 2])) || (waiting && take(content, i, signed) > 0) || (!question && holding.has(word) && waiters.has(content[i + 1]))
-  })
+  // "To call me when I'm back" and "what happens if I cancel" are hers to read.
+  if (wonders(content) || asking.has(content[0]) || content[0] === 'to' || content[0] === 'not') return false
+  return content.some((word, i) => holding.has(word) && waiters.has(content[i + 1]))
 }
 const tails = phrases(
   ",|ok|okay|pls|plz|please|lol|lmao|haha|thanks|thank you|thx|ty|now|right now|right away|rn|asap|today|tonight|tomorrow|already|again|too|also|as well|thing|real quick|quick|quickly|" +
@@ -159,15 +185,20 @@ function stands(list, at, tells) {
 const chatter = set("no nope nah naw wait actually ok okay yes yeah forget that it never mind nevermind nvm scratch cancel stop hold on up shit fuck fucking bro man dude wtf ugh omg um oh hmm just lol damn goddamn sorry my bad i changed , what did say")
 const complaints = set('useless wrong behind slow broken dumb stupid sucks terrible worthless late')
 // Words that point at a text he has in front of him, not at the bot.
-const shown = set('this here from what sent sends read reading listen words text email')
+const shown = phrases(
+  "this text|this email|this message|this post|this dm|this note|this from|this is from|this is what|this is a|this came|got this|got a|here's|heres|here is|" +
+    'pasting|pasted|from|sends|sent|read|reading|listen|words|text|email',
+)
+const quoting = phrases('this is what|this is from|this came')
 function talk(read, { list, question }) {
-  const pasted = list.some((word) => shown.has(word))
-  if (starts(list, list.indexOf('this'), ['this', 'is'])) return false
+  const pasted = list.some((_, i) => take(list, i, shown))
+  // "Tell EVA this is what Bob sent." hands over what follows.
+  if (list.some((_, i) => take(list, i, quoting))) return false
   if (read.order(list, opens(list, read).at, question)) return !list.some((word) => waits.has(word))
   if (list.every((word) => chatter.has(word))) return true
   if (pasted) return false
   if (negations.has(list[0])) return !list.some((word) => waits.has(word) || his.has(word) || word === 'yet')
-  return list.length <= 8 && !list.includes('message') && !list.includes('got') && list.some((word) => complaints.has(word)) && !list.some((word) => reported.has(word))
+  return list.length <= 8 && !list.includes('message') && list.some((word) => complaints.has(word)) && !list.some((word) => reported.has(word))
 }
 // A plain order is taken back only by what his last clause says.
 const takeaways = new Set(
@@ -654,7 +685,7 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
       orders.set(n - from, mine)
       for (const id of mine.ids) found.add(id)
       const offset = rest ? at : 0
-      placed.set(n, { next: offset + mine.next, tells: heard[n].list.slice(mine.from, mine.next).some((word) => telling.has(word)) })
+      placed.set(n, { asked: heard[n].list.slice(mine.from, mine.next).includes('ask'), next: offset + mine.next, tells: heard[n].list.slice(mine.from, mine.next).some((word) => telling.has(word)) })
       if (rest || mine.late || short !== sentence.list) newer = again ? n : (newer ?? n)
     }
     // A heading, a draft or a story makes text of all that follows it.
@@ -666,7 +697,17 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
     if (n < newer) return talk(read, sentence)
     return order ? stands(sentence.list, order.next, order.tells) : !sentence.question && harmless(sentence.list)
   }
-  if (orders.size && (pulled(all.at(-1).list) || (newer !== undefined && !all.every(allows)))) return nothing
+  // A wait on his signal shuts a plain order too.
+  const waits = (sentence, n) => {
+    const order = placed.get(n)
+    if (order) {
+      const rest = sentence.list.slice(order.next)
+      return onHisSignal(rest.slice(order.asked && wonders(rest) ? 1 : 0))
+    }
+    const opening = sentence.list[0] === 'only' ? 1 : 0
+    return n > Math.min(...placed.keys()) && take(sentence.list, opening, waiting) > 0 && onHisSignal(sentence.list)
+  }
+  if (orders.size && (all.some(waits) || pulled(all.at(-1).list) || (newer !== undefined && !all.every(allows)))) return nothing
   found.delete(self)
   if (!found.size && !orders.size && offered.size) found = agreed(read, all, offered, self)
   found.delete(self)

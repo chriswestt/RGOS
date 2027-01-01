@@ -596,3 +596,39 @@ test('a wait he must lift hides in no message to a teammate', () => {
   assert.deepEqual(who('actually ask Rachel. then tell me when she answers'), ['Rachel'])
   for (const text of ['I said ask Rachel and you didnt', "I told you to ask Rachel and you didn't"]) assert.deepEqual(who(text), ['Rachel'], text)
 })
+
+test('a wait on his signal shuts an order, however he puts it, corrected or not', () => {
+  for (const wait of [
+    'after my green light', 'after my final ok', 'once my lawyer says ok', 'after my review', 'once you get my ok', 'when you have my approval',
+    'once I approve', 'as soon as I give the word', 'the moment I text you', 'only after my sign-off', 'if I say go', 'when you hear from me',
+    'once legal signs off', 'after the client agrees', "until I've reviewed it", 'not before my nod', 'once the boss is fine with it',
+    'when I ping you', 'after Rachel approves', 'unless I reply', 'once we have my blessing', 'till I confirm',
+  ])
+    for (const opener of ['', 'actually ']) {
+      assert.deepEqual(who(opener + 'ask Rachel about it ' + wait), [], opener + wait)
+      assert.deepEqual(who(opener + 'ask Rachel ' + wait), [], opener + 'bare ' + wait)
+    }
+  for (const text of [
+    "tell Rachel to call me when I'm back", 'ask Rachel to post it after my call with Dan', "tell Rachel I'll be late if the flight slips",
+    "ask Rachel what she'd do if I cancel", 'tell Rachel not to post until friday', "ask Rachel to do it when she's back",
+    "tell Rachel to call me when I'm done with lunch", 'ask Rachel to post it after my meeting', 'tell Rachel to keep it up until monday',
+    "ask Rachel if she can cover when she's free", "tell Rachel I'm flying out after my shoot", 'ask Rachel what happens if the ads tank',
+    'tell Rachel to send it once the video renders', 'ask Rachel to check it when she gets in', 'ask Rachel how it went after the launch',
+    'tell Rachel to text me if she needs anything', 'tell Rachel to post only with my ok', 'ask Rachel if I should message everyone',
+  ])
+    for (const opener of ['', 'actually ']) assert.deepEqual(who(opener + text), ['Rachel'], opener + text)
+})
+
+test('the bare word "this" is not pasted text', () => {
+  for (const [text, expected] of [
+    ['this is wrong. no ask Rachel', 'Rachel'], ['this sucks. actually ask Rachel', 'Rachel'], ['I got it wrong. no ask Rachel', 'Rachel'],
+    ['Rachel is behind on this. no, ask Sales', 'Sales'], ['this is dumb. actually ask Rachel', 'Rachel'], ['this is so slow. no ask Rachel', 'Rachel'],
+  ])
+    assert.deepEqual(who(text), [expected], text)
+  for (const text of [
+    'this text is dumb. no ask Rachel', 'this email sucks. actually ask Rachel', 'this message is wrong. no ask Rachel', 'this post is broken. no ask Rachel',
+    'this dm is dumb. no ask Rachel', 'this note is wrong. no ask Rachel', 'this is from bob, dumb. no ask Rachel', "here's a dumb one. no ask Rachel",
+    'heres a dumb one. no ask Rachel', 'pasting this dumb thing. no ask Rachel', 'this is what bob said, wrong. no ask Rachel',
+  ])
+    assert.deepEqual(who(text), [], text)
+})
