@@ -249,6 +249,8 @@ try {
   assert.equal(posts.length, 1)
   await submit.tap()
   await expect(field).toHaveValue('')
+  // The box empties at once, before the request has left.
+  await expect.poll(() => posts.length).toBe(2)
   await expect(page.getByText('Image request · ChatGPT only', { exact: true })).toBeVisible()
   await expect(
     page
@@ -292,6 +294,7 @@ try {
   await expect(dialog).toContainText('Your previous request may have arrived')
   await button('Send as new image request').click()
   await expect(field).toHaveValue('')
+  await expect.poll(() => calls.length).toBe(4)
   assert.notEqual(posts.at(-1).requestId, posts.at(-2).requestId)
   assert.notDeepEqual(posts.at(-1).attachmentIds, posts.at(-2).attachmentIds)
   assert.equal(calls.length, 4)
@@ -303,7 +306,7 @@ try {
   await submit.click()
   await expect(button('Connect ChatGPT')).toBeVisible()
   await expect(button('Resume image with ChatGPT')).toBeDisabled()
-  await expect(page.getByRole('log').getByText(/Connect ChatGPT and resume/)).toBeVisible()
+  await expect(page.getByRole('log').getByText(/Connect ChatGPT, then choose Resume/)).toBeVisible()
   await expect(button('Restore')).toHaveCount(3)
   await page.reload()
   await expect(button('Resume image with ChatGPT')).toBeDisabled()
