@@ -175,7 +175,7 @@ try {
   await page.locator('#roster-chat-' + thread.id).click()
   await expect(mine).toContainText('Do the work')
 
-  const answer = mine.locator('article.theirs').filter({ hasText: 'Done.' }).first()
+  const answer = page.locator('article.theirs').filter({ hasText: 'Done.' }).first()
   const activity = page.getByRole('dialog', { name: 'Task activity', exact: true })
   const trail = activity.locator('.action-trail > button')
   const list = activity.locator('.action-trail ol')
