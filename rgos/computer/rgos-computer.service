@@ -1,0 +1,44 @@
+[Unit]
+Description=RGOS bot computer
+Requires=rgos-computer.socket
+After=local-fs.target network.target rgos-computer.socket
+
+[Service]
+User=rgos-computer
+Group=rgos-computer
+WorkingDirectory=/opt/rgos/computer
+ExecStart=/opt/rgos/node/bin/node /opt/rgos/computer/server.mjs
+UMask=0027
+Restart=on-failure
+RestartSec=2
+# 78: commands could reach services on this server. Stay down until that is fixed.
+RestartPreventExitStatus=78
+MemoryMax=60%
+TasksMax=512
+CPUWeight=50
+# A command that runs out of memory must not take the whole computer down.
+OOMPolicy=continue
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rgos-computer/workspace
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Commands reach the internet but nothing that listens on this server itself,
+# such as the RGOS app. Name lookups go through the local resolver.
+IPAddressDeny=localhost link-local
+IPAddressAllow=127.0.0.53 127.0.0.54
+InaccessiblePaths=-/var/lib/rgos-owner -/etc/rgos -/var/backups -/run/credentials -/root
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

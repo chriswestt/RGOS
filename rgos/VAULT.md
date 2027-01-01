@@ -13,23 +13,37 @@ Click **Save to vault**. Ask any bot “What’s in the vault?” to see availab
 
 Paste API keys straight into any chat and press **Send**. RGOS saves each one to Vault before the message is stored, then replaces it with its name, for example `[POSTIZ_API_KEY saved in Vault]`. The bot sees that name, never the value. RGOS takes the name from `NAME=value`, from a known key format or from your wording, such as “connect to Postiz, here’s my key”. If it cannot tell, it saves `API_KEY` and the bot asks which service it is for. You can paste several at once. A new key for a name already in use replaces the old one. Multi-line private key files do not fit; add those in Vault.
 
+The name in front is optional. When a bot asked for `TWENTY_API_KEY=the key` and you paste only the key, it is saved as `TWENTY_API_KEY`. A bare key never replaces a saved one: to replace, write the name out. Bots can also save a key they created or found (`secret_save`), and any bot can read your chat with any other bot, so a key given to one is there for all.
+
 Detection cannot recognize every secret. An unlabeled password looks like ordinary text. Files, imported notes and old messages may contain unfiltered values. Rotate a credential at its provider if it reached a model or transcript.
 
 ## Connected actions
 
 For Hetzner, use a [Read token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/), choose **Connect Hetzner server status**, and enter the numeric server ID. RGOS checks that server with Hetzner before saving. In a chat, ask for its status using the entry name. With a single connected server, mentioning Hetzner also works. The worker performs a fixed GET request and passes the power state to the model. If multiple entries match, use a distinct label.
 
-For a Composio project, edit `COMPOSIO_API_KEY` and choose **Connect all Composio profiles** to enable the [connected apps directory](CONNECTED-APPS.md). For Postiz, paste `POSTIZ_API_KEY`. For a self-hosted Postiz also paste `POSTIZ_API_URL=https://your-postiz.example/api`. Bots then see your channels and queue live. They can prepare drafts, scheduled posts, posts for now and deletions. Each shows the exact account, time, caption and media with an **Approve** button. Nothing changes in Postiz before you tap it. Attach an image or video up to 25 MB to your message, or give a public link.
+For a Composio project, edit `COMPOSIO_API_KEY` and choose **Connect all Composio profiles** to enable the [connected apps directory](CONNECTED-APPS.md). For Postiz, paste `POSTIZ_API_KEY`. For a self-hosted Postiz also paste `POSTIZ_API_URL=https://your-postiz.example/api`. Bots then see your channels and queue live. They can prepare drafts, scheduled posts, posts for now and deletions. A [tool turn](AGENTS-MODE.md) does these at once and lists them under the reply. With **Ask me before bots post, schedule or use a key** switched on, and in text turns, each shows the exact account, time, caption and media with an **Approve** button, and nothing changes in Postiz before you tap it. Attach an image or video up to 25 MB to your message, or give a public link.
 
-Ask “How is our server doing?” for live memory, disk and uptime of the machine RGOS runs on. This is read-only. Bots cannot run commands on the server from chat.
+Ask “How is our server doing?” for live memory, disk and uptime of the machine RGOS runs on. This is read-only. Commands run only on the separate [bot computer](computer/README.md), when it is installed.
 
-Other entries are saved for all bots, with no live action until RGOS has a connector for that service. RGOS uses variable names as references and keeps their values out of agent processes. Models can see labels, categories, variable names and the default preference. The vault does not include passwords, token values, account details, payment digits or contact fields in agent prompts. Signed-in owner devices can view non-secret fields. The owner and bots can list names, and the owner can remove an entry after confirmation. Removing an entry does not revoke the credential at its provider. The vault has no reveal endpoint. Choose names that are safe to share with all enabled models. Prior model replies may still contain labels and past status results.
+Env secrets can also be used in bot commands, as below. Other entries have no live action until RGOS has a connector for that service. RGOS uses variable names as references and keeps their values out of prompts and model clients. Models can see labels, categories, variable names and the default preference. The vault does not include passwords, token values, account details, payment digits or contact fields in agent prompts. Signed-in owner devices can view non-secret fields. The owner and bots can list names, and the owner can remove an entry after confirmation. Removing an entry does not revoke the credential at its provider. The vault has no reveal endpoint. Choose names that are safe to share with all enabled models. Prior model replies may still contain labels and past status results.
+
+## Keys in bot commands
+
+In a [tool turn](AGENTS-MODE.md), a bot can list Env secret names and run a command that uses them. It names the keys. The worker passes each value to that one command as an environment variable with the same name, at most 20 per command. The bot is not given the value.
+
+Values are removed from the command's output before the bot sees it, including their base64 and URL forms for values of eight characters or more. This does not stop a script from sending a key somewhere, writing it to a file or printing it in another form. Files in the workspace are not scrubbed.
+
+### Ask me before a bot uses this key
+
+Each Env secret has this checkbox. Until you choose, it is on for payment-style names (starting `STRIPE_`, `COINBASE_`, `PAYPAL_`, `LINK_`, `WISE_`, `MERCURY_`, `BREX_`, `RAMP_` or `WHOP_`, except `WHOP_ADS…`) and for values in Stripe's key format. It is off for everything else, so check keys that can spend money under other names. Pasting a new value into chat keeps your choice.
+
+A tap covers only the keys named on the card, for the bot that asked, for one follow-up turn. With the [approvals switch](AGENTS-MODE.md#the-approvals-switch) on, a tap runs the one command shown on the card. A command with a gated key runs alone on the bot computer. Restoring a backup clears approvals.
 
 ## Storage and recovery
 
 Each installation has a separate encrypted file named `vault.enc` in the worker data directory. The Mac app creates a random key in the login Keychain under **RGOS Shared Vault**. Standalone workers can use a unique base64-encoded 32-byte random key in `RGOS_VAULT_KEY` supplied privately at launch. Keep it stable across restarts. Without a key the vault is disabled. Keep keys out of source control and use a different key for each installation.
 
-Keep an independent recovery copy of the original credentials in a password manager. RGOS chat backups exclude the vault and its key. Losing either the file or its key can make entries unrecoverable. A new installation needs its own credentials. The running worker and administrators of its host are trusted with access. The feature does not change provider permissions or grant shell access.
+Keep an independent recovery copy of the original credentials in a password manager. RGOS chat backups exclude the vault and its key. Losing either the file or its key can make entries unrecoverable. A new installation needs its own credentials. The running worker and administrators of its host are trusted with access. The Vault does not change what a key is allowed to do at its provider. A bot command that names a key can do anything that key permits.
 
 ## Verify
 

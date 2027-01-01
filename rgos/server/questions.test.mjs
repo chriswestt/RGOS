@@ -439,7 +439,7 @@ test('a chat answer with credential words, or sent after the bot’s models chan
 test('a request that mentions a password can still be met with a question card', async (t) => {
   const f = await setup(t, async () => offer(single))
   const { runId, state } = await say(f, 'Plan the launch of our password manager')
-  assert.match(f.prompts[0].prompt, /If a missing decision would materially change the result/)
+  assert.match(f.prompts[0].prompt, /Pick sensible defaults yourself and say what you picked/)
   const reply = state.messages.find((m) => m.runId === runId && m.botId)
   assert.deepEqual(reply.clarification, { questions: single, answeredBy: null })
   assert.equal(f.prompts.length, 1)

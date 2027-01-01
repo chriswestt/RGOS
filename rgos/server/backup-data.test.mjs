@@ -200,6 +200,11 @@ test('restoring never replays a scheduled send, pending board update, call, or d
       INSERT INTO board_runs SELECT id,'{"scope":"old"}','dispatch','finish',1,'pending' FROM runs;
       INSERT INTO gmail_drafts SELECT messageId,'draft','saving',1 FROM jobs;
       INSERT INTO postiz_plans SELECT messageId,'[]','ready','[]' FROM jobs;
+      INSERT INTO agent_actions SELECT messageId,1,'computer_run','act','Ran a command',1 FROM jobs;
+      INSERT INTO agent_actions SELECT messageId,2,'update','read','Checking.',1 FROM jobs;
+      INSERT INTO agent_update_times SELECT messageId,2,1234 FROM jobs;
+      INSERT INTO agent_approvals SELECT messageId,'Pay the invoice','','["STRIPE_SECRET_KEY"]',NULL,'ready',NULL FROM jobs;
+      INSERT INTO agent_grants VALUES ('request','bot','["STRIPE_SECRET_KEY"]','Pay the invoice');
       INSERT INTO call_receipts SELECT 'call',id,'outbound','Customer','private','account','receipt','starting',1 FROM threads;`)
   })
   await snapshotData(directory, dest)
@@ -212,7 +217,9 @@ test('restoring never replays a scheduled send, pending board update, call, or d
   const older = dest + '-older'
   cpSync(dest, older, { recursive: true })
   t.after(() => rmSync(older, { recursive: true, force: true }))
-  dbAt(chat(older), (db) => db.exec('DROP TABLE postiz_plans'))
+  dbAt(chat(older), (db) =>
+    db.exec('DROP TABLE postiz_plans; DROP TABLE agent_update_times; DROP TABLE agent_actions; DROP TABLE agent_approvals; DROP TABLE agent_grants; DROP TABLE agent_settings'),
+  )
   verifyData(older, { restore: true })
   verifyData(dest, { restore: true })
   dbAt(chat(dest), (db) => {
@@ -226,6 +233,10 @@ test('restoring never replays a scheduled send, pending board update, call, or d
     assert.equal(db.prepare('SELECT status FROM gmail_drafts').get().status, 'unknown')
     // A restored copy must never offer to post something a second time.
     assert.equal(db.prepare('SELECT status FROM postiz_plans').get().status, 'dismissed')
+    assert.equal(db.prepare('SELECT status FROM agent_approvals').get().status, 'dismissed')
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM agent_grants').get().n, 0)
+    assert.equal(db.prepare('SELECT summary FROM agent_actions WHERE seq=1').get().summary, 'Ran a command')
+    assert.equal(db.prepare('SELECT sentAt FROM agent_update_times').get().sentAt, 1234)
     assert.deepEqual(
       { ...db.prepare('SELECT remoteId,state FROM call_receipts').get() },
       { remoteId: 'receipt', state: 'unknown' },

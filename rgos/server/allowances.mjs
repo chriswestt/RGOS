@@ -142,6 +142,8 @@ export function createAllowances(db, runWithFallback, notify) {
       for (const [id, retry] of retries) if (retry.runId === runId) retries.delete(id)
     },
     subscriptionChanged: (id) => update(id, false, true),
+    // False once the owner has switched the account a running turn started on.
+    sameAccount: (id, versions) => !closed && routes.has(id) && routes.get(id).account === versions.get(id)?.account,
     releaseAllowance(id, since) {
       const route = routes.get(id)
       if (!route?.held || route.since !== since) throw invalid()

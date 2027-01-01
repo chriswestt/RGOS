@@ -60,6 +60,35 @@ function fixture(t) {
   return { home, output, secrets, spawn, run, reject, dry }
 }
 
+test('worker accepts optional agent settings and only computer sockets under /run/', (t) => {
+  const f = fixture(t)
+  assert.equal(f.run().status, 0)
+  const file = join(f.output, 'workers', example.username + '.env')
+  const base = text(file)
+  const read = (settings) => {
+    writeFileSync(file, base + '\n' + settings + '\n')
+    return readWorker(file)
+  }
+  for (const slots of [1, 8]) {
+    const socket = '/run/rgos-computer/exec.sock'
+    const env = read(`RGOS_AGENT_TURNS='off'\nRGOS_AGENT_SLOTS=${slots}\nRGOS_COMPUTER_SOCKET='${socket}'`)
+    assert.equal(env.RGOS_AGENT_TURNS, 'off')
+    assert.equal(env.RGOS_AGENT_SLOTS, String(slots))
+    assert.equal(env.RGOS_COMPUTER_SOCKET, socket)
+  }
+  for (const line of [
+    "RGOS_AGENT_TURNS='on'",
+    'RGOS_AGENT_TURNS=0',
+    'RGOS_AGENT_SLOTS=0',
+    'RGOS_AGENT_SLOTS=9',
+    "RGOS_AGENT_SLOTS='1.5'",
+    "RGOS_COMPUTER_SOCKET='run/exec.sock'",
+    "RGOS_COMPUTER_SOCKET='/run/'",
+    "RGOS_COMPUTER_SOCKET='/tmp/exec.sock'",
+    "RGOS_COMPUTER_SOCKET='/run/../tmp/exec.sock'",
+  ]) assert.throws(() => read(line), /configuration rejected/, line)
+})
+
 test('fresh kits contain one worker, owner access file and private HTTPS route', (t) => {
   const owners = new Set()
   for (const username of [example.username, 'personal-host']) {

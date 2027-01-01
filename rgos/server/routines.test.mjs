@@ -862,3 +862,170 @@ test('selected weekdays round-trip, reject equivalent schedules and share one de
   await f.action({ ...p, id: selected.id, weekdays: [0, 1] })
   assert.equal((await f.first()).nextAt, at('2026-03-08T13:00Z'))
 })
+
+const repeat = (threadId, options) => {
+  const { time, ...base } = request(threadId, { timezone: 'America/Los_Angeles' })
+  return { ...base, ...options }
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test('leap-day routines recover a missing next run and keep going after they fire', async (t) => {
+  const f = await setup(t)
+  await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0 9 29 2 *' }))
+  const leapDay = at('2028-02-29T17:00Z')
+  assert.equal((await f.first()).nextAt, leapDay)
+  f.app.close()
+  const db = new DatabaseSync(join(f.directory, 'chat.sqlite'))
+  db.exec('UPDATE routines SET nextAt=NULL')
+  db.close()
+  f.restart()
+  assert.equal((await f.first()).nextAt, leapDay)
+  f.set(leapDay)
+  await f.tick()
+  await settle()
+  assert.equal(f.calls.length, 1)
+  assert.equal((await f.first()).nextAt, at('2032-02-29T17:00Z'))
+})
+
+test('a cron with no future date finishes its last run and ends like a one-time message', async (t) => {
+  const f = await setup(t)
+  const spec = repeat(f.threadId, { frequency: 'cron', cron: '0 9 * * *' })
+  const { id } = await f.action(spec)
+  f.set((await f.first()).nextAt)
+  // Simulate a saved schedule whose next date can no longer be found.
+  const db = new DatabaseSync(join(f.directory, 'chat.sqlite'))
+  db.exec("UPDATE routines SET time='0 9 31 2 *'")
+  db.close()
+  await f.tick()
+  await settle()
+  assert.equal(f.calls.length, 1)
+  f.restart()
+  const row = await f.first()
+  assert.equal(row.ended, true)
+  assert.equal(row.nextAt, null)
+  await assert.rejects(f.action(pause(id, false)), /ended/)
+  await assert.rejects(f.action(runOnce(row)), /ended/)
+})
+
+test('cron and interval routines are listed and fire on time, not before', async (t) => {
+  const f = await setup(t)
+  await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0  8-22/2 * * *' }))
+  await f.action(repeat(f.threadId, { frequency: 'interval', everyMinutes: 150, prompt: 'Check mail.' }))
+  const [a, b] = (await f.state()).routines
+  assert.deepEqual(
+    [a.frequency, a.cron, a.time, a.timezone, a.nextAt],
+    ['cron', '0 8-22/2 * * *', '', 'America/Los_Angeles', at('2026-03-06T16:00Z')],
+  )
+  assert.deepEqual(
+    [b.frequency, b.everyMinutes, b.time, b.weekday, b.nextAt],
+    ['interval', 150, '', null, at('2026-03-06T14:30Z')],
+  )
+  f.set('2026-03-06T14:29:59Z')
+  assert.equal(await f.tick(), false)
+  // Ten minutes late: it runs, and the rhythm stays where it was.
+  f.set('2026-03-06T14:40Z')
+  await f.tick()
+  await settle()
+  assert.equal(f.calls.length, 1)
+  assert.equal((await f.state()).routines[1].nextAt, at('2026-03-06T17:00Z'))
+  for (const time of ['2026-03-06T16:00Z', '2026-03-06T17:00Z', '2026-03-06T18:00Z']) {
+    f.set(time)
+    await f.tick()
+    await settle()
+  }
+  // Several runs on one local day each get their own receipt.
+  assert.equal(f.calls.length, 4)
+  assert.deepEqual(
+    (await f.state()).routines.map((r) => [r.history.length, r.nextAt]),
+    [
+      [2, at('2026-03-06T20:00Z')],
+      [2, at('2026-03-06T19:30Z')],
+    ],
+  )
+})
+
+test('routines created paused stay off until unpaused, then count from that moment', async (t) => {
+  const f = await setup(t)
+  const specs = [
+    repeat(f.threadId, { frequency: 'cron', cron: '0 9 * * *', paused: true }),
+    repeat(f.threadId, { frequency: 'interval', everyMinutes: 30, paused: true, prompt: 'Check mail.' }),
+    request(f.threadId, { paused: true, prompt: 'Daily.' }),
+    request(f.threadId, { frequency: 'once', date: '2026-03-20', paused: true, prompt: 'Once.' }),
+  ]
+  const ids = []
+  for (const spec of specs) ids.push((await f.action(spec)).id)
+  f.set('2026-03-10T12:00Z')
+  assert.equal(await f.tick(), false)
+  assert.ok((await f.state()).routines.every((r) => r.paused && r.nextAt === null))
+  for (const id of ids) await f.action(pause(id, false))
+  assert.deepEqual(
+    (await f.state()).routines.map((r) => r.nextAt),
+    ['2026-03-10T16:00Z', '2026-03-10T12:30Z', '2026-03-10T13:00Z', '2026-03-20T13:00Z'].map(at),
+  )
+  await assert.rejects(f.action(repeat(f.threadId, { ...specs[0], requestId: randomUUID() })), /already/)
+  await assert.rejects(f.action({ ...specs[0], requestId: randomUUID(), paused: 'yes' }), /pause/)
+  assert.equal((await f.action(specs[0])).type, 'duplicate')
+})
+
+test('late cron and interval runs are missed or caught up once, like other routines', async (t) => {
+  const f = await setup(t)
+  await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0 9 * * *' }))
+  await f.action(repeat(f.threadId, { frequency: 'interval', everyMinutes: 1440, prompt: 'Check mail.' }))
+  f.set('2026-03-07T14:00Z')
+  await f.tick()
+  assert.equal(f.calls.length, 0)
+  const [cronRow, intervalRow] = (await f.state()).routines
+  assert.deepEqual(cronRow.history, [{ at: at('2026-03-06T17:00Z'), status: 'missed' }])
+  assert.equal(cronRow.nextAt, at('2026-03-07T17:00Z'))
+  assert.deepEqual(intervalRow.history, [{ at: at('2026-03-07T12:00Z'), status: 'missed' }])
+  assert.equal(intervalRow.nextAt, at('2026-03-08T12:00Z'))
+})
+
+test('invalid cron and interval input is refused with a clear message', async (t) => {
+  const f = await setup(t)
+  const cronRule = { frequency: 'cron', cron: '0 9 * * *' }
+  const interval = { frequency: 'interval', everyMinutes: 30 }
+  for (const [spec, message] of [
+    [{ ...cronRule, cron: undefined }, /cron schedule/],
+    [{ ...cronRule, cron: '0 9 * *' }, /five fields/],
+    [{ ...cronRule, cron: '0 9 * * MON' }, /day of week/],
+    [{ ...cronRule, cron: '0 0 31 2 *' }, /no matching time/],
+    [{ ...cronRule, cron: '1,'.repeat(50) + '1 * * * *' }, /100 characters/],
+    [{ ...cronRule, time: '09:00' }, /Leave out/],
+    [{ ...cronRule, date: '2026-04-01' }, /Leave out/],
+    [{ ...cronRule, weekday: 1 }, /Leave out/],
+    [{ ...cronRule, weekdays: [1] }, /Leave out/],
+    [{ ...cronRule, everyMinutes: 30 }, /Leave out/],
+    [{ ...cronRule, timezone: undefined }, /time zone/],
+    [{ ...interval, everyMinutes: 14 }, /15 to 1440/],
+    [{ ...interval, everyMinutes: 1441 }, /15 to 1440/],
+    [{ ...interval, everyMinutes: 30.5 }, /15 to 1440/],
+    [{ ...interval, everyMinutes: '30' }, /15 to 1440/],
+    [{ ...interval, timezone: 'Nowhere/Else' }, /time zone/],
+    [{ ...interval, time: '09:00' }, /Leave out/],
+    [{ frequency: 'daily', time: '09:00', cron: '0 9 * * *' }, /frequency/],
+  ])
+    await assert.rejects(f.action(repeat(f.threadId, spec)), { status: 400, message })
+  assert.deepEqual((await f.state()).routines, [])
+})
+
+test('a routine can change between daily, cron and interval, and renaming keeps the rhythm', async (t) => {
+  const f = await setup(t)
+  const daily = request(f.threadId)
+  const { id } = await f.action(daily)
+  const spec = repeat(f.threadId, { id, frequency: 'cron', cron: '30 7 * * 1-5' })
+  await f.action(spec)
+  assert.equal((await f.first()).nextAt, at('2026-03-06T15:30Z'))
+  const every = repeat(f.threadId, { id, frequency: 'interval', everyMinutes: 30 })
+  await f.action(every)
+  f.set('2026-03-06T12:10Z')
+  await f.action({ ...every, title: 'Renamed' })
+  assert.equal((await f.first()).nextAt, at('2026-03-06T12:30Z'))
+  await f.action({ ...every, everyMinutes: 60 })
+  assert.equal((await f.first()).nextAt, at('2026-03-06T13:10Z'))
+  await f.action({ ...daily, id })
+  const row = await f.first()
+  assert.deepEqual([row.frequency, row.time, row.nextAt], ['daily', '13:00', at('2026-03-06T13:00Z')])
+  assert.equal(row.cron, undefined)
+  assert.equal(row.everyMinutes, undefined)
+})

@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { handedTo } from './handover.mjs'
+import { refusals, unclear, wide } from './handover.fixture.mjs'
+
+const names = [
+  'CEO', 'CTO', 'Engineer 2', 'CMO', 'Sales', 'Rachel', 'Client Success', 'Agency Client Success', 'EVA', 'Finance & Legal',
+  'Media Buyer', 'UGC Manager', 'Content Strategist', 'Social Media Manager', 'Content Editor', 'Content Editor 2', 'Content Editor 3',
+]
+const roster = names.map((name) => ({ id: name, name }))
+const all = names.filter((name) => name !== 'CEO').sort()
+const who = (text, reply, self = 'CEO') => [...handedTo(text, roster, self, reply)].sort()
+
+test('a question, a plan, a draft or talk about teammates opens nothing', () => {
+  // The owner's message that made build 57 message EVA.
+  const plan = `Hey, looks like we're active. We made all the fucking changes, and we are looking good!
+
+Based on all of your context and where we are currently, we need to figure out exactly how we can really, really transfer everything over to RGOS instead of the old Grokbot. All the connections that you're missing and anything that we need to do, I want to make sure we can get done by today.
+
+For example, Rachel being in the DMs needs to switch over, along with anything the other agents are currently doing, all the routine setup, and all of that.`
+  for (const text of [
+    plan,
+    'I just asked the CEO a question, and for some fucking reason, it notified Eva #1.',
+    'What is EVA working on?',
+    'How is Rachel doing with the DMs?',
+    'Why did you message EVA?',
+    'Did you ask Sales about it?',
+    'did you ask sales about it',
+    'Have you seen what Rachel sent?',
+    'Give me a plan for the team.',
+    'Which agents are missing keys?',
+    'Get this done today. Rachel is still on Grok.',
+    'Send the invoice to the client.',
+    'Move everything to RGOS and make sure Rachel works.',
+    'Should I message the team or wait until Monday?',
+    'should i message the team or wait until monday',
+    'Have Rachel and Sales finished the migration yet?',
+    'have rachel and sales finished the migration yet',
+    'Do we have everyone connected?',
+    'What did @Rachel say?',
+    "I need you to give me a plan to move everything off Grokbot. We already have Rachel in the DMs and Sales has the leads. How do we get the other bots up and running without breaking anything? Don't message anybody yet.",
+    'Get sales by channel for last week.',
+    "Get the UGC files and use Rachel's last email as a template.",
+    'Send the team report to me only.',
+    'Send it to the sales page.',
+    'Just read the last message Rachel sent me.',
+    'Don’t send it. Just draft a message to the team.',
+    'Write a DM to Sales for me to review.',
+    'Rachel said “message the team”. What do you think?',
+    'Rachel said she would finish it and message the team.',
+    'Do not send a message. Draft this for me: “@Rachel please set it up.”',
+    'Don t message the team.',
+    'Do not\nmessage the team.',
+    "Don't message EVA.",
+    'Never ask Rachel for anything',
+    "Tell Rachel to post the report. Actually, don't message anyone.",
+    'Tell EVA to book it. Never mind.',
+    'Tell Engineer 3 to fix it.',
+    "Don't, under any circumstances, message the team.",
+    'Give me a draft to send to the team.',
+    'Check if I already sent that to the team.',
+    'Check with me before you send it to the team.',
+    'have all the bots set up their routines yet',
+    'have the bots actually started working yet',
+    'have all the agents already switched to RGOS',
+    'Message everyone in this chat.',
+    'I need everyone to be on RGOS by Friday',
+    'Before you tell Sales, check with me.',
+    'If I say yes tomorrow, tell the team.',
+    'We need to tell the team at some point',
+    'Tell me what Rachel is doing',
+    'Send me the numbers from Sales',
+    'Give me the list of all the bots',
+    'What should I tell EVA?',
+    'Show me how to message the team',
+    'Did the sales agent ever give me all the messages that we sent',
+    'I just worked with the sales agent to change all the copy',
+    'Okay why are you the one scheduling the Reels? Shouldn’t it be the social media manager doing that?',
+    'We should tell the team at some point',
+    'You can tell the team is tired',
+    'Make sure Rachel has access without messaging her',
+    'Make sure the bots have that but do not message them',
+    'Yes',
+    '',
+  ])
+    assert.deepEqual(who(text), [], text)
+})
+
+test('an order opens it for exactly the teammates it names', () => {
+  for (const [text, expected] of [
+    ['Tell EVA to set up her morning brief.', ['EVA']],
+    ['tell eva to do it', ['EVA']],
+    ['Bro, tell Eva to set up all of her routines right now.', ['EVA']],
+    ['Fucking tell Eva to do her job', ['EVA']],
+    ['Go tell Eva', ['EVA']],
+    // His own words from December, when he did want work passed on.
+    ['have CTO deploy Documenso on the Twenty CRM server', ['CTO']],
+    ['just ask the CMO', ['CMO']],
+    ['All right, have the social media manager schedule both of those for trial reels tomorrow with our caption.', ['Social Media Manager']],
+    ['Okay send them to the social media manager and have them post it by tomorrow, all 14 of them', ['Social Media Manager']],
+    ["Okay yeah, just ask the CMO and make sure that we're sending that video in one of the emails", ['CMO']],
+    ["So give that playbook to the CTO and see where we're missing, what we're failing on", ['CTO']],
+    ['- Add it to the free course resources.\n- Tell the bots that this is my referral link.', all],
+    ['I need to get all the bots up to date on what they missed', all],
+    ['I just connected you to VidIQ so make sure all the bots have that.', all],
+    ['And we can have the CMO write the copy for them', ['CMO']],
+    ['make sure all the bots have that', all],
+    ["you'll send this all to the social media manager", ['Social Media Manager']],
+    ['Yeah pass this convo to the media buyer', ['Media Buyer']],
+    ['you can ask the CMO and the CTO for help', ['CMO', 'CTO']],
+    ['get all the bots up to date on what they missed', all],
+    ['I think we should have the CTO build it out', ['CTO']],
+    ['relay this to the other agents', all],
+    ['Ask your teammate Rachel what 17 times 23 is, then tell me their answer.', ['Rachel']],
+    ['Okay cool, have Rachel take over the DMs.', ['Rachel']],
+    ['Yeah message Sales and tell them to switch over', ['Sales']],
+    ['So basically, I want you to tell Eva to do it', ['EVA']],
+    ['Alright, tell everyone we are live on RGOS.', all],
+    ['Tell the content editor to make 3 reels and tell the social media manager to post them', ['Content Editor']],
+    ['Can you tell EVA to set up her brief?', ['EVA']],
+    ['ask Rachel and Sales what they need', ['Rachel', 'Sales']],
+    ['Have Rachel, Sales and EVA create their routines', ['EVA', 'Rachel', 'Sales']],
+    ['Can you get the social media manager to post this?', ['Social Media Manager']],
+    ['Hand this over to Rachel', ['Rachel']],
+    ['Give the reel to Content Editor 2', ['Content Editor 2']],
+    ['Give Rachel the list.', ['Rachel']],
+    // Left shut on purpose: the bot asks, and a yes opens it.
+    ['Check the ad budget with finance.', []],
+    ['I want EVA to book the flight', []],
+    ['@Rachel please switch over', ['Rachel']],
+    ['Message the whole team about Friday', all],
+    ['Tell all the bots to stop posting', all],
+    ['Do not message Sales, but tell EVA', ['EVA']],
+    ["Don't message Sales, BUT tell EVA.", ['EVA']],
+    ['Rachel is behind. Tell her to catch up.', []],
+    ['Tell EVA not to post today', ['EVA']],
+    ['Tell the team except Sales to pause.', all.filter((name) => name !== 'Sales')],
+    ["Tell Rachel and Sales to switch but don't message Sales until tomorrow.", ['Rachel']],
+    ['Have Rachel send her report to the team. Do not contact anyone else.', ['Rachel']],
+    ['Tell Rachel to send the deck to Sales.', ['Rachel']],
+    ['Tell the CTO to message the team when the fix ships.', ['CTO']],
+    ['Ask Rachel if I should message everyone.', ['Rachel']],
+    ['Just ask Rachel, not Sales. Tell her to take over.', ['Rachel']],
+    ['Message Rachel only. Ask her to take over from Sales.', ['Rachel']],
+    ['Tell the bot named EVA to stop.', ['EVA']],
+    ['Tell Content Editor two to cut the first minute.', ['Content Editor 2']],
+    ['Tell Content Editor #2 to export.', ['Content Editor 2']],
+    ["I don't care how, just fucking tell EVA to sort it.", ['EVA']],
+    ['I can’t join, so tell the CTO to start without me.', ['CTO']],
+    ['Loop Rachel in on the launch.', ['Rachel']],
+    ['Tell only Rachel to post.', ['Rachel']],
+    ['Forward to EVA.', ['EVA']],
+    ["Don't forget to tell EVA.", ['EVA']],
+    ['Bro just tell the damn team to post', all],
+    ['Send a message to the team', all],
+    ['Pull the numbers, then send them to Sales', ['Sales']],
+    ['Send this to Sales and Rachel please', ['Rachel', 'Sales']],
+    ['Hey can you ask Rachel to check the DMs? Thanks', ['Rachel']],
+    ['Let EVA know I am running late', ['EVA']],
+    ['Tell Finance and Legal and Sales to sign off.', ['Finance & Legal', 'Sales']],
+    ['Mesage Rachel right now.', ['Rachel']],
+    ['Get the numbers and tell Sales.', ['Sales']],
+  ])
+    assert.deepEqual(who(text), expected, text)
+  assert.deepEqual(who("@Content Editor 2 what's in the queue?", '', 'Content Editor 2'), [])
+})
+
+test('a yes opens only what the bot offered in its last question', () => {
+  const offer = 'Rachel is ready. Want me to tell **EVA** and Sales to switch?'
+  for (const [text, expected] of [
+    ['Yes, do it', ['EVA', 'Sales']],
+    ['go', ['EVA', 'Sales']],
+    ['Yes, please.', ['EVA', 'Sales']],
+    ['@CEO yes, go ahead.', ['EVA', 'Sales']],
+    ['Yes, do that. I’m going to be offline for the next couple of hours, so make sure you leave me a note here when everything is done.', ['EVA', 'Sales']],
+    ['Yes, but not Sales.', ['EVA']],
+    ['Yes, but only EVA.', ['EVA']],
+    ['Tell them to do it tomorrow', ['EVA', 'Sales']],
+    ['No', []],
+    ['No, cancel it.', []],
+    ['Forget it', []],
+    ['Please wait.', []],
+    ['Okay, hold off.', []],
+    ['Go back to the first slide.', []],
+    ["ok but don't message anyone", []],
+    ['Yes, but not yet', []],
+    ['Yes, but not until I approve', []],
+    ['Yes. Only EVA.', ['EVA']],
+    ['Yes. No, wait.', []],
+    ['Yes. Actually no', []],
+    ['Yes?', []],
+    ['What’s on my calendar?', []],
+    ['Thanks, what else is open?', []],
+  ])
+    assert.deepEqual(who(text, offer), expected, text)
+  for (const reply of [
+    'EVA is on the brief. Should I look at her log?',
+    'If we do this, we’ll need to message the team. Want me to show you the timeline?',
+    'Want me to tell EVA? Or is something else more urgent?',
+    'Should it go out at 7am?',
+  ])
+    assert.deepEqual(who('Yes.', reply), [], reply)
+  assert.deepEqual(who('Yes.', 'We should message the team eventually. Want me to tell EVA to switch?'), ['EVA'])
+})
+
+test('messages that once opened it too far stay shut', () => {
+  const wrong = []
+  const check = (kind, [out, text], found) => {
+    const names = out === 'ALL' ? all : out === 'ALL except Rachel' ? all.filter((name) => name !== 'Rachel') : out.split('+')
+    const over = found.filter((name) => names.includes(name))
+    if (over.length) wrong.push([kind, over.length > 5 ? 'ALL' : over.join('+'), text])
+  }
+  for (const row of wide) check('order', row, who(row[1]))
+  for (const row of refusals) check('answer', row, who(row[1], 'Want me to tell EVA and Sales to switch?'))
+  for (const row of unclear) check('offer', row, who('Yes', row[1]))
+  assert.deepEqual(wrong, [])
+  // A cancellation counts however far down it is, and a text too long to read opens nothing.
+  const long = 'Tell EVA to post this.\n' + 'Weekly sales were up 10% across both channels. '.repeat(175)
+  assert.deepEqual(who(long + "\nActually, don't message anyone."), [])
+  assert.deepEqual(who('Tell EVA to post this.' + ' x'.repeat(12000)), [])
+})
+
+test('odd names, an empty team and very long text stay safe and quick', () => {
+  assert.deepEqual([...handedTo('Tell C++ (new) to go', [{ id: 'x', name: 'C++ (new)' }], 'y')], ['x'])
+  assert.deepEqual([...handedTo('Tell EVA to go', [], 'y')], [])
+  // A name that holds a word such as "team" means that bot alone.
+  const lead = [...roster, { id: 'Team Lead', name: 'Team Lead' }]
+  assert.deepEqual([...handedTo('Tell Team Lead to pause.', lead, 'CEO')], ['Team Lead'])
+  // In a group, everyone is the group.
+  assert.deepEqual([...handedTo('Message everyone in this chat.', roster, 'CEO', '', ['CEO', 'EVA'])], ['EVA'])
+  const at = performance.now()
+  for (const n of [24, 400]) handedTo('have ' + 'the bots and '.repeat(n) + 'the bots finished', roster, 'CEO')
+  for (const text of ['give '.repeat(8000), 'a '.repeat(20000), 'A' + ' '.repeat(32000) + 'B', '@EVA '.repeat(6400), 'send it to '.repeat(4000), 'tell eva and '.repeat(3000), 'have '.repeat(9000), 'a, '.repeat(9000)])
+    handedTo(text, roster, 'CEO', text + '?')
+  assert.ok(performance.now() - at < 1500, String(performance.now() - at))
+})
+
+test('"him" is the one teammate the owner last named', () => {
+  const earlier = ['I literally just gave it to the media buyer', 'look in the chat with the media buyer then']
+  const after = (text, before = earlier, reply = '', self = 'CTO') => [...handedTo(text, roster, self, reply, undefined, before)].sort()
+  for (const text of ['Or ask him, or do something', 'ask her to send it over', 'message them about it'])
+    assert.deepEqual(after(text), ['Media Buyer'], text)
+  for (const text of ["don't ask him", 'ask him only after I give the green light', 'should I ask him?', 'ask him. actually, hold off', 'Draft this: ask him', 'He wrote "ask him"', 'Yes'])
+    assert.deepEqual(after(text), [], text)
+  assert.deepEqual(after('ask him', ['Sales and Rachel both have it']), [])
+  assert.deepEqual(after('ask him', ['the media buyer has it', 'Sales and Rachel both saw it']), [])
+  assert.deepEqual(after('ask him', ['Sales has it', 'the media buyer has it now', 'look again']), ['Media Buyer'])
+  assert.deepEqual(after('ask him', ['tell everyone we are live']), [])
+  assert.deepEqual(after('then ask him', [], 'Media Buyer used the key at 4:35 PM. I cannot read that chat.'), ['Media Buyer'])
+  assert.deepEqual(after('then ask him', [], 'Media Buyer gave the key to Sales.'), [])
+  assert.deepEqual(after('ask him', []), [])
+  // Never the bot that is answering.
+  assert.deepEqual(after('ask him', earlier, '', 'Media Buyer'), [])
+  assert.deepEqual(after('ask him', ['Sales has it', 'CTO, look at this']), ['Sales'])
+  // A name in this message, or an offer, comes before an earlier one.
+  assert.deepEqual(after('ask Sales'), ['Sales'])
+  assert.deepEqual(after('Rachel is behind. Tell her to catch up.'), [])
+  assert.deepEqual(after('ask him', earlier, 'Want me to tell EVA to switch?'), ['EVA'])
+  // Someone else may be meant: a person named in this message, or an order that is not its opening.
+  for (const text of ['John from the bank called. Tell him I said no', 'Dave wants the file. Send him the file', 'My dad is sick. Call the doctor and ask him about it', 'Call the doctor and ask him about it'])
+    assert.deepEqual(after(text, ['thanks Sales']), [], text)
+  // Named to be left out is not named to be asked.
+  for (const said of ['never message Sales again', 'do not involve Sales', 'stop pinging Sales about this'])
+    assert.deepEqual(after('ask him', [said]), [], said)
+  assert.deepEqual(after('ask him', ["the media buyer didn't save it"]), ['Media Buyer'])
+  assert.deepEqual(after('so just ask him then'), ['Media Buyer'])
+  // The way he really says it.
+  for (const text of ['Or just fucking ask him, or do anything, God!', 'fucking ask him', 'go ask him', 'ask him already', 'can you ask him', 'bro just ask him then'])
+    assert.deepEqual(after(text), ['Media Buyer'], text)
+  for (const text of ["don't fucking ask him", 'ask him then hold off', 'God I hate it when people ask him'])
+    assert.deepEqual(after(text), [], text)
+  assert.deepEqual(after('God, just message Rachel already', []), ['Rachel'])
+  assert.deepEqual(after('Jesus, tell Sales to fix it', []), ['Sales'])
+  assert.deepEqual(after('God I hate when people message Rachel', []), [])
+  // A leading "or" is an order only when it points back at someone.
+  assert.deepEqual(after('Or tell Sales'), [])
+})

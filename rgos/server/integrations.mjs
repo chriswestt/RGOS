@@ -38,8 +38,12 @@ function check(value) {
   if (!value) throw issue('Choose a valid app or search term.')
 }
 
-export function createIntegrations({ env = process.env, fetch = globalThis.fetch, verifyAccount } = {}) {
-  const readMeeting = createMeetingReader()
+export function createIntegrations({
+  env = process.env,
+  fetch = globalThis.fetch,
+  verifyAccount,
+  readMeeting = createMeetingReader(),
+} = {}) {
   const key = env.COMPOSIO_API_KEY?.trim()
   const user = env.RGOS_COMPOSIO_USER_ID?.trim()
   const configured = Boolean(key && user && user.length <= 128)

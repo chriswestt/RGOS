@@ -19,6 +19,25 @@ For a supervised trial, verify one eligible route at a time using synthetic text
 
 This design is for the owner's private use. Before offering a hosted product, review each provider's distribution terms, including [Claude Code’s commercial requirements](https://code.claude.com/docs/en/legal-and-compliance). Keep end users' credentials and entitlements separate. Never redistribute a signed-in profile.
 
+## Tool turns
+
+Claude and ChatGPT can run a turn with tools. Grok and Gemini answer with text as before. [Which turns qualify](AGENTS-MODE.md#which-turns-get-tools). Set `RGOS_AGENT_TURNS=off` to keep every turn text only, for example during a supervised trial.
+
+| Client | What a tool turn gets |
+| --- | --- |
+| Claude Code | `--tools` holds only web search and web fetch. One MCP server, RGOS, under strict MCP config. The allow list names each tool. Restricted print mode, no session persistence, no permission prompts. Safe mode is left out because it would also disable the RGOS server. |
+| Codex | The same read-only, ephemeral arguments as a plain turn, with the same features disabled. Web search is live and the RGOS MCP server is added, with its tools approved. |
+
+These properties hold:
+
+- **Listed tools only.** The list is fixed when the turn starts.
+- **Inspected output.** Any tool event that is not on the list ends the turn.
+- **Plain turns are unchanged.** Without tools, both clients get the same arguments as before.
+- **No second provider after a tool starts.** A failed attempt that used any tool is not repeated elsewhere.
+- **Short-lived bridge.** Each turn has its own socket and random token. Claude reads them from a private file. Codex receives them as arguments, so no lasting secret is ever passed that way.
+
+A tool turn stops after 15 minutes. It can take many model requests and uses more of your allowance than a text reply.
+
 ## Review screenshots in a direct chat
 
 Choose one permitted **Image model**, open the image question option and review the copies in order. The final send button shows the destination and, for a batch, the number of images. RGOS sends a single question with the whole approved sequence. Standard Send with an attachment still gives the model only the message text.
@@ -117,6 +136,6 @@ npm start
 
 **Signed in** means the CLI passed its authentication probe. It does not prove which allowance a task will consume. Test one harmless message with one provider enabled, compare its usage records, then repeat for the others. If anything is unclear, unset that provider’s verification flag and restart. Recheck after account, plan or client changes.
 
-A fallback can send the same assignment and its permitted context to another provider in the bot’s list. Only include providers allowed to see it. Recognized quota, sign-in and temporary failures move to the next choice. Denials, unknown errors and cancellation stop the attempt. If all choices are exhausted, resume the paused task after access returns.
+A fallback can send the same assignment and its permitted context to another provider in the bot’s list. Only include providers allowed to see it. Recognized quota, sign-in and temporary failures move to the next choice, unless a tool had already started. Denials, unknown errors and cancellation stop the attempt. If all choices are exhausted, resume the paused task after access returns.
 
 Local tests use simulated CLIs. Client commands were checked against installed help. Gemini must report an empty tool list and review mode. Grok’s [ACP client](https://docs.grok.com/build/cli/headless-scripting) must confirm the pinned model ID on session creation or the worker skips it. Both need live compatibility tests. Tool restrictions do not isolate processes at the OS level. [Cloud computers](COMPUTERS.md), provider browser sessions and shared desktop control are separate capabilities.

@@ -1,3 +1,4 @@
+import * as cron from './cron.mjs'
 import { createWebhooks } from './webhooks.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -39,6 +40,9 @@ function calendar(timezone) {
 }
 const dateKey = (local) => new Date(local).toISOString().slice(0, 10)
 const days = [0, 1, 2, 3, 4, 5, 6]
+// Cron and interval rules need no columns of their own, which keeps older
+// backups valid: `time` holds the expression, `weekday` the minutes between runs.
+const repeating = (rule) => rule.frequency === 'cron' || rule.frequency === 'interval'
 // Reuse the integer weekday column for a seven-bit mask only when the
 // schedule has selected days. The weekly representation stays unchanged.
 function selectedMask(values) {
@@ -92,6 +96,13 @@ function once(rule, after, alreadyRan) {
 
 function next(rule, after, alreadyRan) {
   if (rule.frequency === 'once') return once(rule, after, alreadyRan)
+  if (rule.frequency === 'cron') return cron.next(rule.time, rule.timezone, after)
+  if (rule.frequency === 'interval') {
+    // Count from the stored occurrence, so a late run does not shift the rest.
+    const step = rule.weekday * minute
+    if (rule.nextAt == null) return after + step
+    return rule.nextAt + Math.max(0, Math.floor((after - rule.nextAt) / step) + 1) * step
+  }
   const local = calendar(rule.timezone)
   const [hours, minutes] = rule.time.split(':').map(Number)
   const start = Math.floor(local(after) / day) * day + hours * hour + minutes * minute
@@ -190,6 +201,25 @@ export function createRoutines(db, { now = Date.now } = {}) {
     WHERE h.routineId=? AND r.status IN ('paused','working') LIMIT 1`)
   const pause = db.prepare('UPDATE routines SET paused=?, nextAt=?, revision=revision+1 WHERE id=?')
   const schedule = (rule, at) => next(rule, at, (day) => done.get(rule.id, day))
+  // A cron rule with no future time must not stop the other routines.
+  function following(rule, at) {
+    try {
+      return schedule(rule, at)
+    } catch (error) {
+      if (rule.frequency !== 'cron') throw error
+      return null
+    }
+  }
+  // Older versions stopped looking after a year. Restore the next run for
+  // those schedules without resuming anything the owner paused.
+  const missing = db.prepare("SELECT * FROM routines WHERE frequency='cron' AND paused=0 AND nextAt IS NULL")
+  for (const row of missing.all()) {
+    const at = following(row, now())
+    if (at != null) db.prepare('UPDATE routines SET nextAt=? WHERE id=?').run(at, row.id)
+  }
+  const endedCron = (row) => row.frequency === 'cron' && !row.paused && row.nextAt == null
+  const noMatch = 'That schedule has no matching time in the next nine years.'
+
   function permitted(row) {
     const current = bot.get(row.threadId)
     const approved = JSON.parse(row.allowed)
@@ -203,6 +233,8 @@ export function createRoutines(db, { now = Date.now } = {}) {
     return matches.some((row) => {
       if (row.frequency === 'webhook') return false
       if ((row.frequency === 'once') !== (rule.frequency === 'once')) return false
+      if (rule.frequency === 'interval' || row.frequency === 'interval')
+        return row.frequency === rule.frequency && row.weekday === rule.weekday
       if (rule.frequency !== 'once') {
         // Distinct recurring time zones can drift apart after a DST change.
         if (dayMask(row) !== dayMask(rule) || row.time !== rule.time) return false
@@ -233,6 +265,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
         p.revision === undefined || existing.revision === p.revision,
         'This schedule changed. Reopen it before saving.',
       )
+      requireInput(!endedCron(existing), 'This schedule has ended. Create a new message to run again.')
       if (existing.frequency === 'once' && done.get(existing.id, existing.date)) {
         // A clock correction can leave a future claim with no run. The owner
         // must still be able to pause or edit that undispatched message.
@@ -253,8 +286,11 @@ export function createRoutines(db, { now = Date.now } = {}) {
         p.paused || permitted(existing),
         'Review this bot’s providers and confirm the routine again.',
       )
-      if (Boolean(existing.paused) !== p.paused)
-        pause.run(Number(p.paused), p.paused ? null : schedule(existing, clock), existing.id)
+      if (Boolean(existing.paused) !== p.paused) {
+        const resumeAt = p.paused ? null : following(existing, clock)
+        requireInput(p.paused || resumeAt != null, noMatch)
+        pause.run(Number(p.paused), resumeAt, existing.id)
+      }
       return { type: 'routine', id: existing.id, threadId: existing.threadId }
     }
     requireInput(p.type === 'saveRoutine' && p.confirmed === true, 'Confirm before scheduling this request.')
@@ -268,19 +304,54 @@ export function createRoutines(db, { now = Date.now } = {}) {
       validText(p.title, 80) && !/[\r\n]/.test(p.title) && validText(p.prompt, 4000),
       'Use a title up to 80 characters and a prompt up to 4,000 characters.',
     )
+    let time, weekday
+    if (repeating(p)) {
+      requireInput(
+        [p.time, p.date, p.weekday, p.weekdays, p.frequency === 'cron' ? p.everyMinutes : p.cron].every(
+          (value) => value === undefined,
+        ),
+        'Leave out the time, date and weekdays for a cron or interval schedule.',
+      )
+      calendar(p.timezone)
+      if (p.frequency === 'cron') {
+        requireInput(validText(p.cron, 100), 'Enter a cron schedule of up to 100 characters.')
+        try {
+          cron.parse(p.cron)
+        } catch (error) {
+          requireInput(false, error.message)
+        }
+        time = p.cron.trim().split(/\s+/).join(' ')
+        weekday = null
+      } else {
+        requireInput(
+          Number.isInteger(p.everyMinutes) && p.everyMinutes >= 15 && p.everyMinutes <= 1440,
+          'Choose an interval from 15 to 1440 whole minutes.',
+        )
+        time = ''
+        weekday = p.everyMinutes
+      }
+    } else {
+      requireInput(
+        ['once', 'daily', 'weekdays', 'weekly', 'selected'].includes(p.frequency) &&
+          (p.frequency === 'once' || p.date === undefined) &&
+          (p.frequency === 'selected' || p.weekdays === undefined) &&
+          p.cron === undefined &&
+          p.everyMinutes === undefined &&
+          typeof p.time === 'string' &&
+          /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.time),
+        'Choose a frequency and local time.',
+      )
+      time = p.time
+      weekday =
+        p.frequency === 'weekly' ? p.weekday : p.frequency === 'selected' ? selectedMask(p.weekdays) : null
+      requireInput(
+        p.frequency !== 'weekly' || (Number.isInteger(weekday) && weekday >= 0 && weekday <= 6),
+        'Choose a day of the week.',
+      )
+    }
     requireInput(
-      ['once', 'daily', 'weekdays', 'weekly', 'selected'].includes(p.frequency) &&
-        (p.frequency === 'once' || p.date === undefined) &&
-        (p.frequency === 'selected' || p.weekdays === undefined) &&
-        typeof p.time === 'string' &&
-        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.time),
-      'Choose a frequency and local time.',
-    )
-    const weekday =
-      p.frequency === 'weekly' ? p.weekday : p.frequency === 'selected' ? selectedMask(p.weekdays) : null
-    requireInput(
-      p.frequency !== 'weekly' || (Number.isInteger(weekday) && weekday >= 0 && weekday <= 6),
-      'Choose a day of the week.',
+      existing || p.paused === undefined || typeof p.paused === 'boolean',
+      'Choose whether to pause this routine.',
     )
     // A create form keeps its UUID through retries. A lost response cannot
     // duplicate the routine or overwrite later edits or a pause.
@@ -299,7 +370,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
           prior.prompt === p.prompt.trim() &&
           prior.frequency === p.frequency &&
           prior.date === (p.date ?? null) &&
-          prior.time === p.time &&
+          prior.time === time &&
           prior.weekday === weekday &&
           prior.timezone === p.timezone &&
           prior.allowed === target.models,
@@ -307,9 +378,12 @@ export function createRoutines(db, { now = Date.now } = {}) {
       )
       return { type: 'duplicate', id, threadId: p.threadId }
     }
-    const paused = existing?.paused ?? 0
-    const rule = { ...p, id, weekday }
-    const nextAt = schedule(rule, clock)
+    const paused = existing?.paused ?? Number(p.paused === true)
+    // Renaming a running interval keeps its rhythm; a new length starts afresh.
+    const anchor = existing?.frequency === 'interval' && existing.weekday === weekday ? existing.nextAt : null
+    const rule = { ...p, id, time, weekday, nextAt: anchor }
+    const nextAt = following(rule, clock)
+    requireInput(nextAt != null, noMatch)
     requireInput(
       !overlaps(rule, nextAt, clock),
       'This message is already scheduled. Check Routines to edit or resume it.',
@@ -325,7 +399,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
       p.title.trim(),
       p.prompt.trim(),
       p.frequency,
-      p.time,
+      time,
       weekday,
       p.timezone,
       paused,
@@ -371,6 +445,9 @@ export function createRoutines(db, { now = Date.now } = {}) {
           })
         return {
           ...row,
+          ...(row.frequency === 'cron' && { cron: row.time, time: '' }),
+          ...(endedCron(row) && { ended: true }),
+          ...(row.frequency === 'interval' && { everyMinutes: row.weekday, weekday: null }),
           ...(row.frequency === 'webhook' && { webhook: { event, configured: !!configured } }),
           ...(row.frequency === 'selected'
             ? { weekday: null, weekdays: days.filter((day) => row.weekday & (1 << day)) }
@@ -435,7 +512,10 @@ export function createRoutines(db, { now = Date.now } = {}) {
       )
       return { type: 'duplicate', runId: receipt.id, threadId: row.threadId }
     }
-    requireInput(row.frequency !== 'once' || !done.get(row.id, row.date), 'This schedule has ended.')
+    requireInput(
+      !endedCron(row) && (row.frequency !== 'once' || !done.get(row.id, row.date)),
+      'This schedule has ended.',
+    )
     const clock = now()
     requireInput(!blocked.get(row.id), 'A run is still open. Finish or stop it before running again.')
     requireInput(
@@ -465,9 +545,12 @@ export function createRoutines(db, { now = Date.now } = {}) {
   // the normal runs.requestId receipt prevents replay even across restarts.
   function claim(row, clock) {
     const due =
-      row.frequency !== 'once' && row.nextAt < clock - hour ? next(row, clock - hour - 1) : row.nextAt
+      row.frequency !== 'once' && row.nextAt < clock - hour
+        ? (following(row, clock - hour - 1) ?? row.nextAt)
+        : row.nextAt
     const at = due <= clock ? due : row.nextAt
-    const key = dateKey(calendar(row.timezone)(at))
+    // These run more than once a day, so each instant is its own occurrence.
+    const key = repeating(row) ? 'at:' + new Date(at).toISOString() : dateKey(calendar(row.timezone)(at))
     db.exec('BEGIN IMMEDIATE')
     try {
       const requestId = randomUUID()
@@ -476,7 +559,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
         .run(row.id, key, at, requestId, row.revision, clock - at > hour ? 'missed' : null)
       if (saved.changes && clock - at <= hour) take(row, at, requestId)
       db.prepare('UPDATE routines SET nextAt=? WHERE id=?').run(
-        row.frequency === 'once' ? null : schedule(row, clock),
+        row.frequency === 'once' ? null : following(row, clock),
         row.id,
       )
       db.exec('COMMIT')

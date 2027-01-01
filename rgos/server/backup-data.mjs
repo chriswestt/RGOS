@@ -87,6 +87,14 @@ const avatarTables = {
   avatar_reviews: 'messageId plan',
   owner_profile: 'id name version image',
 }
+// Backups made before bots had tools have none of these.
+const agentTables = {
+  agent_actions: 'messageId seq tool kind summary ok',
+  agent_update_times: 'messageId seq sentAt',
+  agent_approvals: 'messageId summary details keys exec status result',
+  agent_grants: 'requestId botId keys summary',
+  agent_settings: 'name value',
+}
 const tasks = {
   work_tasks: 'workspace id project title projectKey titleKey createdAt latest',
   work_events: 'seq workspace taskId revision ownerId owner stage agent evidence updatedAt',
@@ -115,8 +123,9 @@ function schema(db, expected, beforeCleanup = false) {
     const removal = expected === chat && name === 'bot_removals'
     const social = expected === chat && name === 'postiz_plans'
     const avatar = expected === chat && Object.hasOwn(avatarTables, name)
-    check(marker || hook || removal || social || avatar || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : expected[name]).split(' ')
+    const agent = expected === chat && Object.hasOwn(agentTables, name)
+    check(marker || hook || removal || social || avatar || agent || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : agent ? agentTables[name] : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))
@@ -285,6 +294,11 @@ function holdWork(db) {
     UPDATE routine_history SET reason='missed' WHERE reason IS NULL
       AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.requestId=routine_history.requestId);
     UPDATE board_runs SET sync='check' WHERE sync='pending';
+    UPDATE messages SET status='error', text='Interrupted before it could answer.'
+      WHERE status='working' AND id IN (SELECT h.messageId FROM jobs h JOIN jobs p ON p.id=h.parent
+        WHERE h.state IN ('queued','active') AND p.state='active');
+    UPDATE jobs SET state='done' WHERE state IN ('queued','active')
+      AND parent IN (SELECT id FROM jobs WHERE state='active');
     UPDATE messages SET status='paused',text='Interrupted. Resume to continue.' WHERE status='working';
     UPDATE jobs SET state='paused' WHERE state IN ('queued','active');
     UPDATE runs SET status='paused' WHERE status='working';
@@ -296,6 +310,13 @@ function holdWork(db) {
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='postiz_plans'").get())
     db.exec(`UPDATE postiz_plans SET status='unknown' WHERE status='running';
       UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
+  // A restored copy never runs an approval a second time, and no approval
+  // given before the backup still opens a key.
+  const has = (name) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)
+  if (has('agent_approvals'))
+    db.exec(`UPDATE agent_approvals SET status='unknown' WHERE status='running';
+      UPDATE agent_approvals SET status='dismissed' WHERE status='ready'`)
+  if (has('agent_grants')) db.exec('DELETE FROM agent_grants')
 }
 
 function inventory(db, board) {

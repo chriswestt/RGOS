@@ -163,7 +163,7 @@ test('an older owner correction survives a restart and model switch without cros
     earlierIn(prompt).map((m) => m.text),
     ['Harbor budget is $500.', 'Correction: Harbor budget is $800.', 'Harbor password rotation on private-test-value'],
   )
-  assert.match(prompt, /Later user corrections/)
+  assert.match(prompt, /Their newer words win over older ones/)
   assert.doesNotMatch((await ask(b.threadId, 'Harbor budget?')).prompt, /\$800|private-test-value/)
   const group = await app.action({ type: 'createGroup', title: 'Everyone', botIds: [a.botId, b.botId] })
   assert.doesNotMatch((await ask(group.threadId, 'Harbor budget?')).prompt, /\$800|private-test-value/)

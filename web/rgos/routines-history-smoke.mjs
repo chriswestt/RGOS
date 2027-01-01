@@ -98,6 +98,7 @@ async function seed() {
     state.messages.find((m) => m.threadId === lead.threadId && m.runId === row.runId && !!m.botId === reply)
   return {
     lead,
+    teammate: state.threads.find((t) => t.id === other.threadId).botIds[0],
     first: message(daily.history[4], true),
     failed: message(daily.history[2], false),
     paused: message(daily.history[1], false),
@@ -107,11 +108,24 @@ async function seed() {
 const realNow = Date.now
 try {
   Date.now = () => clock
-  const { lead, first, failed, paused, single } = await seed()
+  const { lead, teammate, first, failed, paused, single } = await seed()
   Date.now = realNow
   const baseline = calls
+  // Nova's reply was created first, then filled in after Atlas answered.
+  // The server marks the assignment and the teammate's reply, as it does for a real one.
+  const assignment = { ...first, id: crypto.randomUUID(), text: '@Atlas Check the opening time.', handoffTo: teammate }
+  const answer = { ...first, id: crypto.randomUUID(), botId: teammate, text: 'I checked the schedule.', handoffFrom: lead }
+  const partial = { ...first, id: crypto.randomUUID(), status: 'stopped', text: 'Checking…' }
   server = createApp({
-    runtime,
+    runtime: {
+      ...runtime,
+      async snapshot(...args) {
+        const state = await runtime.snapshot(...args)
+        const index = state.messages.findIndex((m) => m.id === first.id)
+        if (index >= 0) state.messages.splice(index + 1, 0, assignment, answer, partial)
+        return state
+      },
+    },
     subscribe: () => () => {},
     push: { publicKey: null },
     dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),

@@ -255,6 +255,102 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
     assert.equal(await send(text), text)
 })
 
+test('approval is saved, listed, validated and kept when a new key is pasted', async (t) => {
+  const options = setup(t)
+  const vault = createVault(options)
+  const add = (variable, fields = {}, extra = {}) =>
+    vault.action(
+      { action: 'save', label: variable, fields: { variable, ...fields }, value: 'value-for-' + variable, ...extra },
+      valid,
+    )
+  await add('POSTIZ_API_KEY', { approval: 'ask' })
+  const find = async (variable) =>
+    (await createVault(options).action({ action: 'list' }, valid)).find((r) => r.fields.variable === variable)
+  let row = await find('POSTIZ_API_KEY')
+  assert.equal(row.fields.approval, 'ask')
+  await assert.rejects(add('OTHER_KEY', { approval: 'never' }), /ask or auto/)
+  await assert.rejects(add('OTHER_KEY', { approval: true }))
+  await assert.rejects(
+    vault.action(
+      { action: 'save', kind: 'login', label: 'Site', fields: { username: 'me', approval: 'ask' }, value: 'pass' },
+      valid,
+    ),
+  )
+  // A pasted replacement and a save without the field both keep the choice.
+  await vault.absorb('POSTIZ_API_KEY=' + 'zz98yy76'.repeat(8))
+  assert.equal(vault.secret('POSTIZ_API_KEY').value, 'zz98yy76'.repeat(8))
+  assert.equal(vault.gated('POSTIZ_API_KEY'), true)
+  row = await find('POSTIZ_API_KEY')
+  await vault.action({ ...row, action: 'save', fields: { variable: 'POSTIZ_API_KEY' } }, valid)
+  assert.equal(vault.gated('POSTIZ_API_KEY'), true)
+  row = await find('POSTIZ_API_KEY')
+  await vault.action({ ...row, action: 'save', fields: { ...row.fields, approval: '' } }, valid)
+  assert.deepEqual((await find('POSTIZ_API_KEY')).fields, { variable: 'POSTIZ_API_KEY' })
+  assert.equal(vault.gated('POSTIZ_API_KEY'), false)
+  await vault.absorb('STRIPE_SECRET_KEY=sk_live_abcdefghijk1234567')
+  assert.equal(vault.gated('STRIPE_SECRET_KEY'), true)
+})
+
+test('bare Stripe keys get names and the value still protects renamed keys unless set to auto', async (t) => {
+  const vault = createVault(setup(t))
+  for (const mode of ['live', 'test']) {
+    for (const [prefix, variable] of [['sk', 'STRIPE_SECRET_KEY'], ['rk', 'STRIPE_RESTRICTED_KEY']]) {
+      const value = prefix + '_' + mode + '_abcdefghijk1234567'
+      const result = await vault.absorb(value)
+      assert.equal(result.text, '[' + variable + ' saved in Vault]')
+      assert.equal(vault.secret(variable).value, value)
+      assert.equal(vault.gated(variable), true)
+      const alias = 'OTHER_' + prefix.toUpperCase() + '_' + mode.toUpperCase()
+      const rows = await vault.action({ action: 'save', label: alias, value: value + '2' }, valid)
+      const row = rows.find((r) => r.fields.variable === alias)
+      assert.equal(row.gated, true)
+      assert.ok(!JSON.stringify(rows).includes(value))
+      assert.equal(vault.gated(alias), true)
+      assert.equal(vault.names().find((r) => r.variable === alias).gated, true)
+      await vault.action({ ...row, action: 'save', fields: { variable: alias, approval: 'auto' } }, valid)
+      assert.equal(vault.gated(alias), false)
+    }
+  }
+})
+
+test('spending keys are gated by default and names carry no values', async (t) => {
+  const vault = createVault(setup(t))
+  assert.deepEqual(vault.names(), [])
+  const expected = {
+    STRIPE_API_KEY: true,
+    WHOP_API_KEY: true,
+    whop_secret: true,
+    MERCURY_TOKEN: true,
+    WHOP_ADS_TOKEN: false,
+    META_ADS_TOKEN: false,
+    POSTIZ_API_KEY: false,
+    STRIPE_READ_KEY: false,
+    POSTIZ_ADMIN_KEY: true,
+  }
+  const chosen = { STRIPE_READ_KEY: 'auto', POSTIZ_ADMIN_KEY: 'ask' }
+  for (const variable of Object.keys(expected))
+    await vault.action(
+      {
+        action: 'save',
+        label: variable,
+        fields: { variable, approval: chosen[variable] ?? '' },
+        value: 'value-for-' + variable,
+      },
+      valid,
+    )
+  await vault.action(
+    { action: 'save', kind: 'payment', label: 'Travel', fields: { method: 'Visa', last4: '3210' } },
+    valid,
+  )
+  for (const [name, gated] of Object.entries(expected)) assert.equal(vault.gated(name), gated, name)
+  assert.equal(vault.gated('STRIPE_MISSING'), false)
+  assert.deepEqual(
+    vault.names(),
+    Object.entries(expected).map(([variable, gated]) => ({ variable, label: variable, gated })),
+  )
+  assert.ok(!JSON.stringify(vault.names()).includes('value-for-'))
+})
+
 test('without a vault a key is refused before anything is stored', async (t) => {
   const app = createRuntime({
     path: ':memory:',
@@ -267,6 +363,42 @@ test('without a vault a key is refused before anything is stored', async (t) => 
   for (const text of ['ak_exampleSecretOnly123', 'password: sunflower', 'Bearer abcdefgh12345678'])
     await assert.rejects(app.action({ type: 'send', threadId, text, requestId: randomUUID() }), /Vault is off/)
   assert.equal((await app.snapshot()).messages.length, 0)
+})
+
+test('a meeting picked from one of several accounts opens on the next read', async (t) => {
+  const { workspaceApps } = await import('./composio-project.mjs')
+  const vault = createVault(setup(t))
+  await vault.action({ action: 'save', kind: 'env', label: 'COMPOSIO_API_KEY', value: 'ak_' + 'mockCredentialForTests' }, valid)
+  const [row] = await vault.action({ action: 'list' }, valid)
+  let pinned
+  const fetcher = async (url, init) => {
+    const { pathname } = new URL(url)
+    if (pathname.endsWith('/tool_router/session')) {
+      const input = JSON.parse(init.body)
+      pinned = input.connected_accounts.fathom[0]
+      return Response.json({ session_id: 'trs_pinned', config: input })
+    }
+    if (pathname.endsWith('/proxy_execute')) {
+      const { endpoint } = JSON.parse(init.body)
+      const data = endpoint.includes('/summary')
+        ? { summary: { markdown_formatted: 'Notes of ' + pinned } }
+        : { items: [{ title: 'Budget', recording_start_time: '2026-12-08T08:00:00Z', recording_id: 32 }] }
+      return Response.json({ result_type: 'completed', status: 200, data })
+    }
+    const items = ['ca_one', 'ca_two'].map((id) => ({
+      id, user_id: 'user-A', toolkit: { slug: 'fathom' }, status: 'ACTIVE', is_disabled: false, auth_config: { is_disabled: false },
+    }))
+    return Response.json({ items })
+  }
+  const apps = workspaceApps({ vault, env: {}, fetcher })
+  await vault.action({ ...row, action: 'save', project: true }, valid)
+  const read = { action: 'read', slug: 'fathom' }
+  const [first, second] = (await apps.action(read)).choices.map((c) => c.handle)
+  const [{ selection }] = (await apps.action({ ...read, connection: second })).meetings
+  const { items } = await apps.action({ ...read, connection: second, selection })
+  assert.match(JSON.stringify(items), /Notes of ca_two/)
+  // The pick belongs to the account it came from.
+  await assert.rejects(apps.action({ ...read, connection: first, selection }), /changed/)
 })
 
 test('project mode is opt-in, paginated, masked and revocable across profiles', async (t) => {
@@ -368,4 +500,35 @@ test('Vault usage notes survive rotation, show alongside names and never accept 
   await assert.rejects(save({ note: 'Use replacement-token here' }, { label: 'OTHER_KEY' }))
   const [cleared] = await save({ note: '' }, { id: rotated.id, revision: rotated.revision })
   assert.equal(cleared.fields.note, undefined)
+})
+
+test('a bare pasted key is saved, under the name the bot asked for', async (t) => {
+  const jwt = ['eyJ' + 'a1B2'.repeat(20), 'eyJ' + 'c3D4'.repeat(60), 'e5F6'.repeat(11)].join('.')
+  const said = jwt + '\n\n\nHere it is!'
+  const vault = createVault(setup(t))
+  const result = await vault.absorb(said, ['TWENTY_API_KEY'])
+  assert.equal(result.text, '[TWENTY_API_KEY saved in Vault]\n\n\nHere it is!')
+  assert.equal(vault.secret('TWENTY_API_KEY').value, jwt)
+  const unasked = createVault(setup(t))
+  assert.equal((await unasked.absorb(said)).text, '[API_KEY saved in Vault]\n\n\nHere it is!')
+  assert.equal(unasked.secret('API_KEY').value, jwt)
+  // The owner endpoint passes the asked names on too.
+  const token = 'q7R8'.repeat(10)
+  const viaAction = await vault.action({ action: 'absorb', text: token, asked: ['OTHER_API_KEY'] }, valid)
+  assert.equal(viaAction.text, '[OTHER_API_KEY saved in Vault]')
+  assert.equal(vault.secret('OTHER_API_KEY').value, token)
+  // A name that is taken is never replaced by a bare key. That key gets a name of its own.
+  const next = 'm4N5'.repeat(10)
+  assert.equal((await vault.absorb(next, ['OTHER_API_KEY'])).text, '[PASTED_KEY saved in Vault]')
+  assert.deepEqual([vault.secret('OTHER_API_KEY').value, vault.secret('PASTED_KEY').value], [token, next])
+  // A bot adds under a new name only, whatever the value looks like.
+  const odd = '$' + 'sk_' + 'live_' + 'k9L8'.repeat(8)
+  await vault.absorb('STRIPE_SECRET_KEY=' + odd.slice(1))
+  assert.equal(await vault.add('NEW_THING_KEY', odd), 'NEW_THING_KEY')
+  assert.deepEqual([vault.secret('NEW_THING_KEY').value, vault.secret('STRIPE_SECRET_KEY').value], [odd, odd.slice(1)])
+  for (const name of ['NEW_THING_KEY', 'new_thing_key', 'OTHER_API_KEY', 'not a name']) await assert.rejects(vault.add(name, 'another-value-123456'), name)
+  assert.equal(vault.secret('OTHER_API_KEY').value, token)
+  // Written out with its name, it replaces the old one, as before.
+  await vault.absorb('OTHER_API_KEY=' + next + 'x')
+  assert.equal(vault.secret('OTHER_API_KEY').value, next + 'x')
 })

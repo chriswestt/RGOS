@@ -53,12 +53,6 @@ const server = createApp({
       const result = await runtime.snapshot(since)
       for (const run of result.runs)
         if (retired.has(run.id)) Object.assign(run, { retiredSource: true, recallBlocked: true })
-      for (const message of result.messages) {
-        if (message.botId && message.id === runtime.taskDetails(message.runId)?.stages.at(-1)?.messageId) {
-          message.actions = [{ tool: 'read', kind: 'read', summary: 'Checked the source footage', ok: false }]
-          message.actionTotals = { count: 13, failed: 1 }
-        }
-      }
       return result
     },
   },
@@ -133,16 +127,10 @@ try {
   await expect(routes.filter({ hasText: 'Nova' }).first()).toContainText('to')
   if (process.env.RGOS_SCREENSHOTS)
     await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/private-handoff.png' })
-  await expect(page.locator('.transcript .action-trail')).toHaveCount(0)
-  await expect(page.locator('.transcript')).not.toContainText('Did 13 things')
   await menu(article.last(), 'Task activity')
   await expect(dialog).toContainText('Temporarily unavailable.')
   await btn('Retry', dialog).click()
   await expect(dialog).toContainText('Usage limit')
-  const details = btn('13 steps · 1 failed', dialog)
-  await details.click()
-  await expect(dialog.getByText('Checked the source footage')).toBeVisible()
-  await details.click()
   await expect(dialog).toContainText('Check the closing shot')
   await expect(dialog).toContainText('Review')
   await expect(dialog).not.toContainText('private provider')

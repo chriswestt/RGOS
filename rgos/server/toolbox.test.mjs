@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createPostiz } from './postiz.mjs'
+import { createToolbox } from './toolbox.mjs'
+
+const secret = 'sk-TOPSECRET1234567890'
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+function fakes(over = {}) {
+  const calls = []
+  const rec = (name, reply) => (...args) => {
+    calls.push([name, ...args])
+    return typeof reply === 'function' ? reply(...args) : reply
+  }
+  const deps = {
+    computer: {
+      run: rec('run', async () => ({ code: 0, signal: null, stdout: secret, stderr: '', ms: 5 })),
+      read: rec('read', async () => ({ path: 'a.md', text: secret, lines: 1, truncated: false })),
+      write: rec('write', async () => ({ path: 'a.md', bytes: 3 })),
+      list: rec('list', async () => ({ entries: [], truncated: false })),
+      search: rec('search', async () => ({ matches: [], truncated: false })),
+    },
+    library: { find: rec('find', [{ source: 'guide', body: secret }]) },
+    memory: {
+      older: rec('older', [{ id: 'm1', text: 'earlier' }]),
+      canRecall: rec('canRecall', () => () => true),
+    },
+    team: {
+      roster: rec('roster', [
+        { id: 'b1', name: 'Eva', roleTitle: 'Assistant' },
+        { id: 'b2', name: 'Rachel', roleTitle: 'Sales' },
+      ]),
+      ask: rec('ask', async () => 'Done: ' + secret),
+    },
+    work: {
+      status: () => ({ scope: 's1' }),
+      action: rec('work', async (data) =>
+        data.action === 'list'
+          ? { member: {}, tasks: [{ id: 't1' }], truncated: false }
+          : { member: {}, task: { id: 't1', title: 'Ship it' } },
+      ),
+    },
+    integrations: {
+      configured: true,
+      action: rec('app', async (input) => ({ items: [{ slug: 'gmail', text: input.action }] })),
+      mailbox: rec('mailbox', async () => ({
+        address: 'me@example.com',
+        save: rec('save', async (raw, authorize) => authorize()),
+      })),
+    },
+    postiz: {
+      connected: () => true,
+      overview: rec('overview', async () => ({ channels: [], posts: [{ id: 'p1' }] })),
+      plan: rec('plan', (items) => items.map((item) => ({ ...item, account: 'acme', service: 'x' }))),
+      run: rec('postrun', async () => ({ state: 'done' })),
+    },
+    vault: { names: rec('names', [{ variable: 'STRIPE_KEY', label: 'Stripe', gated: true }]) },
+    routines: {
+      list: rec('routines', [{ id: 'r1' }]),
+      create: rec('create', async () => ({ id: 'r2' })),
+      pause: rec('pause', async () => undefined),
+    },
+    browse: rec('browse', async () => JSON.stringify({ url: 'https://example.com/', excerpt: 'hi' })),
+    approvals: { request: rec('approval', async () => ({ id: 'a1' })) },
+    attachments: { open: rec('open', { path: '/x', name: 'x.png', type: 'image/png' }) },
+    ...over,
+  }
+  return { deps, calls, of: (name) => calls.filter((c) => c[0] === name).map((c) => c.slice(1)) }
+}
+
+const context = (over = {}) => ({
+  job: { id: 'j', runId: 'r', threadId: 't', botId: 'b1', task: 'go', scope: { order: ['claude'] } },
+  bot: { id: 'b1', name: 'Eva' },
+  thread: { id: 't', group: false },
+  signal: new AbortController().signal,
+  reader: { valid: () => true },
+  files: [],
+  autonomy: { approvals: false },
+  approved: new Set(),
+  web: false,
+  ...over,
+})
+
+function setup(over, ctxOver) {
+  const fake = fakes(over)
+  const box = createToolbox(fake.deps)
+  const ctx = context(ctxOver)
+  return { ...fake, box, ctx, call: (name, args) => box.call(ctx, name, args) }
+}
+
+const post = { action: 'schedule', channel: 'c1', at: '2027-01-01T10:00:00Z', text: 'Hello ' + secret }
+
+const happy = [
+  ['computer_run', { command: 'echo ' + secret, cwd: '/workspace/agents/eva' }, 'Ran a script in agents/eva', 'act'],
+  ['file_read', { path: 'a.md' }, 'Read a.md', 'read'],
+  ['file_write', { path: 'a.md', content: secret }, 'Wrote a.md', 'act'],
+  ['file_list', {}, 'Listed the workspace', 'read'],
+  ['file_search', { query: 'voice' }, 'Searched files for “voice”', 'read'],
+  ['knowledge_search', { query: 'voice guide' }, 'Searched the knowledge base for “voice guide”', 'read'],
+  ['chat_search', { query: 'budget' }, 'Searched earlier chat for “budget”', 'read'],
+  ['team_list', {}, 'Looked up 2 teammates', 'read'],
+  ['ask_teammate', { teammate: 'rachel', request: secret }, 'Asked Rachel', 'act'],
+  ['tasks_list', {}, 'Read 1 team task', 'read'],
+  ['task_create', { project: 'P', title: 'Ship it' }, 'Claimed the task “Ship it”', 'act'],
+  ['task_update', { task_id: 't1', revision: 1, stage: 'review' }, 'Moved the task “Ship it” to review', 'act'],
+  ['apps_list', {}, 'Checked connected apps: 1 found', 'read'],
+  ['app_read', { app: 'gmail', query: 'invoice' }, 'Read gmail for “invoice”', 'read'],
+  ['postiz_overview', {}, 'Checked Postiz: 1 post', 'read'],
+  ['postiz_post', { items: [post, post, post] }, 'Scheduled 3 posts in Postiz', 'act'],
+  ['gmail_draft', { subject: 'Hi', body: secret }, 'Saved a Gmail draft “Hi”', 'act'],
+  ['secrets_list', {}, 'Checked Vault key names: 1', 'read'],
+  ['routines_list', {}, 'Read 1 routine', 'read'],
+  ['routine_create', { title: 'Brief', prompt: secret, cron: '0 8 * * 1' }, 'Created the routine “Brief”', 'act'],
+  ['routine_pause', { id: 'r1', paused: true }, 'Paused a routine', 'act'],
+  ['web_read', { url: 'https://example.com/a' }, 'Read a page on example.com', 'read'],
+  ['request_approval', { summary: 'Buy a domain', details: secret }, 'Asked the owner to approve: Buy a domain', 'act'],
+]
+
+test('lists every tool with a closed schema', () => {
+  const { box, ctx } = setup()
+  const listed = box.list(ctx)
+  assert.deepEqual(listed.map((t) => t.name).sort(), happy.map((row) => row[0]).sort())
+  for (const tool of listed) {
+    assert.equal(tool.inputSchema.type, 'object')
+    assert.equal(tool.inputSchema.additionalProperties, false)
+    assert.ok(tool.description.length > 20)
+  }
+})
+
+test('every tool works and gives a short summary without secrets', async () => {
+  for (const [name, args, summary, kind] of happy) {
+    const { call } = setup()
+    const result = await call(name, args)
+    assert.equal(result.ok, true, name + ': ' + result.content)
+    assert.equal(result.summary, summary)
+    assert.equal(result.kind, kind)
+    assert.equal(typeof result.content, 'string')
+    assert.ok(!result.summary.includes(secret))
+  }
+})
+
+test('passes the right inputs to each dependency', async () => {
+  const { call, of, ctx } = setup()
+  await call('computer_run', { command: 'ls', timeout_seconds: 7, keys: ['A'] })
+  const [input, options] = of('run')[0]
+  assert.equal(input.timeoutMs, 7000)
+  assert.deepEqual(input.keys, ['A'])
+  assert.equal(options.signal, ctx.signal)
+  assert.equal(options.approved, ctx.approved)
+  await call('computer_run', { command: 'ls' })
+  assert.equal(of('run')[1][0].timeoutMs, 120000)
+
+  await call('chat_search', { query: 'q' })
+  assert.equal(of('older')[0][0].task, 'q')
+  await call('knowledge_search', { query: 'q' })
+  assert.deepEqual(of('find')[0], ['b1', ['claude'], 'q'])
+
+  await call('task_create', { project: 'P', title: 'T' })
+  assert.equal(of('work')[0][0].scope, 's1')
+  assert.equal(of('work')[0][0].action, 'claim')
+  assert.match(of('work')[0][0].requestId, uuid)
+  await call('task_update', { task_id: 't1', revision: 2, stage: 'done', evidence: 'link' })
+  assert.equal(of('work')[1][0].taskId, 't1')
+  assert.match(of('work')[1][0].requestId, uuid)
+
+  await call('apps_list', { search: 'g' })
+  assert.deepEqual(of('app')[0], [{ action: 'list', connected: true, search: 'g' }, ctx.reader])
+  await call('app_read', { app: 'slack' })
+  assert.deepEqual(of('app')[1][0], { action: 'read', slug: 'slack', query: undefined })
+
+  await call('web_read', { url: 'https://example.com', follow: 'Docs' })
+  assert.deepEqual(of('browse')[0], ['/browse https://example.com\nfollow: Docs', ctx.signal])
+})
+
+test('lets the bot open one meeting from a list itself', async () => {
+  const seen = []
+  const { call } = setup({
+    integrations: {
+      async action(input) {
+        seen.push(input)
+        return input.selection ? { text: 'Notes' } : { meetings: [{ title: 'Standup', selection: 's1' }] }
+      },
+    },
+  })
+  const list = await call('app_read', { app: 'fathom' })
+  assert.match(list.content, /"selection":"s1".*Call app_read again/)
+  assert.equal(seen[0].selection, undefined)
+  const notes = await call('app_read', { app: 'fathom', selection: 's1' })
+  assert.match(notes.content, /Notes/)
+  assert.equal(seen[1].selection, 's1')
+})
+
+test('rejects bad arguments before calling anything', async () => {
+  const { call, calls } = setup()
+  const bad = [
+    ['file_read', {}, /missing field path/],
+    ['file_read', { path: 5 }, /path must be a string/],
+    ['file_read', { path: 'a', extra: 1 }, /unknown field extra/],
+    ['file_read', { path: 'a'.repeat(1001) }, /too long/],
+    ['file_read', { path: '' }, /must not be empty/],
+    ['file_read', [], /must be an object/],
+    ['file_read', { path: 'a', limit: 2001 }, /from 1 to 2000/],
+    ['file_write', { path: 'a', content: 'x'.repeat(1000001) }, /too long/],
+    ['computer_run', { command: 'x'.repeat(20001) }, /too long/],
+    ['computer_run', { command: 'ls', timeout_seconds: 901 }, /from 1 to 900/],
+    ['computer_run', { command: 'ls', keys: [1] }, /keys\[0\] must be a string/],
+    ['knowledge_search', { query: 'q'.repeat(501) }, /too long/],
+    ['ask_teammate', { teammate: 'Rachel', request: 'r'.repeat(8001) }, /too long/],
+    ['request_approval', { summary: 's'.repeat(301), details: 'd' }, /too long/],
+    ['request_approval', { summary: 's', details: 'd'.repeat(4001) }, /too long/],
+    ['task_update', { task_id: 't', revision: 1, stage: 'nope' }, /one of/],
+    ['postiz_post', { items: [] }, /must not be empty/],
+    ['postiz_post', { items: [{ action: 'now', nope: 1 }] }, /unknown field items\[0\]\.nope/],
+    ['gmail_draft', { subject: 's'.repeat(181), body: 'b' }, /too long/],
+    ['gmail_draft', { subject: 's', body: 'b'.repeat(12001) }, /too long/],
+    ['gmail_draft', { to: 'a@b.com, c@d.com', subject: 's', body: 'b' }, /one email address/],
+    ['gmail_draft', { subject: 'a\nBcc: x@y.com', body: 'b' }, /one line/],
+    ['routine_create', { title: 't', prompt: 'p' }, /exactly one/],
+    ['routine_create', { title: 't', prompt: 'p', cron: '* * * * *', every_minutes: 20 }, /exactly one/],
+    ['routine_create', { title: 't', prompt: 'p', date: '2027-01-01' }, /both date and time/],
+    ['routine_create', { title: 't', prompt: 'p', cron: '* * *' }, /5 fields/],
+    ['routine_create', { title: 't', prompt: 'p', every_minutes: 5 }, /from 15 to 1440/],
+  ]
+  for (const [name, args, message] of bad) {
+    const result = await call(name, args)
+    assert.equal(result.ok, false, name)
+    assert.match(result.content, message)
+    assert.ok(result.summary.length <= 140)
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('normalizes each kind of routine', async () => {
+  const { call, of } = setup()
+  await call('routine_create', { title: ' t ', prompt: 'p', cron: ' 0  8 * * 1 ' })
+  await call('routine_create', { title: 't', prompt: 'p', every_minutes: 30, paused: true })
+  await call('routine_create', { title: 't', prompt: 'p', date: '2027-01-02', time: '09:00', timezone: 'UTC' })
+  const [cron, interval, once] = of('create').map((c) => c[1])
+  assert.deepEqual(cron, { title: 't', prompt: 'p', frequency: 'cron', cron: '0 8 * * 1', paused: false })
+  assert.deepEqual(interval, { title: 't', prompt: 'p', frequency: 'interval', everyMinutes: 30, paused: true })
+  assert.deepEqual(once, {
+    title: 't',
+    prompt: 'p',
+    frequency: 'once',
+    date: '2027-01-02',
+    time: '09:00',
+    timezone: 'UTC',
+    paused: false,
+  })
+})
+
+test('hides tools whose dependency is missing and refuses them', async () => {
+  const box = createToolbox({})
+  assert.deepEqual(box.list(context()), [])
+  for (const [name, args] of happy) {
+    const result = await box.call(context(), name, args)
+    assert.equal(result.ok, false, name)
+    assert.match(result.content, /not available/)
+  }
+})
+
+test('hides and refuses private tools for helpers and group chats', async () => {
+  const { box, calls } = setup()
+  const names = (over) => box.list(context(over)).map((t) => t.name)
+  const direct = ['knowledge_search', 'routines_list', 'routine_create', 'routine_pause']
+  const group = { thread: { group: true } }
+  const helper = { job: { parent: 'p' } }
+  for (const [over, hidden] of [
+    [group, direct],
+    [helper, [...direct, 'chat_search', 'ask_teammate', 'request_approval']],
+  ]) {
+    for (const name of hidden) {
+      assert.ok(!names(over).includes(name), name)
+      const [, args] = happy.find(([tool]) => tool === name)
+      assert.match((await box.call(context(over), name, args)).content, /not available/)
+    }
+    assert.match((await box.review(context(over), 'routine_create', {})).problem, /not available/)
+  }
+  assert.ok(names(group).includes('chat_search'))
+  assert.ok(!names({ web: true }).includes('web_read'))
+  assert.deepEqual(calls, [])
+})
+
+test('chat search adds each returned message once to both source lists when present', async () => {
+  const { call, ctx, deps } = setup()
+  ctx.job.evidence = ['m1']
+  ctx.job.sources = { earlier: ['m0'] }
+  deps.memory.older = async () => [{ id: 'm1' }, { id: 'm2' }, { id: 'm2' }]
+  for (let i = 0; i < 2; i++) assert.ok((await call('chat_search', { query: 'cost' })).ok)
+  assert.deepEqual(ctx.job.evidence, ['m1', 'm2'])
+  assert.deepEqual(ctx.job.sources.earlier, ['m0', 'm1', 'm2'])
+  delete ctx.job.evidence
+  deps.memory.older = async () => [{ id: 'm3' }]
+  assert.ok((await call('chat_search', { query: 'cost' })).ok)
+  assert.deepEqual(ctx.job.sources.earlier, ['m0', 'm1', 'm2', 'm3'])
+})
+
+test('reports an unknown tool', async () => {
+  const result = await setup().call('rm_everything', {})
+  assert.equal(result.ok, false)
+  assert.equal(result.kind, 'read')
+})
+
+test('reports a non-zero exit as a result to read', async () => {
+  const { call } = setup({
+    computer: {
+      run: async () => ({ code: 2, stdout: 'o'.repeat(80000), stderr: 'boom', truncated: true, timedOut: true }),
+    },
+  })
+  const result = await call('computer_run', { command: 'x' })
+  assert.equal(result.ok, true)
+  assert.match(result.content, /^exit code: 2\n.*stopped after 120.*\n.*too long/)
+  assert.ok(result.content.endsWith('stderr:\nboom'))
+  assert.ok(result.content.length <= 60000)
+})
+
+test('sends gated keys to request_approval', async () => {
+  const { call } = setup({
+    computer: {
+      run: async () => {
+        throw Object.assign(Error('These keys need approval.'), { needsApproval: ['STRIPE_KEY'] })
+      },
+    },
+  })
+  const result = await call('computer_run', { command: 'pay ' + secret, keys: ['STRIPE_KEY'] })
+  assert.equal(result.ok, false)
+  assert.match(result.content, /request_approval with keys \["STRIPE_KEY"\].*money.*stop/)
+  assert.equal(result.summary, 'Needs approval to use STRIPE_KEY')
+})
+
+test('runs posts in order, reports failures and never retries', async () => {
+  const states = [{ state: 'done' }, { state: 'failed', note: 'No.' }, { state: 'unknown' }]
+  const sent = []
+  const { call, of } = setup({
+    postiz: {
+      overview: async () => ({ channels: [], posts: [] }),
+      plan: (items) => items,
+      run: async (item, open) => {
+        sent.push(item.text)
+        open('f1')
+        return states[sent.length - 1]
+      },
+    },
+  })
+  const result = await call('postiz_post', { items: ['a', 'b', 'c'].map((text) => ({ ...post, text })) })
+  assert.deepEqual(sent, ['a', 'b', 'c'])
+  assert.equal(result.ok, false)
+  assert.equal(result.summary, 'Postiz: 1 done, 1 failed, 1 unconfirmed')
+  assert.deepEqual(JSON.parse(result.content).results.map((r) => r.state), ['done', 'failed', 'unknown'])
+  assert.match(result.content, /Do not send/)
+  assert.equal(of('open').length, 3)
+})
+
+test('stops posting once the owner presses Stop', async () => {
+  const stop = new AbortController()
+  let sent = 0
+  const { call } = setup(
+    {
+      postiz: {
+        overview: async () => ({}),
+        plan: (items) => items,
+        run: async () => {
+          sent++
+          stop.abort()
+          return { state: 'done' }
+        },
+      },
+    },
+    { signal: stop.signal },
+  )
+  const result = await call('postiz_post', { items: [post, post] })
+  assert.equal(sent, 1)
+  assert.equal(result.summary, 'Postiz: 1 done, 1 not sent')
+})
+
+test('the caller decides when to hold a Postiz action', async () => {
+  const { box, ctx, call, of } = setup({ approvals: undefined }, { autonomy: { approvals: true } })
+  assert.ok(box.list(ctx).some((t) => t.name === 'postiz_post'))
+  const request = await box.review(ctx, 'postiz_post', { items: [post] })
+  assert.equal(request.summary, 'Approve 1 Postiz change')
+  assert.match(request.details, /schedule on acme/)
+  assert.ok(request.details.includes(post.text))
+  assert.deepEqual(request.keys, [])
+  assert.equal(of('postrun').length, 0)
+  const result = await call('postiz_post', { items: [post] })
+  assert.equal(result.ok, true)
+  assert.equal(of('postrun').length, 1)
+  assert.equal(of('postrun')[0][2], ctx.signal)
+  assert.ok(!result.summary.includes(secret))
+})
+
+test('review checks arguments and shows complete commands and routines without running them', async () => {
+  const { box, ctx, calls, call } = setup()
+  const review = (name, args) => box.review(ctx, name, args)
+  for (const [name, args] of [
+    ['computer_run', { command: 'ls', timeout_seconds: 0 }],
+    ['postiz_post', { items: [post, { action: 'bogus' }] }],
+    ['routine_create', { title: 'Hi', prompt: 'Go', cron: '0 8 * * *', every_minutes: 30 }],
+  ]) assert.deepEqual(await review(name, args), { problem: (await call(name, args)).content })
+  assert.deepEqual(await review('file_read', {}), { problem: 'This tool does not need approval.' })
+  const command = 'echo hello\n' + 'a'.repeat(500) + '\necho done'
+  const keys = ['FIRST_KEY', 'SECOND_KEY']
+  const run = await review('computer_run', { command, keys, cwd: 'agents/eva', timeout_seconds: 33 })
+  assert.deepEqual(run.keys, keys)
+  for (const part of [command, '/workspace/agents/eva', '33 seconds', ...keys]) assert.ok(run.details.includes(part))
+  const plain = await review('computer_run', { command })
+  assert.deepEqual(plain.keys, [])
+  assert.match(plain.details, /\/workspace\n.*120 seconds/)
+  const base = { title: 'Brief', prompt: 'Read the notes.\n' + 'p'.repeat(500) }
+  for (const [args, parts] of [
+    [{ cron: '0 8 * * 1', timezone: 'UTC' }, ['Mondays at 8:00 AM', '0 8 * * 1', 'UTC']],
+    [{ cron: '0 9 29 2 *' }, ['Every Feb 29 at 09:00', '0 9 29 2 *']],
+    [{ every_minutes: 30, paused: true }, ['Every 30 minutes', 'paused: yes']],
+    [{ date: '2028-01-01', time: '09:00' }, ['Once on 2028-01-01 at 09:00', 'America/Los_Angeles']],
+  ]) {
+    const result = await review('routine_create', { ...base, ...args })
+    assert.deepEqual(result.keys, [])
+    for (const part of [base.title, base.prompt, ...parts]) assert.ok(result.details.includes(part), part)
+    assert.ok(result.summary.length <= 300 && !result.summary.includes('\n'))
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('review refuses to cut any action short', async () => {
+  const { box, ctx, of } = setup()
+  const long = 'x'.repeat(4000)
+  const single = await box.review(ctx, 'computer_run', { command: 'x' })
+  const fits = long.slice(single.details.length - 1)
+  const exact = await box.review(ctx, 'computer_run', { command: fits })
+  assert.equal(exact.details.length, 4000)
+  assert.ok(exact.details.endsWith(fits))
+  for (const [name, args] of [
+    ['computer_run', { command: fits + 'x' }],
+    ['routine_create', { title: 'Brief', prompt: long, every_minutes: 60 }],
+    ['postiz_post', { items: [{ ...post, text: long }] }],
+  ])
+    assert.deepEqual(await box.review(ctx, name, args), {
+      problem: 'This is too long to show the owner in full for approval. Split it into smaller steps.',
+    })
+  assert.equal(of('postrun').length, 0)
+  assert.equal(of('approval').length, 0)
+})
+
+test('Postiz review shows all planned items and refuses a rejected plan', async () => {
+  const postiz = {
+    overview: async () => ({
+      channels: [{ id: 'c1', service: 'instagram' }],
+      posts: [{ id: 'p2', channel: 'c1', at: post.at, text: 'Old caption' }],
+    }),
+    plan: createPostiz({ now: () => Date.parse(post.at) }).plan,
+  }
+  const { box, ctx, calls } = setup({ postiz }, { files: [{ id: 'f', name: 'clip.mp4' }] })
+  const review = (items) => box.review(ctx, 'postiz_post', { items })
+  assert.match((await review([post])).problem, /Instagram/)
+  const mediaUrls = ['https://example.com/a.jpg', 'https://example.com/b.jpg']
+  const result = await review([{ ...post, files: [1], mediaUrls }, { action: 'delete', post: 'p2' }])
+  for (const part of ['schedule', 'c1', 'instagram', post.at, post.text, 'clip.mp4', ...mediaUrls, 'delete', 'p2', 'Old caption'])
+    assert.ok(result.details.includes(part), part)
+  assert.deepEqual(calls, [])
+})
+
+test('works with the real Postiz planner, including a rejected plan', async () => {
+  const real = createPostiz({ vault: undefined })
+  const run = []
+  const postiz = {
+    overview: async () => ({ channels: [{ id: 'c1', name: 'acme', service: 'instagram' }], posts: [] }),
+    plan: real.plan,
+    run: async (item) => (run.push(item), { state: 'done' }),
+  }
+  const { call } = setup({ postiz }, { files: [{ id: 'f1', name: 'x.png', type: 'image/png' }] })
+  const rejected = await call('postiz_post', { items: [{ action: 'now', channel: 'c1', text: 'no image' }] })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.content, /Instagram posts have an image or video/)
+  assert.equal(run.length, 0)
+  const sent = await call('postiz_post', { items: [{ action: 'now', channel: 'c1', text: 'hi', files: [1] }] })
+  assert.equal(sent.ok, true)
+  assert.equal(sent.summary, 'Posted 1 post in Postiz')
+  assert.equal(run[0].files[0].id, 'f1')
+})
+
+test('a bot picks one of several accounts itself', async () => {
+  const seen = []
+  const choices = [
+    { handle: 'a'.repeat(32), label: 'Profile 1' },
+    { handle: 'b'.repeat(32), label: 'Profile 2' },
+  ]
+  let drafted
+  const { call } = setup({
+    integrations: {
+      async action(input) {
+        seen.push(input)
+        return input.connection ? { items: [{ title: 'Invoice' }] } : { choices }
+      },
+      async mailbox(handle) {
+        if (!handle) return { choices }
+        if (handle === choices[1].handle) throw Error('No access')
+        return { address: 'me@example.com', save: async () => (drafted = handle) && true }
+      },
+    },
+  })
+  const list = await call('app_read', { app: 'gmail', query: 'invoice' })
+  assert.equal(list.ok, true)
+  assert.match(list.content, /"account":"a{32}","label":"Profile 1","address":"me@example\.com"/)
+  assert.match(list.content, /"account":"b{32}","label":"Profile 2"\}/)
+  assert.match(list.content, /Call app_read again with the account you need/)
+  assert.equal(seen[0].connection, undefined)
+  assert.match((await call('app_read', { app: 'gmail', query: 'invoice', account: choices[0].handle })).content, /Invoice/)
+  assert.equal(seen[1].connection, choices[0].handle)
+  const unsure = await call('gmail_draft', { subject: 's', body: 'b' })
+  assert.match(unsure.content, /Nothing was saved\. .* ask the owner\. Never save it in more than one/)
+  assert.equal(drafted, undefined)
+  assert.equal((await call('gmail_draft', { subject: 's', body: 'b', account: choices[0].handle })).ok, true)
+  assert.equal(drafted, choices[0].handle)
+})
+
+test('builds a draft message and never claims an unconfirmed one', async () => {
+  let raw
+  const mailbox = (save) => ({ mailbox: async () => ({ address: 'me@example.com', save }) })
+  const good = setup({
+    integrations: mailbox(async (value, authorize) => ((raw = value), authorize())),
+  })
+  await good.call('gmail_draft', { to: 'a@example.com', subject: 'Héllo', body: 'one\ntwo' })
+  const message = Buffer.from(raw, 'base64url').toString()
+  assert.match(message, /^To: a@example\.com\r\nSubject: =\?UTF-8\?B\?/)
+  assert.ok(message.endsWith(Buffer.from('one\r\ntwo').toString('base64')))
+
+  const unsure = setup({
+    integrations: mailbox(async (value, authorize) => {
+      authorize()
+      throw Error()
+    }),
+  })
+  const result = await unsure.call('gmail_draft', { subject: 's', body: 'b' })
+  assert.equal(result.ok, false)
+  assert.match(result.content, /Check Gmail Drafts/)
+})
+
+test('resolves teammates and refuses itself', async () => {
+  const { call, of } = setup()
+  await call('ask_teammate', { teammate: 'b2', request: 'x' })
+  await call('ask_teammate', { teammate: 'RACHEL', request: 'x' })
+  assert.deepEqual(of('ask').map((c) => c[1]), ['b2', 'b2'])
+  const unknown = await call('ask_teammate', { teammate: 'Bob', request: 'x' })
+  assert.match(unknown.content, /Eva, Rachel/)
+  const self = await call('ask_teammate', { teammate: 'eva', request: 'x' })
+  assert.equal(self.ok, false)
+  assert.equal(of('ask').length, 2)
+})
+
+test('cuts long content and long summaries', async () => {
+  const { call } = setup({ team: { roster: () => [{ id: 'b2', name: 'R' }], ask: async () => 'y'.repeat(70000) } })
+  const long = await call('ask_teammate', { teammate: 'R', request: 'x' })
+  assert.ok(long.content.length <= 60000)
+  assert.match(long.content, /Cut here: \d+ more characters/)
+  const path = await setup().call('computer_run', { command: 'x', cwd: 'f'.repeat(900) })
+  assert.ok(path.summary.length <= 140)
+  const hidden = await setup().call('file_search', { query: 'password is hunter2' })
+  assert.ok(!hidden.summary.includes('hunter2'))
+})
+
+test('shows only sentences meant for people', async () => {
+  const failing = (error) => setup({ computer: { read: async () => Promise.reject(error) } })
+  const read = async (error) => (await failing(error).call('file_read', { path: 'a' })).content
+  assert.equal(await read(Error('No such file.')), 'No such file.')
+  assert.equal(await read(Object.assign(Error('Vault is locked.'), { vaultError: true })), 'Vault is locked.')
+  const generic = 'That did not work. Try again or use another way.'
+  assert.equal(await read(new TypeError('x is undefined')), generic)
+  assert.equal(await read(Object.assign(Error('connect /run/x.sock'), { code: 'ECONNREFUSED' })), generic)
+  assert.equal(await read(Error()), generic)
+})
+
+test('rethrows after Stop and reads a failed page as a failure', async () => {
+  const stop = new AbortController()
+  const { call } = setup(
+    {
+      computer: {
+        read: async () => {
+          stop.abort()
+          throw Error('stopped')
+        },
+      },
+    },
+    { signal: stop.signal },
+  )
+  await assert.rejects(call('file_read', { path: 'a' }), /stopped/)
+  await assert.rejects(call('team_list', {}), { name: 'AbortError' })
+
+  const page = setup({ browse: async () => 'No page was read. Say so.' })
+  const result = await page.call('web_read', { url: 'https://example.com' })
+  assert.equal(result.ok, false)
+  assert.equal(result.summary, 'Could not read example.com')
+})
