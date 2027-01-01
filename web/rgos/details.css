@@ -1,13 +1,13 @@
 /* The chat stays mounted when the details column opens. */
 .workspace:has(> .details-pane) {
-  grid-template-columns: var(--rail-size) minmax(0, 1fr) auto;
+  grid-template-columns: 68px minmax(0, 1fr) auto;
 }
 .workspace.expanded:has(> .details-pane) {
-  grid-template-columns: min(var(--rail-width, 320px), 100vw - 400px) minmax(0, 1fr) auto;
+  grid-template-columns: 260px minmax(0, 1fr) auto;
 }
 .workspace:has(> .details-pane) .chat {
   min-width: 0;
-  --inset: 24px;
+  --inset: clamp(14px, 1.5vw, 26px);
 }
 .details-pane,
 .dt-inner {
@@ -17,8 +17,8 @@
   min-height: 0;
   min-width: 0;
   color: var(--text);
-  background: var(--bg);
-  --dt-pad: 12px;
+  background: var(--panel);
+  --dt-pad: 20px;
 }
 .details-pane {
   position: relative;
@@ -37,7 +37,7 @@
   height: 100dvh;
   max-width: 100vw;
   max-height: 100dvh;
-  background: var(--bg);
+  background: var(--panel);
   border: 0;
   outline: none;
   box-shadow: var(--sheet-shadow);
@@ -79,12 +79,16 @@
 .dt-heading,
 .dt-row,
 .dt-empty,
-.dt-link {
+.dt-link,
+.dt-models,
+.dt-models span,
+.dt-profile-details summary {
   display: flex;
   align-items: center;
 }
 .dt-bar,
-.dt-heading {
+.dt-heading,
+.dt-profile-details summary {
   justify-content: space-between;
 }
 .dt-bar {
@@ -169,13 +173,13 @@
 }
 .dt-tabs {
   gap: 4px;
-  justify-content: center;
-  padding: 0 var(--dt-pad) 8px;
+  padding-inline: var(--dt-pad);
+  border-bottom: 1px solid var(--border);
   flex: none;
 }
 .dt-tabs button {
-  border-radius: 18px;
-  padding: 4px 11px;
+  flex: 1;
+  padding: 10px 0 11px;
   line-height: 20px;
   color: var(--muted);
   font-size: 13px;
@@ -186,9 +190,13 @@
 .dt-tabs button[aria-selected='true'] {
   color: var(--text);
 }
-.dt-tabs button[aria-selected='true'],
-.dt-tabs button:hover {
-  background: var(--surface);
+.dt-tabs button[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--text);
 }
 .dt-view {
   flex: 1;
@@ -204,16 +212,51 @@
   outline: 2px solid var(--blue);
   outline-offset: -2px;
 }
-.dt-about {
+.dt-profile-details {
+  padding-block: 16px;
+}
+.dt-profile-details summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 520;
+  min-height: 36px;
+  list-style: none;
+}
+.dt-profile-details summary::-webkit-details-marker {
+  display: none;
+}
+.dt-profile-details summary svg {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 19px;
-  margin: 16px 0 18px;
+}
+.dt-profile-details details[open] svg {
+  transform: rotate(180deg);
+}
+.dt-profile-details details p {
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 5;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
+  margin: 5px 0 12px;
+  color: var(--muted);
+  font-size: max(13px, calc(var(--message-size) - 2px));
+  line-height: 1.6;
+}
+.dt-models {
+  color: var(--muted);
+  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 8px 4px;
+  line-height: 22px;
+}
+.dt-models span {
+  gap: 5px;
+}
+.dt-models span svg {
+  color: var(--faint);
+}
+.dt-section {
+  padding: 16px 0;
+}
+.dt-section:not(:first-child) {
+  border-top: 1px solid var(--border);
 }
 .dt-view > .dt-row {
   margin-block: 12px;
@@ -238,9 +281,8 @@
   margin-top: 6px;
 }
 .dt-row {
-  width: 100%;
-  background: var(--surface);
-  margin: 2px 0;
+  width: calc(100% + 16px);
+  margin: 0 -8px;
   border-radius: 10px;
   padding: 9px 8px;
   text-align: left;
@@ -249,7 +291,7 @@
 }
 .dt-row:hover:not(:disabled),
 .dt-more:hover {
-  background: var(--hover);
+  background: var(--surface);
 }
 .dt-row > svg {
   color: var(--faint);
@@ -370,7 +412,7 @@
 }
 .dt-modes button[aria-pressed='true'] {
   color: var(--text);
-  background: var(--bg);
+  background: var(--panel);
   box-shadow: 0 1px 4px #0002;
 }
 .dt-members {
@@ -430,136 +472,4 @@
   height: 100%;
   font-size: 16px;
   cursor: pointer;
-}
-
-.dt-intro {
-  padding: 12px;
-  margin: 12px 0 18px;
-  border-radius: 12px;
-  background: var(--surface);
-}
-.dt-intro .dt-about {
-  margin: 0;
-  color: var(--text);
-  white-space: pre-line;
-}
-.dt-about[data-expanded='true'] {
-  display: block;
-}
-.dt-heading h3 {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 430;
-}
-@media (min-height: 620px) {
-  .dt-bar {
-    position: relative;
-    height: 0;
-    z-index: 1;
-  }
-  .dt-bar h2 {
-    position: absolute;
-    clip-path: inset(50%);
-  }
-  .dt-bar .icon {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    color: var(--muted);
-  }
-  .dt-profile {
-    flex-direction: column;
-    text-align: center;
-    padding: 22px 44px 8px;
-    gap: 12px;
-  }
-  .dt-profile > div {
-    max-width: 100%;
-  }
-  .dt-profile h3 {
-    font-size: 17px;
-    font-weight: 480;
-  }
-  .dt-profile .dt-link {
-    margin-inline: auto;
-    color: var(--muted);
-  }
-}
-
-.dt-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  position: sticky;
-  top: 0;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 24px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  color: var(--muted);
-  z-index: 2;
-}
-.dt-search input {
-  flex: 1;
-  font-size: 14px;
-  color: var(--text);
-}
-.dt-search:focus-within {
-  border-color: var(--blue);
-}
-.dt-view[aria-labelledby='dt-Library'] .dt-row {
-  min-height: 40px;
-  padding-block: 4px;
-  gap: 8px;
-  margin-block: 0;
-}
-.dt-view[aria-labelledby='dt-Library'] .dt-row:has(+ .dt-row) {
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.dt-view[aria-labelledby='dt-Library'] .dt-row + .dt-row {
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-}
-.dt-view[aria-labelledby='dt-Library'] .dt-caption strong {
-  display: block;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.dt-view[aria-labelledby='dt-Library'] .dt-caption small {
-  display: none;
-}
-.dt-thumbnail {
-  width: 26px;
-  height: 26px;
-  object-fit: cover;
-  border-radius: 5px;
-}
-@media (hover: hover) and (min-height: 620px) {
-  .dt-row:is(:hover, :focus-visible) .dt-thumbnail {
-    position: absolute;
-    left: 12px;
-    top: 12px;
-    width: calc(100% - 24px);
-    height: 156px;
-    object-fit: contain;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    box-shadow: var(--sheet-shadow);
-    border-radius: 12px;
-    pointer-events: none;
-    z-index: 3;
-  }
-  .dt-inner {
-    position: relative;
-  }
-}
-@media (pointer: coarse) {
-  .dt-search input {
-    font-size: 16px;
-  }
-  .dt-view[aria-labelledby='dt-Library'] .dt-row {
-    min-height: 46px;
-  }
 }

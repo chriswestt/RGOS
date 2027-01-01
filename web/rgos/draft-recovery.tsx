@@ -7,6 +7,8 @@ import type { DraftBook } from './draft-book'
 import type { Slot } from './draft-storage'
 import './draft-recovery.css'
 
+declare const __BRANDED__: boolean
+
 export function RecoverySettings({
   book,
   remote,
@@ -30,7 +32,7 @@ export function RecoverySettings({
           <span className="rp-detail">
             Unsent text and attachments are saved encrypted in this browser and are back in the composer
             when you return.
-            {remote ? ' Signing out clears them. A new login can’t open earlier drafts.' : ''}
+            {remote ? ' Signing out clears them.' : ''}
           </span>
         </span>
         <Switch
@@ -131,9 +133,7 @@ export function DraftNotice({
     return () => clearTimeout(timeout)
   }, [note])
   const active = state.active.get(id)
-  // Leave out this tab's own copies, including a message that is being sent.
-  const mine = new Set([...state.active.values()].map((slot) => slot.id))
-  const copies = state.copies.filter((s) => s.thread === id && !mine.has(s.id))
+  const copies = state.copies.filter((s) => s.thread === id && active?.id !== s.id)
   const saving = state.saving.has(id)
   // Persist every edit immediately. Only replace the last saved status if
   // storage is actually slow, so typing doesn't flash or announce a spinner.
@@ -169,7 +169,8 @@ export function DraftNotice({
     try {
       const empty = () => mounted.current && !settled.current
       const result = await book.reopen(slot, empty, (draft) => apply(draft, true))
-      if (result === 'sent') report('accepted')
+      // The message is in the chat already, so there is nothing to review.
+      if (result === 'sent' && !__BRANDED__) report('accepted')
     } catch {
       /* the chip still offers this copy */
     } finally {
@@ -241,7 +242,7 @@ export function DraftNotice({
                 : 'Already sent. Check this chat for the original message.'}
             </button>
           ) : status ? (
-            <span className="dr-saved" data-confirmed={(!!active && !showSaving) || undefined} role="status" aria-busy={saving}>
+            <span className="dr-saved" role="status" aria-busy={saving}>
               {showSaving || opening ? (
                 <LoaderCircle size={13} className="spin" />
               ) : (

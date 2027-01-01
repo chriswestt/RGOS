@@ -556,6 +556,13 @@ textarea.rp-input {
   .rp-switch span {
     transition: transform 0.16s ease;
   }
+  .rp-switch,
+  .rp-rail button,
+  .rp-row,
+  .rp-select,
+  .rp-move button {
+    transition: background 0.14s ease;
+  }
   .rp-colors button span {
     transition: transform 0.15s ease;
   }

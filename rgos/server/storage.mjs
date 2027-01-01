@@ -67,6 +67,10 @@ export function openStorage({ directory, statfs = statfsSync }) {
         return runtime.documents(payload)
       },
       avatarPhoto: runtime.avatarPhoto,
+      saveOwner(data) {
+        requireSpace()
+        return runtime.saveOwner(data)
+      },
       hasThread: runtime.hasThread,
       alertBot: runtime.alertBot,
       editorModels: runtime.editorModels,

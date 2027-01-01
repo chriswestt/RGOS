@@ -4,6 +4,8 @@ import { failure, request } from './client'
 import { AppTile, sources } from './app-icons'
 import './connections.css'
 
+declare const __BRANDED__: boolean
+
 const endpoint = '/api/integrations'
 const statusLabel = {
   catalog: 'Directory',
@@ -123,7 +125,7 @@ type Page = {
 }
 const count = (n: number) => n.toLocaleString('en-US')
 
-function capability(app: Toolkit) {
+export function capability(app: Toolkit) {
   if (app.slug === 'bland_ai') return 'Approved phone calls'
   if (app.slug === 'recallai') return 'Approved meeting attendance'
   if (app.slug === 'gmail') return 'Read excerpts and save drafts'
@@ -200,7 +202,7 @@ export function AppMatches({
   if (!result || result.term !== query || !result.data.items.length) return null
   return (
     <>
-      <h3>{query ? 'Matching apps' : 'Explore apps'}</h3>
+      <h3>{query ? 'Matching apps' : 'Apps via Composio'}</h3>
       {result.data.items.slice(0, 6).map((app) => (
         <button key={app.slug} className="ca-row" onClick={() => open(app)}>
           <AppTile slug={app.slug} />
@@ -466,6 +468,8 @@ export function Integrations({
   const [selected, setSelected] = useState<Toolkit | undefined>(initialApp)
   const scroller = useRef<HTMLDivElement>(null)
   const scrollTop = useRef(0)
+  // An app opened from the Rhare gallery goes straight back to it.
+  const direct = __BRANDED__ && !!initialApp && selected?.slug === initialApp.slug
 
   // An individual reader checks only its app. Never forward its query to setup.
   async function load(search: string, linked: boolean, cursor?: string, signal?: AbortSignal, local = false) {
@@ -517,7 +521,7 @@ export function Integrations({
   // Opening a local match or refreshing Directory must not silently send
   // the search to Composio. The owner can explicitly switch to All apps.
   const openDirectory = useEffectEvent((signal: AbortSignal) =>
-    load(initialSearch, initialConnected, undefined, signal, initialApp?.status === 'catalog'),
+    load(initialSearch, initialConnected, undefined, signal, initialApp?.status === 'catalog' || (__BRANDED__ && !!initialApp)),
   )
   function reload(search: string) {
     return load(search, connected, undefined, undefined, offline && !connected)
@@ -554,9 +558,9 @@ export function Integrations({
   return (
     <div className={reader ? 'ca-shell ca-reader' : 'ca-shell'}>
       <div className="ca-top">
-        <button className="ca-back" onClick={() => (selected && !reader ? setSelected(undefined) : back())}>
+        <button className="ca-back" onClick={() => (selected && !reader && !direct ? setSelected(undefined) : back())}>
           <ArrowLeft size={17} />
-          {reader ? 'Back to reader' : selected ? 'Composio apps' : 'Connect apps'}
+          {reader ? 'Back to reader' : selected && !direct ? 'Composio apps' : 'Connect apps'}
         </button>
         <button className="icon" aria-label="Close dialog" onClick={close}>
           <X size={20} />

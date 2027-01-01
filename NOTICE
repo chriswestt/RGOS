@@ -14,3 +14,11 @@ FounderOS 2.0 is a modified version of BusinessOS. FounderOS modifications copyr
 Files added or changed for FounderOS are marked in their headers or listed in docs/founderos/CHANGES.md.
 
 It includes the Content Lab service (services/content-lab/), a fork of CINTEL (brodyautomates/contentintel at 1b6e146); see services/content-lab/UPSTREAM.md.
+
+
+RGOS interface adaptations
+Portions of web/rgos, web/src, the web build configuration and the shared
+skill templates are adapted from Hudson Miller's Rhare OS UX/UI export
+https://github.com/hudsonjmiller07-dev/rhare-os-ui (58801b9, Apache-2.0).
+RGOS modifications include its branding, worker integration, private
+agent exchanges, message timing, account controls and compatibility tests.

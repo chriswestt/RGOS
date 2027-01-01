@@ -515,6 +515,15 @@ export function createApp({
         // The shared PWA client drops a stale cached token on this code.
         return json(res, 403, { code: 'csrf_invalid', error: 'Access denied.' })
       }
+      if (path === '/api/owner') {
+        if (!runtime.saveOwner || req.url !== path) return deny()
+        // One cropped 256px square of raw RGB, base64-encoded, plus a short name.
+        const data = await input(req, 256 * 256 * 4 + 1024)
+        if (!signedIn() || res.destroyed) return signIn()
+        const profile = runtime.saveOwner(data)
+        changed?.()
+        return json(res, 200, { owner: profile })
+      }
       if (path === '/api/own-computer') {
         // Connecting or removing a computer stays with a full owner session.
         if (!computerLink || pairing || req.url !== path) return deny()

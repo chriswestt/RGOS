@@ -134,6 +134,7 @@
   margin: 0 -9px;
   width: calc(100% + 18px);
   text-align: left;
+  transition: background 0.15s;
 }
 .ca-row:hover {
   background: var(--surface);
@@ -550,120 +551,4 @@
 .ca-profiles small {
   color: var(--muted);
   text-transform: capitalize;
-}
-
-/* Only the catalog is wide. Sign-in and permission steps stay single-column. */
-.overlay.connect:has(.ca-shell[data-directory]) {
-  width: min(890px, calc(100vw - 24px));
-}
-.ca-shell[data-directory] {
-  height: min(720px, calc(100dvh - 36px));
-}
-:root[data-theme='dark'] .overlay.connect {
-  --panel: #121212;
-  --chip: #262626;
-  --surface: #1f1f1f;
-  --line: #383838;
-  --muted: #aaa;
-  background: var(--panel);
-}
-.ca-heading h2 {
-  font-size: 17px;
-  font-weight: 500;
-}
-.ca-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  column-gap: 32px;
-}
-.ca-grid > :is(h3, .ca-app-entry, .ca-link),
-.ca-item:has(h3) {
-  grid-column: 1/-1;
-}
-.ca-grid h3 {
-  font-size: 14px;
-  margin: 23px 0 12px;
-}
-.ca-grid .ca-row {
-  padding-block: 13px;
-  min-width: 0;
-}
-.ca-grid .ca-row b {
-  font-size: 13.5px;
-}
-.ca-grid .ca-row small {
-  margin: 0;
-  font-size: 13px;
-}
-.ca-grid .ca-cta {
-  font-size: 12px;
-  font-weight: 450;
-}
-.ca-grid .ca-cta.active {
-  background: none;
-  color: var(--muted);
-  padding-inline: 0;
-}
-.ca-grid .ca-app-entry {
-  background: none;
-  border: none;
-}
-.ca-grid .ca-app-entry:hover {
-  background: var(--surface);
-}
-.ca-shell[data-directory] .ca-tabs {
-  margin-bottom: 10px;
-}
-.ca-shell[data-directory] .ca-search {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 36px;
-  box-shadow: 0 -10px 0 6px var(--panel);
-}
-.ca-shell[data-directory] .ca-scroll {
-  scroll-padding-top: 48px;
-}
-.ca-shell[data-directory] .ca-count {
-  font-size: 12.5px;
-}
-.ca-scroll > .ca-box:not(.ca-hold) {
-  padding: 17px 0 0;
-  border: 0;
-  border-radius: 0;
-  border-top: 1px solid var(--line);
-  background: none;
-}
-.ca-scroll > details.ca-attempt {
-  display: block;
-}
-.ca-attempt summary {
-  cursor: pointer;
-  padding: 8px 0;
-}
-.ca-attempt summary:hover {
-  color: var(--text);
-}
-@media (min-width: 760px) {
-  .ca-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ca-grid .ca-item:has(h3) .ca-row {
-    width: calc(50% + 2px);
-  }
-}
-@media (max-width: 510px) {
-  .ca-grid .ca-row small {
-    font-size: 12px;
-  }
-  .ca-grid .ca-cta {
-    padding: 5px 7px;
-  }
-  .ca-shell[data-directory] .ca-tabs {
-    gap: 4px;
-  }
-  .ca-shell[data-directory] .ca-tabs button {
-    padding-inline: 7px;
-    font-size: 11.5px;
-  }
 }

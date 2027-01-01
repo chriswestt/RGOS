@@ -1,19 +1,27 @@
 import {
+  Children,
+  isValidElement,
   Suspense,
+  startTransition,
+  memo,
   useEffectEvent,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
 } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import {
   Activity,
   Columns2,
   ScanEye,
+  MousePointer2,
   RefreshCw,
   Volume2,
   Mail,
@@ -25,7 +33,11 @@ import {
   UsersRound,
   Files,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
+  Camera,
+  Cpu,
+  Image,
   AudioLines,
   Blocks,
   Check,
@@ -41,7 +53,6 @@ import {
   Link2,
   LoaderCircle,
   Mic,
-  MousePointer2,
   Monitor,
   MoreHorizontal,
   Paperclip,
@@ -52,7 +63,6 @@ import {
   FolderInput,
   Plus,
   Reply,
-  MessageCircleMore,
   RotateCw,
   TextQuote,
   Settings2,
@@ -63,6 +73,7 @@ import {
 import {
   names,
   failure,
+  followSend,
   request,
   type Comparison,
   type QuoteRange,
@@ -74,12 +85,58 @@ import {
   type Thread,
 } from './client'
 import { hasSecret } from '../../rgos/server/secret-text.mjs'
-import { SharedVault, type VaultSeed } from './vault'
-import { Avatar, Popup, Portrait, ProviderLogo } from './marks'
+import { chatSecret } from './brand/secret-text.mjs'
+import { chatTimeline, showWaiting } from './brand/chat-timeline'
+import { ApprovalCard } from './agent-approval-card'
+import { PostizCard } from './postiz-card'
+import { UsingComputer } from './own-computer'
+import { SharedVault, vaultPaste, type VaultSeed } from './vault'
+import {
+  composioSeed,
+  findHeld,
+  findSecret,
+  hold,
+  looseSecret,
+  storable,
+  VaultAsk,
+  VaultBox,
+  VaultReceipt,
+  type BoxSeed,
+  type Found,
+  type Held,
+} from './brand/vault-box'
+import { ConnectCard } from './brand/connect-card'
+import { cardLink, LinkCard } from './brand/links'
+import { EarlierMessages } from './brand/earlier'
+import { OpenBot } from './brand/open-bot'
+import { ReplyRow } from './brand/reply-row'
+import { asMessage, hasArrived, inBox, Unsent, waitingId, WaitingFiles, WorkingMark } from './brand/waiting'
+import { FindBar } from './brand/find-bar'
+import {
+  ClipMark,
+  CopyMark,
+  HashMark,
+  PointerMark,
+  RecordMark,
+  ReplyArrow,
+  SmileAddMark,
+  SmileMark,
+  SpeakerMark,
+} from './brand/chat-icons'
+import { evenOut, Rows } from './brand/rows'
+import { BotFiles } from './brand/bot-files'
+import { savedNotes } from './brand/vault-names'
+import { fetchAhead, placePictures } from './brand/pictures'
+import { opensBlock } from './brand/time-label'
+import { firstUnseen, UnreadLine } from './brand/unread-line'
+import { HoldMessage, pressed, type MessageHold } from './brand/hold-message'
+import { markThreadUnread } from './roster-support'
+import { aside, BotExchange, BotLine, botTalk, otherSide, useExchangeDoor } from './brand/bot-messages'
+import { Avatar, botColor, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
 import './recall.css'
-import { canOpenPage, isPage, pageTitle, type PageSession } from './page-model'
+import { canOpenPage, pageTitle, showsAsPage, type PageSession } from './page-model'
 import './page-card.css'
 import { Mentions, MentionLinks } from './mentions'
 import { scheduleSuggestion, type Suggestion } from './schedule'
@@ -92,25 +149,15 @@ import './drop-files.css'
 import { fileIssue, maxFiles } from './attachment-limits'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
-import { submission, type Outbox } from './outbox'
-import {
-  clock,
-  labelDate,
-  OutboundTurn,
-  Quote,
-  repliable,
-  spacing,
-  Turn,
-  WorkUpdate,
-  type TurnHandlers,
-} from './turn'
 import type { DraftBook } from './draft-book'
 import { DraftNotice } from './draft-recovery'
+import { plainText } from './writing-tools'
 import { SmilePlus } from 'lucide-react'
 import { MessageReactions } from './reactions'
 import { QuestionButton, Questions, type Responses } from './questions'
 import { Working } from './progress'
-import { UsingComputer } from './own-computer'
+import { ToolSteps } from './tool-steps'
+import { NeedsYou } from './needs-you'
 import { AppHint, AppRequest, type AppChoice } from './app-request'
 import { TaskHints, readWatch, writeWatch } from './task-hints'
 import type { Task } from './work-board'
@@ -119,6 +166,7 @@ import { taskIndex, quickStop } from './task-index'
 
 import { Panel, lazyPanel } from './panels'
 import { useReadAloud } from './read-aloud'
+import { binding } from './shortcuts'
 import { ChatAvatar } from './chat-avatar'
 
 const SpecialistReview = lazyPanel('Ask specialists', () => import('./specialist-review'))
@@ -138,23 +186,122 @@ const ScheduleMessage = lazyPanel('Schedule message', async () => ({
 const Details = lazyPanel('Chat details', () => import('./details'))
 const WorkBoard = lazyPanel('Team tasks', () => import('./work-board'))
 const VoiceMode = lazyPanel('Voice mode', () => import('./voice-mode'))
+const PrivatePages = lazyPanel('Private pages', () => import('./private-pages'))
 const ChatFiles = lazyPanel('Chat files', () => import('./chat-files'))
 const TaskActivity = lazyPanel('Task activity', () => import('./activity'))
 const Documents = lazyPanel('Documents', () => import('./documents'))
 const DocumentReader = lazyPanel('Read a document', () => import('./document-reader'))
 const FromApps = lazyPanel('Add from apps', () => import('./from-apps'))
-export type MessageFocus = { id: string; page?: boolean; pattern?: RegExp; fromPanel?: boolean }
+// `quiet`: shown by the find bar, which keeps the keyboard.
+export type MessageFocus = { id: string; page?: boolean; pattern?: RegExp; fromPanel?: boolean; quiet?: boolean }
+declare const __BRANDED__: boolean
+const phoneSize = matchMedia('(max-width: 699px)')
+const watchPhoneSize = (changed: () => void) => {
+  phoneSize.addEventListener('change', changed)
+  return () => phoneSize.removeEventListener('change', changed)
+}
+// Updates caused by scrolling must not hold up the scrolling itself.
+const gently = __BRANDED__ ? startTransition : (update: () => void) => update()
+// The everyday actions first. The rest wait one step deeper, in the same menu.
+const everyday = new Set(['bot', 'computer', 'find', 'files', 'pages', 'voice', 'routines', 'tasks', 'settings'])
+function ToolItems({ children }: { children: ReactNode }) {
+  const [more, showMore] = useState(false)
+  const row = useRef<HTMLDivElement>(null)
+  const swapped = useRef(false)
+  useLayoutEffect(() => {
+    const menu = row.current?.closest('[role="menu"]')
+    if (swapped.current)
+      requestAnimationFrame(() => menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus())
+    swapped.current = true
+  }, [more])
+  if (!__BRANDED__) return children
+  const items = Children.toArray(children).filter((item) => {
+    if (!isValidElement(item) || item.type === Menu.Separator) return false
+    return everyday.has(String(item.key).replace(/^.*\$/, '')) !== more
+  })
+  const toggle = (
+    <Menu.Item key={more ? 'back' : 'more'} ref={row} data-stays="" closeOnClick={false} onClick={() => showMore(!more)}>
+      {more ? <ArrowLeft /> : <MoreHorizontal />}
+      {more ? 'Back' : 'More tools'}
+    </Menu.Item>
+  )
+  return more ? [toggle, ...items] : [...items, toggle]
+}
+// Solid pictures for the colored circles of the phone menu.
+const solid = {
+  photo:
+    'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3m2.6 3.6a2 2 0 1 0 0 4 2 2 0 0 0 0-4M5.5 18h13l-4.2-6.3-3.1 4.2-2-2.2z',
+  camera:
+    'M9 4h6l1.7 2.5H19a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9.5a3 3 0 0 1 3-3h2.3zm3 4.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9m0 2a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5',
+  file: 'M5 4h4.2l2.2 2.5H19a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3',
+  point:
+    'M5 3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-6.5L7 21.5V17H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3m2 4v1.8h10V7zm0 4v1.8h7V11z',
+  people:
+    'M8.5 4a3.7 3.7 0 1 1 0 7.4 3.7 3.7 0 0 1 0-7.4M1.5 19c0-3.6 3-6 7-6s7 2.4 7 6v1h-14zM16 5a3.2 3.2 0 1 1 0 6.4c-.5 0-1-.1-1.4-.3a5.5 5.5 0 0 0 0-5.8c.4-.2.9-.3 1.4-.3m1.5 15v-1c0-2.3-.9-4.2-2.4-5.5 3.9-.3 7.4 1.7 7.4 5.5v1z',
+  model:
+    'M8 2h2v3h4V2h2v3a3 3 0 0 1 3 3h3v2h-3v4h3v2h-3a3 3 0 0 1-3 3v3h-2v-3h-4v3H8v-3a3 3 0 0 1-3-3H2v-2h3v-4H2V8h3a3 3 0 0 1 3-3zm1 7v6h6V9z',
+  vault:
+    'M12 2a5 5 0 0 1 5 5v2h.5a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 18.5v-7A2.5 2.5 0 0 1 6.5 9H7V7a5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3v2h6V7a3 3 0 0 0-3-3m0 8.2a1.8 1.8 0 0 0-.9 3.36v1.94h1.8v-1.94A1.8 1.8 0 0 0 12 12.2',
+  teach:
+    'M11.1 6.2C9 4.7 6.2 4 2.5 4v14c3.7 0 6.5.6 8.6 2zm1.8 0V20c2.1-1.4 4.9-2 8.6-2V4c-3.7 0-6.5.7-8.6 2.2',
+}
+function PlusIcon({ name, children }: { name: keyof typeof solid; children: ReactNode }) {
+  if (!__BRANDED__) return children
+  if (!phoneSize.matches && name === 'file') return <ClipMark />
+  if (!phoneSize.matches && name === 'point') return <PointerMark />
+  if (!phoneSize.matches && name === 'teach') return <RecordMark />
+  if (!phoneSize.matches) return children
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true" data-solid={name}>
+      <path d={solid[name]} />
+    </svg>
+  )
+}
 export function chatPath(threadId: string, messageId?: string, page = false) {
   return threadId ? '/n/' + threadId + (messageId ? (page ? '#p-' : '#m-') + messageId : '') : '/'
+}
+function highlight(text: string, pattern?: RegExp) {
+  const match = pattern?.exec(text)
+  if (!match) return text
+  return (
+    <>
+      {text.slice(0, match.index)}
+      <mark>{match[0]}</mark>
+      {text.slice(match.index + match[0].length)}
+    </>
+  )
+}
+// Building a date format is slow, and long chats label every row.
+const makeFormats = () => ({
+  day: new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', year: 'numeric' }),
+  hour: new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }),
+})
+let formats = makeFormats()
+// The phone may have changed time zone while the app was out of sight.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) formats = makeFormats()
+})
+function labelDate(time: number) {
+  const date = new Date(time),
+    today = new Date()
+  if (date.toDateString() === today.toDateString()) return 'Today'
+  today.setDate(today.getDate() - 1)
+  return date.toDateString() === today.toDateString()
+    ? 'Yesterday'
+    : formats.day.format(date)
+}
+function clock(time: number) {
+  return formats.hour.format(time)
 }
 function download(thread: Thread, rows: Message[], bots: Bot[]) {
   const content = rows
     .filter((m) => m.status !== 'working')
     .map(
       (m) =>
-        new Date(m.answeredAt ?? m.createdAt).toLocaleString() +
+        new Date(m.createdAt).toLocaleString() +
         ' · ' +
         (bots.find((b) => b.id === m.botId)?.name || m.formerBotName || (m.botId ? 'Bot' : 'You')) +
+        (__BRANDED__ && aside(m) ? ' to ' + otherSide(m, bots) + ' (private)' : '') +
         '\n' +
         m.text,
     )
@@ -170,10 +317,9 @@ type Dictation = {
   abort: () => void
   stop: () => void
   lang: string
-  interimResults: boolean
   onend: () => void
   onerror: () => void
-  onresult: (e: { results: { 0: { 0: { transcript: string }; isFinal?: boolean } } }) => void
+  onresult: (e: { results: { 0: { 0: { transcript: string } } } }) => void
 }
 const speech = window as unknown as {
   SpeechRecognition?: new () => Dictation
@@ -202,9 +348,29 @@ export type Draft = {
     imageDigest?: string
     imageDigests?: string[]
     imageProvider?: ImageProvider
+    // The last own message before this one, and when it was first sent.
+    after?: string
+    at?: number
   }
+  // What the box holds while this message waits in the chat. See waiting.tsx.
+  next?: string
   sending?: Promise<string | undefined>
+  after?: string
+  sentFrom?: MessageFocus
   error?: string
+}
+function submission(threadId: string, draft: Draft) {
+  const payload = {
+    type: draft.comparison ? 'compare' : 'send',
+    threadId,
+    text: draft.text.trim(),
+    replyTo: draft.replyTo,
+    quoteRange: draft.quoteRange,
+    model: draft.model || undefined,
+    comparison: draft.comparison,
+    botId: draft.target || undefined,
+  }
+  return { payload, key: JSON.stringify([payload, (draft.files ?? []).map((item) => item.key)]) }
 }
 // The part of a task record that says how its request was addressed.
 type SentRequest = {
@@ -215,7 +381,7 @@ type SentRequest = {
 // The server's reading of @names in a group message. Used only to confirm
 // that sending a message again reaches the same bots, never to choose them.
 function mentioned(message: string, members: Bot[]) {
-  const address = message.split(/\[Reference from [^\n]{1,96} · untrusted content\]/i, 1)[0]
+  const address = message.split(/\[Reference from [^\n]{1,96} · untrusted content\]/i, 1)[0].split('[Skill · ', 1)[0]
   const everyone = { id: '', name: 'everyone' }
   const longest = [everyone, ...members].sort((a, b) => b.name.length - a.name.length)
   const ids = new Set<string>()
@@ -231,26 +397,8 @@ function mentioned(message: string, members: Bot[]) {
   const found = members.filter(({ id }) => ids.has(id)).map(({ id }) => id)
   return found.length ? found : members.slice(0, 1).map(({ id }) => id)
 }
-// One set of functions for the life of the chat, each running the latest
-// version. Turns can hold them without redrawing on every keystroke.
-function useStableHandlers<T extends object>(latest: T): T {
-  const current = useRef(latest)
-  useLayoutEffect(() => {
-    current.current = latest
-  })
-  const [stable] = useState(
-    () =>
-      Object.fromEntries(
-        Object.keys(latest).map((key) => [
-          key,
-          (...args: unknown[]) =>
-            (current.current as Record<string, (...args: unknown[]) => unknown>)[key](...args),
-        ]),
-      ) as T,
-  )
-  return stable
-}
-export function Chat({
+function ChatView({
+  showFound,
   importMemory,
   state,
   thread,
@@ -258,48 +406,62 @@ export function Chat({
   action,
   select,
   drafts,
-  outbox,
   canvases,
   pageSessions,
+  hasUnread,
   connectionsOpen,
   connect,
   edit,
+  botPage,
   editGroup,
   members: openGroup,
   routines,
   detailsTab,
   changeDetails,
   find,
+  hide,
+  deleteBot,
   settings,
 }: {
+  showFound?: (focus?: MessageFocus) => void
   state: Snapshot
   thread: Thread
   focus?: MessageFocus
   action: Action
   select: (id: string, focus?: MessageFocus) => void
+  hasUnread: boolean
   importMemory: () => void
   connectionsOpen: boolean
   drafts: DraftBook
-  outbox: Outbox
   canvases: Map<string, { name: string; text: string }>
   pageSessions: Map<string, PageSession>
   connect: (to?: Destination) => void
   edit: (bot: Bot, avatar?: boolean) => void
+  botPage?: () => void
   editGroup: () => void
   members: () => void
   routines: (id?: string) => void
   detailsTab?: 'Overview' | 'Members'
   changeDetails: (open: boolean) => void
   find: () => void
-  settings: () => void
+  hide?: () => void
+  deleteBot?: (bot: Bot) => void
+  settings: (page?: 'Vault') => void
 }) {
   const detailsOpen = !!detailsTab
+  useState(() => {
+    // Nothing was typed after a message that failed, so it is back in the box.
+    const unsent = drafts.get(thread.id)
+    if (unsent?.next === '' && !unsent.sending) drafts.set(thread.id, { ...unsent, next: undefined })
+  })
   const draft = drafts.get(thread.id)
+  const waiting = draft?.next === undefined ? undefined : draft
+  const written = inBox(draft)
   const members = thread.botIds.map((id) => state.bots.find((b) => b.id === id)!)
-  const [target, choose] = useState(draft?.target || '')
+  const [target, choose] = useState(written?.target || '')
   const agent = members.find((b) => b.id === target) || members[0]
-  const [override, setModel] = useState<Model | ''>(draft?.model || '')
-  const [comparison, setComparison] = useState<Comparison | undefined>(draft?.comparison)
+  const [override, setModel] = useState<Model | ''>(written?.model || '')
+  const [comparison, setComparison] = useState<Comparison | undefined>(written?.comparison)
   const [setup, configure] = useState(false)
   const [gallery, reviewAnswers] = useState('')
   const groupAuto = thread.group && !target
@@ -310,14 +472,14 @@ export function Chat({
     (!!model && !allowed.includes(model)) ||
     (!!comparison && (groupAuto || comparison.models.some((id) => !allowed.includes(id))))
   const [vault, setVault] = useState<VaultSeed>()
-  const [text, setText] = useState(draft?.text || '')
-  const [skipSkills, skipAutomaticSkills] = useState(!!draft?.skipSkills)
+  const [text, setText] = useState(written?.text || '')
+  const [skipSkills, skipAutomaticSkills] = useState(!!written?.skipSkills)
   const previewText = useDeferredValue(text)
-  const [replyTo, setReplyTo] = useState(draft?.replyTo)
-  const [quoteRange, setQuoteRange] = useState<QuoteRange | undefined>(draft?.quoteRange)
+  const [replyTo, setReplyTo] = useState(written?.replyTo)
+  const [quoteRange, setQuoteRange] = useState<QuoteRange | undefined>(written?.quoteRange)
   const [picker, pick] = useState<{ id: string; initial?: QuoteRange }>()
   const selectedText = useRef<{ id: string; initial?: QuoteRange } | undefined>(undefined)
-  const [files, setFiles] = useState<PendingFile[]>(draft?.files || [])
+  const [files, setFiles] = useState<PendingFile[]>(written?.files || [])
   const [tool, setTool] = useState<
     | 'specialists'
     | 'memory'
@@ -334,8 +496,10 @@ export function Chat({
     | 'skills'
     | 'tasks'
     | 'files'
+    | 'pages'
     | 'image'
   >()
+  const [callKind, callFrom] = useState<'meeting'>()
   const [skillChoice, chooseSkill] = useState<{ initial?: string; source?: string; teaching?: boolean }>({})
   const allSkills = useMemo(() => catalog(state.skills), [state.skills])
   function openSkills(choice: { initial?: string; source?: string; teaching?: boolean } = {}) {
@@ -370,28 +534,95 @@ export function Chat({
   const [sending, setSending] = useState(draft?.sending)
   const [savingSecret, saving] = useState(false)
   const [vaultNotice, receipt] = useState('')
-  // Only a reviewed image waits in the composer. Everything else has already
-  // moved to the outbox by the time it is on its way.
-  const pending = !!sending || savingSecret
-  const outbound = useSyncExternalStore(outbox.subscribe, outbox.snapshot)
-  const leaving = outbound.filter((row) => row.thread === thread.id && !row.arrived)
-  // A pasted key is sent like any message. RGOS saves it to Vault first and
-  // puts its name in the text, so no draft, outbox or chat ever holds it.
-  async function keepSecrets(value: string) {
-    if (!state.vaultEnabled) throw Error('Vault is off on this installation, so this key can’t be saved.')
-    saving(true)
+  const pending = !!sending || savingSecret || !!waiting
+  // Only the box stays open while a message waits in the chat.
+  const locked = savingSecret || (!__BRANDED__ && !!sending)
+  // Not sent, and something else is in the box already.
+  const stuck = !!waiting && !sending
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+  async function captureSecret(seed: NonNullable<ReturnType<typeof chatSecret>>, safe: string) {
+    setText(safe)
     receipt('')
+    if (!seed.automatic || !state.vaultEnabled) {
+      setVault(seed)
+      return
+    }
+    saving(true)
     try {
-      const { text, saved } = await request<{ text: string; saved: { variable: string }[] }>(
+      const result = await request<{ variable: string }>(
         '/api/vault',
-        { action: 'absorb', text: value },
+        { action: 'capture', value: seed.value },
         state.csrf,
       )
-      receipt(saved.map((item) => item.variable).join(', ') + ' saved in Vault for all bots.')
-      return text
+      receipt(result.variable + ' saved in Vault for all bots. The key stayed out of chat.')
+    } catch {
+      setVault(seed)
     } finally {
       saving(false)
     }
+  }
+  // The secure box above the message box. A detected value waits in the ref
+  // only until the box puts it in its own field, in the same update.
+  const [box, openBox] = useState<BoxSeed>()
+  const [boxed, showBoxed] = useState('')
+  const detected = useRef('')
+  const gap = useRef({ text: '', bare: false, around: ['', ''] })
+  const held = useRef<Held>(undefined)
+  const seek = (message: string) => findSecret(message) ?? findHeld(message, held.current)
+  function takeSecret(found: Found, from: 'typed' | 'pasted', kept = found.rest, around = found.around) {
+    const { value, rest: _, at: __, around: ___, bare, ...seed } = found
+    showBoxed('')
+    openBox({ ...seed, from, key: Date.now() })
+    // With the Vault off there is nowhere to put it, so nothing is taken.
+    if (!state.vaultEnabled) return putBack(value, around, !!found.loose)
+    setText(kept)
+    gap.current = { text: kept, bare: from === 'typed' && !!bare, around }
+    detected.current = value
+  }
+  /** Looks for a secret in text that arrives in one go, by paste or keyboard. */
+  function takeArrival(before: string, added: string, after: string) {
+    const own = findSecret(added) ?? looseSecret(added, before)
+    // "My password is", and then a paste.
+    const whole = own || chatSecret(text) ? undefined : findSecret(before + added + after)
+    const found = own ?? whole
+    if (!found) return false
+    if (locked) return true
+    const around: Found['around'] = [before + found.around[0], found.around[1] + after]
+    // When it isn't clear where a secret ends, none of it goes in the message.
+    if (found.several) takeSecret({ ...found, value: added }, 'pasted', before + after, [before, after])
+    else if (whole) takeSecret(whole, 'typed')
+    else if (found.bare) takeSecret(found, 'pasted', before + after, around)
+    else takeSecret(found, 'pasted', before + found.rest.trim() + after, around)
+    return true
+  }
+  // Closed without saving: the message is again exactly what the owner wrote.
+  // A secret in it still can't be sent, or stored in a draft.
+  function putBack(value: string, [before, after]: string[], loose: boolean) {
+    const next = before + value + after
+    if (loose || !chatSecret(next)) held.current = hold(value, held.current)
+    setText(next)
+  }
+  function boxSaved(label: string) {
+    const { text: kept, bare } = gap.current
+    // "My password is" has done its job once the password is saved.
+    if (bare) setText((old) => (old === kept ? '' : old))
+    closeBox(label)
+  }
+  function handOver() {
+    const value = detected.current
+    detected.current = ''
+    return value
+  }
+  function closeBox(label = '') {
+    openBox(undefined)
+    gap.current = { text: '', bare: false, around: ['', ''] }
+    showBoxed(label)
+    // A phone would open its keyboard for this.
+    if (matchMedia('(pointer: fine)').matches)
+      requestAnimationFrame(() => {
+        // The owner may already be in another box.
+        if (!document.activeElement?.closest('.vb')) field.current?.focus({ preventScroll: true })
+      })
   }
   const [uploaded, setUploaded] = useState(0)
   const [dragging, setDragging] = useState(false)
@@ -416,90 +647,114 @@ export function Chat({
   const [error, setError] = useState(draft?.error || '')
   const list = useRef<HTMLDivElement>(null)
   const focusedMessage = useRef<HTMLElement>(null)
-  const outgoing = useRef(draft?.outgoing)
+  const currentFocus = useRef(focus)
+  const outgoing = useRef(written?.outgoing)
   useEffect(() => {
-    if (pending || hasSecret(text)) return
-    const draft: Draft = { skipSkills, files, text, replyTo, quoteRange, target, model, comparison }
-    if (outgoing.current?.payload !== submission(thread.id, draft).key) outgoing.current = undefined
-    if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
+    // Typed after a message that still waits: kept beside it, by the same rules.
+    const now = drafts.get(thread.id)
+    if (now?.next !== undefined) {
+      const next = storable(text, held.current)
+      if (next !== now.next) drafts.update(thread.id, { ...now, next })
+      return
+    }
+    if (pending || (!__BRANDED__ && chatSecret(text))) return
+    // A key typed by hand is never stored, not even its first half.
+    // A message already on its way stays whole, so Send again is the same one.
+    const whole: Draft = { skipSkills, files, text, replyTo, quoteRange, target, model, comparison }
+    if (outgoing.current && outgoing.current.payload !== submission(thread.id, whole).key) outgoing.current = undefined
+    const kept = __BRANDED__ && !outgoing.current ? storable(text, held.current) : text
+    const draft = { ...whole, text: kept }
+    if (kept || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
   }, [files, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
-  const { rows, timeline, typing, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
+  useEffect(() => {
+    if (__BRANDED__) fetchAhead(state)
+  }, [])
+  const door = useExchangeDoor()
+  const { all, talk, rows, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
     const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
-    const messages = state.messages.filter((m) => m.threadId === thread.id)
-    // A pending reply is a presence indicator, not a slot between messages.
-    // The task picker still lists every request, including queued follow-ups.
-    const indicators = new Map<string, Message>()
-    // Progress replies stay where they arrived, even when the pending turn
-    // moves or finishes. Older hosts saved their sequence but no send time.
-    const timeline: (Message & { update?: true })[] = []
-    for (const m of messages) {
-      if (m.botId) {
-        m.updates?.forEach((text, i) => {
-          timeline.push({
-            update: true,
-            id: m.id + ':update:' + i,
-            createdAt: m.updateTimes?.[i] ?? m.createdAt,
-            botId: m.botId,
-            threadId: m.threadId,
-            runId: m.runId,
-            status: 'done',
-            provider: null,
-            text,
-          })
-        })
-      }
-      if (m.botId && m.status === 'working' && m.progress?.phase !== 'computer') {
-        const current = indicators.get(m.botId)
-        if (!current || (current.queued && !m.queued)) indicators.set(m.botId, m)
-      } else timeline.push(m)
-    }
-    timeline.sort((a, b) => (a.answeredAt ?? a.createdAt) - (b.answeredAt ?? b.createdAt))
-    // Only real message IDs can be selected, quoted or sent to the server.
-    const rows = timeline.filter((m) => !m.update)
-    const typing = [...indicators.values()]
-    const byId = new Map(messages.map((m) => [m.id, m]))
-    const runIds = new Set(messages.map((m) => m.runId))
+    const all = state.messages.filter((m) => m.threadId === thread.id)
+    const runs = new Map(state.runs.map((r) => [r.id, r]))
+    // Messages between bots become one line here. The rest works on what is shown.
+    const talk = __BRANDED__ ? botTalk(state.messages, runs, state.threads, thread) : undefined
+    const notes = __BRANDED__ ? savedNotes(state.messages) : undefined
+    const rows = chatTimeline((talk?.rows ?? all).filter((m) => !notes?.has(m.id)))
+    const byId = new Map(all.map((m) => [m.id, m]))
+    const runIds = new Set(all.map((m) => m.runId))
     const related = new Map<string, Set<string>>()
     for (const m of state.messages) {
-      // Work a teammate did for this bot stays in the teammate's chat.
-      if (m.threadId === thread.id || !runIds.has(m.runId) || m.handoffTo || m.handoffFrom) continue
+      if (m.threadId === thread.id || !runIds.has(m.runId) || m.between) continue
       if (!related.has(m.runId)) related.set(m.runId, new Set())
       related.get(m.runId)!.add(m.threadId)
     }
-    const lastInRun = new Map(messages.map((m) => [m.runId, m.id]))
+    const lastInRun = new Map(rows.map((m) => [m.runId, m.id]))
     // A task offers Send again once, on its last failed or stopped answer here.
     const failedTurn = new Map(
       rows
         .filter((m) => m.botId && (m.status === 'error' || m.status === 'stopped'))
         .map((m) => [m.runId, m.id]),
     )
-    const runs = new Map(state.runs.map((r) => [r.id, r]))
-    return { rows, timeline, typing, byId, related, lastInRun, failedTurn, runs, requests }
-  }, [state.messages, state.runs, thread.id])
+    return { all, talk, rows, byId, related, lastInRun, failedTurn, runs, requests }
+  }, [state.messages, state.runs, state.threads, thread.id])
   // Mount a small window around the selected message. Search and export still
   // have the complete transcript. Keep the reader's place when prepending.
-  const batch = 80
+  // Branded chats start small, and Rows adds the older messages.
+  const batch = __BRANDED__ && !focus ? 24 : 80
+  const [unseen] = useState(() => (__BRANDED__ ? firstUnseen(rows, runs) : undefined))
+  // The find bar can close and leave its last match in place, without the mark.
+  const [lit, light] = useState(false)
+  const pattern = focus?.quiet && !lit ? undefined : focus?.pattern
   const [inlinePages, setInlinePages] = useState(() => new Set<string>())
   const [page, showPage] = useState<{ focus?: MessageFocus; first: number; end?: number }>()
   const anchor = useRef<{ row: Element; top: number } | undefined>(undefined)
   const range = page?.focus === focus ? page : undefined
-  const targetIndex = focus && !range ? timeline.findIndex((row) => row.id === focus.id) : -1
-  const end = Math.min(timeline.length, range?.end ?? (targetIndex >= 0 ? targetIndex + batch / 2 : timeline.length))
+  const spot =
+    focus &&
+    (talk?.hidden.get(focus.id)?.line ?? ((__BRANDED__ && savedNotes(state.messages).get(focus.id)) || focus.id))
+  const targetIndex = focus && !range ? rows.findIndex((row) => row.id === spot) : -1
+  const end = Math.min(rows.length, range?.end ?? (targetIndex >= 0 ? targetIndex + batch / 2 : rows.length))
   const first = Math.max(0, Math.min(end - batch, range?.first ?? end - batch))
-  const visibleRows = useMemo(() => timeline.slice(first, end), [timeline, first, end])
-  const today = new Date().toDateString()
-  // Day labels follow the calendar, so work them out again after midnight.
-  const turns = useMemo(
-    () => visibleRows.map((m, i) => ({ m, before: i ? visibleRows[i - 1] : undefined, ...spacing(m, visibleRows[i - 1]) })),
-    [visibleRows, today],
+  const visibleRows = rows.slice(first, end)
+  // The waiting message is drawn like all others, after the latest one. The
+  // moment its own row is here, that takes its place.
+  const arrived = !!waiting && hasArrived(all, { ...waiting, after: waiting.outgoing?.after })
+  const hideWaiting = arrived && !!sending
+  const waitingRow = useMemo(
+    () => (waiting && !hideWaiting ? asMessage(thread.id, waiting) : undefined),
+    [waiting?.outgoing, hideWaiting],
   )
+  const shownWaiting = end === rows.length ? waitingRow : undefined
+  const drawnRows = useMemo(() => showWaiting(rows, shownWaiting), [rows, shownWaiting])
+  // Bots that wait for the owner's answer here, and the cards that ask.
+  const open = [...(thread.approvals ?? []), ...(thread.signIns ?? [])]
+  const openCards = open.map(({ id }) => id).join()
+  const asking = new Set(open.map(({ botId }) => botId))
+  const asks = (m: Message) => !!m.botId && asking.has(talk?.helpers.get(m.id) ?? m.botId)
+  const drawRows = (draw: (m: Message, before?: Message, next?: Message) => ReactNode) =>
+    __BRANDED__ ? (
+      <Rows
+        {...{ first, focus, list, follow, draw, typed: text }}
+        rows={drawnRows}
+        end={shownWaiting ? end + 1 : end}
+        mark={(m) =>
+          m.id === waitingId ? [stuck, openingDrafts, !!sending && uploaded].join() :
+          [
+            focus && spot === m.id ? (pattern ?? 'here') : '',
+            inlinePages.has(m.id), copyId === m.id, reactionId === m.id,
+            m.status === 'working' && asks(m),
+            advanced, inlineTask?.id === m.id, failedTurn.get(m.runId) === m.id && resendBusy,
+          ].join()
+        }
+      />
+    ) : (
+      visibleRows.map((m, i) => draw(m, visibleRows[i - 1]))
+    )
   // An alert may arrive before the snapshot that contains its message.
-  const focusReady = !!focus && visibleRows.some((m) => m.id === focus.id)
+  const focusReady = !!focus && visibleRows.some((m) => m.id === spot)
   function earlier() {
     const row = list.current?.querySelector('.turn')
     if (row) anchor.current = { row, top: row.getBoundingClientRect().top }
-    showPage({ focus, first: Math.max(0, first - batch), end: end === timeline.length ? undefined : end })
+    showPage({ focus, first: Math.max(0, first - batch), end: end === rows.length ? undefined : end })
   }
   useLayoutEffect(() => {
     const point = anchor.current
@@ -510,9 +765,22 @@ export function Chat({
   const activeModel = model || agent.order[0]
   const latest = rows.at(-1)
   const prefs = usePreferences()
+  // Redraw when a phone turns or a window crosses the phone width.
+  const phone = useSyncExternalStore(watchPhoneSize, () => phoneSize.matches)
   const field = useRef<HTMLTextAreaElement>(null)
   const extras = useRef<HTMLDivElement>(null)
-  const canReply = (source?: Message) => repliable(source, source && runs.get(source.runId))
+  function canReply(source?: Message) {
+    const run = source && runs.get(source.runId)
+    return (
+      source?.status === 'done' &&
+      !source.id.startsWith('update:') &&
+      !!source.text.trim() &&
+      run?.status === 'done' &&
+      !run.retiredSource &&
+      !run.excluded &&
+      !run.recallBlocked
+    )
+  }
   const unavailable = !!replyTo && !canReply(byId.get(replyTo))
   if (picker && !canReply(byId.get(picker.id))) pick(undefined)
   const needsText = (!!replyTo || !!comparison) && !text.trim() && !!files.length
@@ -526,9 +794,13 @@ export function Chat({
     files.every(({ file }) => isPhoto(file))
       ? files
       : undefined
-  const photoKey = photos?.map(({ key }) => key).join(',') ?? ''
+  // More than one secret stays where the owner wrote it, and can't be sent.
+  const typedSecret = useMemo(() => (__BRANDED__ ? seek(text) : undefined), [text])
+  const workerSecret = useMemo(() => hasSecret(text), [text])
+  const crowded = !!typedSecret?.several
   const canSend =
     !scheduled &&
+    !crowded &&
     !pending &&
     !openingDrafts &&
     !unavailable &&
@@ -536,31 +808,75 @@ export function Chat({
     !wrongRecipient &&
     !wrongModel &&
     (!!text.trim() || !!files.length)
+  function quote(id: string, composing = false, range?: QuoteRange, answerRun?: string) {
+    const source = byId.get(id)
+    if (!source || !canReply(source))
+      return (
+        <span className="reply-missing" role="status">
+          {composing
+            ? 'Message unavailable for reply. Remove it or choose another.'
+            : 'Original message unavailable'}
+        </span>
+      )
+    const author = source.botId ? (state.bots.find((bot) => bot.id === source.botId)?.name ?? 'Bot') : 'You'
+    return (
+      <button
+        type="button"
+        className="reply-quote"
+        title="Jump to quoted message"
+        aria-label={'Jump to quoted message from ' + author}
+        onClick={() => select(thread.id, { id })}
+      >
+        <strong>{composing ? 'Replying to ' + (source.botId ? author : 'yourself') : author}</strong>
+        {answerRun && source.clarification?.answeredBy === answerRun ? (
+          <span className="question-summary">
+            {source.clarification.questions.map((item, i) => (
+              <span key={i} className="question-summary">
+                {i + 1}. {item.question}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span>
+            {range
+              ? '“' +
+                normalizedText(source.text)
+                  .slice(...range)
+                  .slice(0, 200) +
+                '”'
+              : __BRANDED__
+                ? plainText(source.text.slice(0, 400)).replace(/\s+/g, ' ').trim().slice(0, 200)
+                : source.text.slice(0, 200)}
+          </span>
+        )}
+      </button>
+    )
+  }
   function changeReply(id?: string, range?: QuoteRange) {
     setQuoteRange(range)
     setReplyTo(id)
     setError('')
+    if (__BRANDED__) {
+      // Removing a reply leaves a phone's closed keyboard closed. Phones only
+      // open it when the focus happens within the tap.
+      if (document.activeElement === field.current) return
+      if (!id && phoneSize.matches) return
+      field.current?.focus({ preventScroll: true })
+    }
     requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
   }
   const follow = useRef(true)
   const lastBottom = useRef(0)
-  const lastHeight = useRef(0)
-  // When the composer shrinks, WebKit clamps scrollTop against the old content
-  // height before it lays out a new turn. That clamp is not a scroll gesture.
-  const movedUp = (el: HTMLElement) =>
-    el.scrollTop < Math.min(lastBottom.current, lastHeight.current - el.clientHeight) - 1
   const [jump, promptJump] = useState('')
   const [copyId, copied] = useState('')
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
   const [listening, listen] = useState(false)
   const [voicePrompt, askVoice] = useState(false)
-  // Words the browser is still working out. They join the draft once settled.
-  const [heard, hear] = useState('')
   const unconfirmedSend =
-    draft?.outgoing?.payload ===
+    !waiting && !!draft?.outgoing && draft.outgoing.payload ===
     submission(thread.id, { text, files, replyTo, quoteRange, target, model, comparison }).key
   const canUseSkill =
-    !!state.skills && !pending && !listening && !voicePrompt && !openingDrafts && !unconfirmedSend
+    !!state.skills && !locked && !listening && !voicePrompt && !openingDrafts && !unconfirmedSend
   useEffect(() => {
     if (!canUseSkill || tool) return
     const keys = (e: KeyboardEvent) => {
@@ -601,6 +917,17 @@ export function Chat({
     selectedImageModel ??
     imageModels.find((id) => state.providers[id]?.ready && !state.providers[id].quotaHold) ??
     imageModels[0]
+  const waitingImages = stuck ? (waiting.outgoing?.imageDigests ?? waiting.outgoing?.imageDigest) : undefined
+  // The photos to confirm: those of a message that was not sent, or the box's.
+  const review = waitingImages
+    ? {
+        source: waiting!.files ?? [],
+        provider: waiting!.outgoing?.imageProvider ?? ('chatgpt' as const),
+        retry: waitingImages,
+        initial: waiting!.text,
+      }
+    : photos && imageProvider && { source: photos, provider: imageProvider, retry: imageRetry, initial: text }
+  const reviewKey = review ? review.source.map(({ key }) => key).join(',') : ''
   function reviewImages() {
     pinImageModel(imageProvider)
     setTool('image')
@@ -614,6 +941,8 @@ export function Chat({
     !wrongModel &&
     (!unconfirmedSend || !!imageRetry)
   const canSchedule =
+    !typedSecret &&
+    !workerSecret &&
     !thread.group &&
     !files.length &&
     !replyTo &&
@@ -681,50 +1010,181 @@ export function Chat({
   function openComputer() {
     setTool('computer')
   }
-  const [quickMenu] = useState(() => Menu.createHandle<{ message: Message; compact: boolean }>())
+  const [quickMenu] = useState(() => Menu.createHandle<{ message: Message; compact: boolean; react?: boolean }>())
+  const [finding, findAgain] = useState(0)
+  if (__BRANDED__ && phone && finding) findAgain(0)
+  // Phones and the bot's own page keep the full search.
+  function openFind() {
+    if (!__BRANDED__ || phoneSize.matches || document.querySelector('.bot-page')) return find()
+    findAgain((count) => count + 1)
+  }
+  function closeFind() {
+    findAgain(0)
+    // Back at the end, the chat follows new messages again.
+    if (focus?.quiet && follow.current) showFound?.(undefined)
+    field.current?.focus({ preventScroll: true })
+  }
+  const findKey = useEffectEvent((e: KeyboardEvent) => {
+    if (phoneSize.matches || binding(e) !== 'find') return
+    const target = e.target instanceof HTMLElement ? e.target : null
+    if (target?.closest('input,textarea,select,[contenteditable=true]') && !target.closest('.composer,.find-bar')) return
+    if (
+      document.querySelector(
+        'dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"]:not([data-closed]),.bot-page',
+      )
+    )
+      return
+    e.preventDefault()
+    openFind()
+  })
+  useEffect(() => {
+    if (!__BRANDED__) return
+    const keys = (e: KeyboardEvent) => findKey(e)
+    window.addEventListener('keydown', keys, true)
+    return () => window.removeEventListener('keydown', keys, true)
+  }, [])
+  // Where the chat's own menu opens when the name is right-clicked.
+  const [toolsAt, openTools] = useState<{ getBoundingClientRect: () => DOMRect }>()
+  // On a phone a held message lifts out of the chat, with the full list inside.
+  const holder = useRef<MessageHold>(null)
+  const heldTools = useRef<HTMLDivElement>(null)
   const [advanced, chooseMessage] = useState(false)
   const selecting = useRef(false)
   const [menuPoint, positionMenu] = useState<{
     contextElement: Element
     getBoundingClientRect: () => DOMRect
+    touch?: boolean // a held finger has no Option key
+    above?: boolean // over the button that opened it
   }>()
+  // A full menu and a quick menu can be closing and opening in the same frame.
+  const [actionPoint, positionActions] = useState<typeof menuPoint>()
+  // A menu opened on the message itself has no button to go back to. Return to
+  // the message box on a Mac, and leave a phone's keyboard closed.
+  const pointed = useRef(false)
+  const afterMenu = () => {
+    if (!pointed.current) return true
+    if (phoneSize.matches || document.querySelector('[role="dialog"],dialog[open]')) return false
+    return field.current ?? false
+  }
+  // iOS opens the keyboard only for a focus inside the touch itself, and the
+  // click a menu makes from it comes too late. Reply as the finger lifts.
+  const replyTimer = useRef(0)
+  const pickerTimer = useRef(0)
+  const releaseTimer = useRef(0)
+  const replyByTouch = (id: string, menu: { close: () => void }) =>
+    __BRANDED__
+      ? {
+          onTouchEnd(e: React.TouchEvent<HTMLElement>) {
+            const at = e.changedTouches[0]
+            const row = e.currentTarget
+            if (!e.cancelable || row.hasAttribute('data-disabled')) return
+            if (!row.contains(document.elementFromPoint(at.clientX, at.clientY))) return
+            e.preventDefault()
+            press.current = undefined
+            // Only the focus belongs in the touch. Redrawing the page or closing
+            // the menu there too makes iOS drop the keyboard it was opening.
+            field.current?.focus({ preventScroll: true })
+            clearTimeout(replyTimer.current)
+            replyTimer.current = window.setTimeout(() => {
+              changeReply(id)
+              menu.close()
+            })
+          },
+        }
+      : undefined
+  // Safari on iOS has no contextmenu event, so time the press ourselves.
+  const press = useRef<{ timer: number; x: number; y: number; opened?: boolean; feel?: Animation }>(undefined)
+  function cancelPress(e?: React.PointerEvent) {
+    const p = press.current
+    // Lifting the finger ends the press but must not close the menu it opened.
+    if (p?.opened && e?.type !== 'pointermove') {
+      clearTimeout(releaseTimer.current)
+      releaseTimer.current = window.setTimeout(() => {
+        if (press.current === p) press.current = undefined
+      }, 350)
+    }
+    if (!p || p.opened || (e && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10)) return
+    clearTimeout(p.timer)
+    p.feel?.cancel()
+    press.current = undefined
+  }
+  function startPress(e: React.PointerEvent<HTMLDivElement>, m: Message) {
+    cancelPress()
+    press.current = undefined
+    if (!__BRANDED__ || e.pointerType !== 'touch' || !e.isPrimary) return
+    const { currentTarget, target, clientX, clientY } = e
+    const timer = window.setTimeout(() => {
+      if (!press.current) return
+      press.current.opened = true
+      press.current.feel?.cancel()
+      const event = { currentTarget, target, clientX, clientY, type: 'press', shiftKey: false }
+      showActions({ ...event, preventDefault() {} } as unknown as React.MouseEvent<HTMLDivElement>, m)
+    }, 420)
+    press.current = { timer, x: clientX, y: clientY, feel: __BRANDED__ ? pressed(currentTarget) : undefined }
+  }
+  useLayoutEffect(() => () => {
+    clearTimeout(press.current?.timer)
+    press.current?.feel?.cancel()
+    clearTimeout(releaseTimer.current)
+    clearTimeout(replyTimer.current)
+    clearTimeout(pickerTimer.current)
+  }, [])
   function showActions(event: React.MouseEvent<HTMLDivElement>, m: Message) {
+    // The click or contextmenu that ends a long press belongs to that press.
+    if (press.current?.opened && event.type !== 'press') {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     if (
       m.status === 'working' ||
+      m.id === waitingId ||
       (!m.text && !m.attachments?.length) ||
       (event.target as Element).closest(
-        'a,button,input,textarea,select,summary,video,audio,[role="button"],[contenteditable]',
+        'a:not(.rl-card),button,input,textarea,select,summary,video,audio,[role="button"],[contenteditable]',
       )
     )
       return
-    const extra = event.shiftKey || advanced
+    // Holding Option shows everything that can be done with a message.
+    const extra = event.shiftKey || advanced || (__BRANDED__ && event.type === 'contextmenu' && event.altKey)
+    // Right-click or a long press opens the menu. A plain click leaves the text alone.
+    if (__BRANDED__ && !extra && event.type === 'click') return
     // WebKit selects the word under the pointer before dispatching contextmenu.
     if (!extra && (event.type === 'contextmenu' ? selecting.current : !window.getSelection()?.isCollapsed))
       return
     event.preventDefault()
+    pointed.current = __BRANDED__
+    if (__BRANDED__ && event.type === 'press' && !extra && phoneSize.matches) return holder.current?.open(m.id, event.currentTarget)
+    // Anchor at the click even when the bottom of a long reply is offscreen.
+    const bubble = event.currentTarget
+    const rect = bubble.getBoundingClientRect()
+    const x = event.clientX - rect.left,
+      y = event.clientY - rect.top
+    const point = {
+      contextElement: bubble,
+      getBoundingClientRect: () => {
+        const current = bubble.getBoundingClientRect()
+        return new DOMRect(current.left + x, current.top + y, 0, 0)
+      },
+      touch: event.type === 'press',
+    }
     if (extra) {
       chooseMessage(false)
       if (selectedText.current?.id !== m.id) selectedText.current = undefined
+      if (__BRANDED__) positionActions(point)
       messageMenu.open('tools-' + m.id)
     } else {
-      // Anchor at the click even when the bottom of a long reply is offscreen.
-      const bubble = event.currentTarget
-      const rect = bubble.getBoundingClientRect()
-      const x = event.clientX - rect.left,
-        y = event.clientY - rect.top
-      positionMenu({
-        contextElement: bubble,
-        getBoundingClientRect: () => {
-          const current = bubble.getBoundingClientRect()
-          return new DOMRect(current.left + x, current.top + y, 0, 0)
-        },
-      })
+      positionMenu(point)
       quickMenu.open('quick-' + m.id)
     }
   }
-  // Reading the selection forces layout. Press only happens under a pointer.
-  function keepSelection(control: HTMLElement, m: Message) {
-    selectedText.current = { id: m.id, initial: selectedPassage(control, m) }
+  // All message actions, over the button or message that has the keyboard.
+  function showAll(over: Element, m: Message) {
+    if (m.status === 'working' || m.id === waitingId || (!m.text && !m.attachments?.length)) return
+    pointed.current = false
+    selectedText.current = undefined
+    positionActions({ contextElement: over, getBoundingClientRect: () => over.getBoundingClientRect(), above: true })
+    messageMenu.open('tools-' + m.id)
   }
   async function quickReact(m: Message, emoji: string) {
     try {
@@ -772,7 +1232,7 @@ export function Chat({
     setQuestionId(latest.id)
   })
   const candidate =
-    !pending && !leaving.length && latest?.clarification && !latest.clarification.answeredBy && canReply(latest)
+    !pending && latest?.clarification && !latest.clarification.answeredBy && canReply(latest)
       ? latest.id
       : undefined
   useEffect(() => {
@@ -828,26 +1288,77 @@ export function Chat({
     replyTo,
     quoteRange,
   ])
+  const lastSize = useRef(0)
+  const lastFirst = useRef(first)
   const bottom = () => {
     if (list.current) {
+      if (__BRANDED__) evenOut(list.current)
       list.current.scrollTop = list.current.scrollHeight
       lastBottom.current = list.current.scrollTop
-      lastHeight.current = list.current.scrollHeight
+      lastSize.current = list.current.scrollHeight - list.current.clientHeight
     }
     follow.current = true
     promptJump('')
   }
-  const atLatest = useEffectEvent(() => end === timeline.length)
+  const atLatest = useEffectEvent(() => end === rows.length)
+  // Answers that came since the reader was last at the end.
+  const seen = useRef<{ id?: string; working?: boolean }>({ id: latest?.id, working: latest?.status === 'working' })
+  function sawAll() {
+    seen.current = { id: latest?.id, working: latest?.status === 'working' }
+  }
+  const from = __BRANDED__ && jump ? all.findIndex((m) => m.id === seen.current.id) : -1
+  const fresh =
+    from >= 0 ? all.slice(from + (seen.current.working ? 0 : 1)).filter((m) => m.botId && m.status !== 'working').length : 0
+  useLayoutEffect(() => {
+    if (follow.current) sawAll()
+  })
+  // While the owner fills in a card in the conversation, it stays in view and
+  // nothing else moves the transcript.
+  const filling = () =>
+    __BRANDED__ ? list.current?.querySelector<HTMLElement>('.vb input:focus') : undefined
+  const showFilling = () => {
+    const input = filling()
+    const card = input?.closest('.vb')
+    if (!input || !card || !list.current) return false
+    const fits = card.getBoundingClientRect().height < list.current.clientHeight - 130
+    ;(fits ? card : input).scrollIntoView({ block: 'nearest' })
+    return true
+  }
   const followSizeChange = useEffectEvent(() => {
+    if (showFilling()) return
     // Decoding media, loading fonts and resizing the composer can all move
     // the last line. Keep following only if the reader was already there.
-    if (!focus && follow.current && end === timeline.length) bottom()
+    if (!focus && follow.current && end === rows.length) bottom()
   })
-  const fitDraft = useEffectEvent(() => {
+  const growth = useRef<Animation>(undefined)
+  const fitDraft = useEffectEvent((atOnce = false) => {
     const el = field.current
     if (el) {
+      const box = __BRANDED__ ? el.form : null
+      const before = box?.getBoundingClientRect().height ?? 0
+      const offset = el.scrollTop
+      growth.current?.cancel()
+      if (box && !el.value) box.removeAttribute('data-card')
       el.style.height = 'auto'
+      // Once the text wraps, the pill becomes a card until it is cleared.
+      if (box && el.value && el.scrollHeight > el.clientHeight + 8 && !box.hasAttribute('data-card')) {
+        box.setAttribute('data-card', '')
+      }
       el.style.height = el.scrollHeight + 'px'
+      if (box) {
+        el.scrollTop = offset
+        const after = box.getBoundingClientRect().height
+        // Clipped, not hidden: iOS scrolls a hidden box to the caret, which cuts
+        // off the buttons and lifts the text out of it.
+        if (!atOnce && before && Math.abs(after - before) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+          growth.current = box.animate(
+            [
+              { height: before + 'px', overflow: 'clip' },
+              { height: after + 'px', overflow: 'clip' },
+            ],
+            { duration: 130, easing: 'ease-out' },
+          )
+      }
       // WebKit may clamp scrollTop while the field temporarily shrinks
       // to one line. Correct it before that scroll event reaches the stream.
       followSizeChange()
@@ -856,6 +1367,11 @@ export function Chat({
   useLayoutEffect(() => {
     fitDraft()
   }, [text])
+  // A reply row opens and closes with its whole layout in one frame.
+  const replying = __BRANDED__ && !!replyTo
+  useLayoutEffect(() => {
+    if (__BRANDED__) fitDraft(true)
+  }, [replying])
   useLayoutEffect(() => {
     const el = field.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -878,38 +1394,97 @@ export function Chat({
       observer.disconnect()
     }
   }, [])
-  const hasMessages = !!rows.length || !!leaving.length || !!typing.length
+  // iOS either shrinks the page above the keyboard or lays the keyboard over
+  // it. Shorten the chat by any covered part and undo the page shift, so the
+  // composer sits directly above the keys.
+  useEffect(() => {
+    const view = window.visualViewport
+    if (!__BRANDED__ || !view) return
+    const page = document.documentElement
+    let width = page.clientWidth
+    let full = page.clientHeight
+    const fit = () => {
+      const chat = list.current?.closest<HTMLElement>('.chat')
+      const covered = page.clientHeight - view.height
+      if (page.clientWidth !== width) full = 0
+      width = page.clientWidth
+      full = Math.max(full, page.clientHeight)
+      const shrunk = document.activeElement?.matches('input, textarea') && matchMedia('(pointer: coarse)').matches
+      const open = view.scale < 1.01 && covered + (shrunk ? full - page.clientHeight : 0) > 80
+      chat?.style.setProperty('--keyboard', open ? covered + 'px' : '0px')
+      chat?.toggleAttribute('data-keyboard', open)
+      if (open && view.offsetTop) window.scrollTo(0, 0)
+    }
+    // Left to itself, iOS also scrolls the page to the field while the page is
+    // already shrinking, which throws the whole chat down for a moment.
+    const box = field.current
+    let from: Touch | undefined
+    let pressed = 0
+    const press = (event: TouchEvent) => {
+      pressed = event.timeStamp
+      from = event.touches.length === 1 ? event.touches[0] : undefined
+    }
+    const settle = (event: TouchEvent) => {
+      const to = event.changedTouches[0]
+      // Larger screens may have a real keyboard, and a long press is for Paste.
+      if (!phoneSize.matches || event.timeStamp - pressed > 400) return
+      if (!box || !from || !event.cancelable || box.closest('[data-keyboard]')) return
+      if (Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 10) return
+      event.preventDefault()
+      // Focused from a menu, the box has no keyboard yet. Start it over.
+      if (document.activeElement === box) box.blur()
+      box.focus({ preventScroll: true })
+    }
+    box?.addEventListener('touchstart', press, { passive: true })
+    box?.addEventListener('touchend', settle)
+    view.addEventListener('resize', fit)
+    view.addEventListener('scroll', fit)
+    return () => {
+      box?.removeEventListener('touchstart', press)
+      box?.removeEventListener('touchend', settle)
+      view.removeEventListener('resize', fit)
+      view.removeEventListener('scroll', fit)
+    }
+  }, [])
+  const hasMessages = !!rows.length || !!openCards
+  useLayoutEffect(() => {
+    if (__BRANDED__) placePictures(list.current)
+  }, [hasMessages])
   useLayoutEffect(() => {
     const stream = list.current
     const transcript = stream?.querySelector('.transcript')
     if (!stream || !transcript || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => followSizeChange())
-    observer.observe(stream)
+    // Its own space at the top may change without a size anyone can see.
+    observer.observe(stream, { box: 'border-box' })
     observer.observe(transcript)
     return () => observer.disconnect()
   }, [hasMessages])
   useLayoutEffect(() => {
-    const stream = list.current
-    if (stream && movedUp(stream) && stream.scrollHeight - stream.clientHeight - stream.scrollTop > 1)
-      follow.current = false
-    if (atLatest() && follow.current) bottom()
+    // Dropping the oldest rows moves the offset too. That is not the reader.
+    const slid = __BRANDED__ && lastFirst.current !== first
+    lastFirst.current = first
+    if (!slid && list.current && list.current.scrollTop < lastBottom.current - 1) follow.current = false
+    if (atLatest() && follow.current && !filling()) bottom()
     else promptJump('New messages')
-  }, [latest?.id, latest?.text, latest?.botId, timeline.length])
-  // A message that was just sent is always brought into view.
-  const newest = leaving.at(-1)?.key
+  }, [latest?.id, latest?.text, latest?.botId, rows.length])
+  // A new card is as good as a new message to someone reading further up.
   useLayoutEffect(() => {
-    if (newest) bottom()
-  }, [newest])
+    if (!openCards) return
+    if (atLatest() && follow.current && !filling()) bottom()
+    else promptJump('New messages')
+  }, [openCards])
   // Navigate once per selection, including repeated hits in this chat. A fresh
   // server snapshot must not move someone who's reading an earlier exchange.
   useLayoutEffect(() => {
+    currentFocus.current = focus
     const row = focusedMessage.current
     const stream = list.current
     if (!row || !stream) return bottom()
     const mark = row.querySelector('mark')
     const tall = row.offsetHeight > stream.clientHeight - 110
     const anchor = mark ?? row
-    row.focus({ preventScroll: true })
+    if (!focus?.quiet) row.focus({ preventScroll: true })
     anchor.scrollIntoView({ block: tall && !mark ? 'start' : 'center' })
     follow.current = atLatest() && stream.scrollHeight - stream.clientHeight - stream.scrollTop <= 1
     promptJump(follow.current ? '' : 'Jump to latest')
@@ -939,11 +1514,9 @@ export function Chat({
     if (!speech) return setError(failure)
     recognizer.current = speech
     speech.lang = navigator.language
-    speech.interimResults = true
     speech.onend = () => {
       if (recognizer.current !== speech) return
       listen(false)
-      hear('')
       recognizer.current = null
     }
     speech.onerror = () => {
@@ -959,15 +1532,14 @@ export function Chat({
     speech.onresult = (e) => {
       if (recognizer.current !== speech || document.hidden) return
       const words = e.results[0]?.[0]?.transcript
-      if (typeof words !== 'string') return
-      if (e.results[0].isFinal === false) return hear(words)
-      hear('')
-      if (words.trim())
+      if (typeof words === 'string' && words.trim()) {
+        if (__BRANDED__ && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+          field.current?.animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 350, easing: 'ease-out' })
         setText((current) => (current + (current ? ' ' : '') + words).slice(0, 16000))
+      }
     }
     try {
       setError('')
-      hear('')
       listen(true)
       speech.start()
     } catch {
@@ -1065,6 +1637,14 @@ export function Chat({
     quickStop(currentTasks.working[0], thread.id)
       ? currentTasks.working[0]
       : undefined
+  const inlineTask =
+    !jump &&
+    currentTasks?.working.length === 1 &&
+    !currentTasks.paused.length &&
+    !currentTasks.working[0].run.queued &&
+    visibleRows.at(-1)?.status === 'working'
+      ? visibleRows.at(-1)
+      : undefined
   // Treat an unqualified Stop as a local command only while work is running
   // here. Never redirect a reply, attachment, choice, targeted send or retry.
   const stopCommand =
@@ -1078,50 +1658,45 @@ export function Chat({
     !openQuestion &&
     !reminder &&
     (thread.group || !rows.some((m) => m.clarification && !m.clarification.answeredBy && canReply(m)))
-  // A sent message leaves an empty composer, ready for the next one.
-  function resetComposer() {
-    outgoing.current = undefined
-    setFiles([])
-    setReviewModel(undefined)
-    setText('')
-    skipAutomaticSkills(false)
-    setReplyTo(undefined)
-    setQuoteRange(undefined)
-    setModel('')
-    setComparison(undefined)
-    if (list.current) {
-      if (focus) select(thread.id)
-      showPage(undefined)
-      bottom()
-    }
+  // The group pickers rest out of sight and open from the plus menu.
+  const plusButton = () => field.current?.form?.querySelector<HTMLElement>('[aria-label="More actions"]') ?? null
+  function openPicker(name: 'recipient' | 'select-model') {
+    const trigger = field.current?.form?.querySelector<HTMLElement>('.chip.' + name)
+    clearTimeout(pickerTimer.current)
+    pickerTimer.current = window.setTimeout(() => {
+      if (trigger?.isConnected) trigger.click()
+    }, 60)
   }
-  function place(saved: Draft) {
-    skipAutomaticSkills(!!saved.skipSkills)
-    setText(saved.text)
-    setFiles(saved.files || [])
-    setReplyTo(saved.replyTo)
-    setQuoteRange(saved.quoteRange)
-    choose(saved.target)
-    setModel(saved.model)
-    setComparison(saved.comparison)
-    outgoing.current = saved.outgoing
-    setError('')
-  }
-  function editUnsent(key: string) {
-    const saved = !text && !files.length && !replyTo && !pending ? outbox.recall(key) : undefined
-    if (!saved) return setError('Send or clear your current message, then choose Edit.')
-    place(saved)
-    requestAnimationFrame(() => field.current?.focus())
+  const canAttach = !pending && files.length < maxFiles && !listening && !voicePrompt
+  function pickFiles(accept = '', camera = false) {
+    const input = uploader.current
+    if (!input) return
+    input.accept = accept
+    if (camera) input.setAttribute('capture', 'environment')
+    else input.removeAttribute('capture')
+    input.click()
   }
   async function send(image?: ImageQuestion) {
-    if (!canSend) return
-    let message = text
-    if (!image && hasSecret(text)) {
-      try {
-        message = await keepSecrets(text)
-      } catch (e) {
-        return setError(failure(e))
+    if (stuck && !image) {
+      if (text.trim()) setError('Your last message was not sent. Send it again or delete it first.')
+      return
+    }
+    if (stuck ? openingDrafts : !canSend) return
+    const found = __BRANDED__ ? seek(image ? image.question : text) : undefined
+    if (found) {
+      if (image) {
+        setTool(undefined)
+        // The box holds something else, so nothing can be moved from there.
+        if (stuck) return setError('Take the password or key out of the question first.')
+        setText(image.question)
       }
+      if (!found.several) takeSecret(found, 'typed')
+      return
+    }
+    const secret = __BRANDED__ ? undefined : chatSecret(text)
+    if (secret) {
+      await captureSecret(secret, secret.remainder ?? '')
+      return
     }
     if (!image && stopCommand) {
       setError('')
@@ -1133,8 +1708,7 @@ export function Chat({
     }
     if (
       image &&
-      (!canReviewImage ||
-        image.provider !== imageProvider ||
+      ((stuck ? !allowed.includes(image.provider) : !canReviewImage || image.provider !== imageProvider) ||
         !state.providers[image.provider]?.ready ||
         state.providers[image.provider]?.quotaHold)
     )
@@ -1145,6 +1719,31 @@ export function Chat({
       if (canReviewImage) reviewImages()
       else setError('Check the previous image request before continuing.')
       return
+    }
+    // The RGOS worker recognizes additional service-specific key formats.
+    // Keep those out of outgoing drafts and never silently alter a reviewed
+    // image question. The secure box above handles ordinary Vault entries.
+    let message = text
+    if (image && hasSecret(image.question)) return setError('Take the password or key out of the question first.')
+    if (!image && workerSecret) {
+      if (!state.vaultEnabled) return setError('Enable Vault before sending a key.')
+      saving(true)
+      receipt('')
+      try {
+        const result = await request<{ text: string; saved: { variable: string }[] }>(
+          '/api/vault',
+          { action: 'absorb', text },
+          state.csrf,
+        )
+        if (!result.saved.length || hasSecret(result.text)) return setError('Check the key in Vault before sending.')
+        receipt(result.saved.map((item) => item.variable).join(', ') + ' saved in Vault for all bots.')
+        message = result.text
+        setText(message)
+      } catch (error) {
+        return setError(failure(error))
+      } finally {
+        saving(false)
+      }
     }
     const current: Draft = image
       ? { files: image.items, text: image.question, model: image.provider, target: '' }
@@ -1157,8 +1756,9 @@ export function Chat({
         )
         return
       }
-      // The outgoing draft now holds the exact instructions, including for
+      // Freeze the exact instructions in the outgoing draft, including
       // lost-response retries and edited or archived skills on other tabs.
+      setText(current.text)
     }
     const { payload, key } = submission(thread.id, current)
     const legacy = image?.provider === 'chatgpt' && image.items.length === 1
@@ -1167,43 +1767,73 @@ export function Chat({
         ? { imageDigest: image.digest }
         : { imageDigests: image.digests, imageProvider: image.provider }
       : {}
+    if (stuck) outgoing.current = waiting.outgoing
     if (
       outgoing.current?.payload !== key ||
       outgoing.current.imageDigest !== approval.imageDigest ||
       outgoing.current.imageProvider !== approval.imageProvider ||
       JSON.stringify(outgoing.current.imageDigests) !== JSON.stringify(approval.imageDigests)
     )
-      outgoing.current = { payload: key, id: crypto.randomUUID(), ...approval }
-    const outgoingMessage = outgoing.current
-    if (!image) {
-      outbox.send(thread.id, { ...current, outgoing: outgoingMessage }, state.csrf, action)
-      setError('')
-      resetComposer()
+      outgoing.current = {
+        payload: key,
+        id: crypto.randomUUID(),
+        ...approval,
+        ...(__BRANDED__ && { after: lastOwn?.id, at: Date.now() }),
+      }
+    const vision = image && {
+      vision: legacy
+        ? { confirmed: true, digest: image.digest }
+        : { confirmed: true, provider: image.provider, digests: image.digests },
+    }
+    if (__BRANDED__) {
+      // What the box holds goes to the chat. Typed after a failed one, it stays.
+      if (!stuck) {
+        setText('')
+        setFiles([])
+        setReplyTo(undefined)
+        setQuoteRange(undefined)
+        setModel('')
+        setComparison(undefined)
+        skipAutomaticSkills(false)
+      }
+      setReviewModel(undefined)
+      if (image) {
+        rememberQuestion(undefined)
+        setTool(undefined)
+      }
+      deliver(current, outgoing.current, payload, vision, stuck ? storable(text, held.current) : '')
+      outgoing.current = undefined
       return
     }
-    setUploaded(0)
-    rememberQuestion(undefined)
-    setText(image.question)
-    setFiles(image.items)
-    setModel(image.provider)
-    setTool(undefined)
+    if (image) {
+      rememberQuestion(undefined)
+      setText(image.question)
+      setFiles(image.items)
+      setModel(image.provider)
+      setTool(undefined)
+    }
+    deliver(current, outgoing.current, payload, vision)
+  }
+  function deliver(
+    current: Draft,
+    outgoingMessage: NonNullable<Draft['outgoing']>,
+    payload: ReturnType<typeof submission>['payload'],
+    vision?: object,
+    next?: string,
+  ) {
     // The request belongs to the draft, even when this chat unmounts for a
     // navigation. A returning composer must observe the same eventual result.
+    const message: Draft = { ...current, outgoing: outgoingMessage, next }
+    setUploaded(0)
     const attempt = Promise.resolve().then(async () => {
       try {
-        await drafts.beforeSend(thread.id, { ...current, outgoing: outgoingMessage })
+        await drafts.beforeSend(thread.id, message)
         const attachmentIds = current.files?.length
           ? await uploadFiles(current.files, state.csrf, outgoingMessage.id, (done) => setUploaded(done))
           : undefined
-        await action({
-          ...payload,
-          attachmentIds,
-          requestId: outgoingMessage.id,
-          vision: legacy
-            ? { confirmed: true, digest: image.digest }
-            : { confirmed: true, provider: image.provider, digests: image.digests },
-        })
-        if (drafts.get(thread.id)?.outgoing === outgoingMessage) drafts.update(thread.id)
+        await action({ ...payload, attachmentIds, requestId: outgoingMessage.id, ...vision })
+        const saved = drafts.get(thread.id)
+        if (saved?.outgoing === outgoingMessage) drafts.update(thread.id, saved.next ? inBox(saved) : undefined)
         return ''
       } catch (e) {
         const message = failure(e) || 'Unable to send. Please retry.'
@@ -1213,30 +1843,113 @@ export function Chat({
         return message
       }
     })
-    drafts.set(thread.id, {
-      ...current,
-      outgoing: outgoingMessage,
-      sending: attempt,
-    })
+    const followed = __BRANDED__ && !!list.current && followSend(focus, currentFocus.current, follow.current)
+    drafts.set(thread.id, { ...message, sending: attempt, ...(__BRANDED__ && !followed && { sentFrom: focus }) })
     setSending(attempt)
     setError('')
+    if (followed) {
+      if (focus) select(thread.id)
+      showPage(undefined)
+      bottom()
+    }
   }
-  const sent = useEffectEvent(resetComposer)
+  const clearFocus = useEffectEvent(() => {
+    if (focus) select(thread.id)
+  })
+  const lastOwn = __BRANDED__ ? all.findLast((m) => !m.botId) : undefined
+  // The sent message is in view in the same frame that empties the box.
+  useLayoutEffect(() => {
+    if (shownWaiting && !focus && follow.current && !filling()) bottom()
+  }, [shownWaiting, focus])
+  function place(saved: Draft) {
+    skipAutomaticSkills(!!saved.skipSkills)
+    setText(saved.text)
+    setFiles(saved.files || [])
+    setReplyTo(saved.replyTo)
+    setQuoteRange(saved.quoteRange)
+    choose(saved.target)
+    setModel(saved.model)
+    setComparison(saved.comparison)
+    outgoing.current = saved.outgoing
+  }
+  // The waiting message is gone. What was typed after it is now the draft.
+  function release() {
+    const saved = drafts.get(thread.id)
+    drafts.update(thread.id, saved?.next ? inBox(saved) : undefined)
+    setError('')
+    redraw()
+  }
+  function sendWaiting() {
+    if (!waiting?.outgoing || !stuck || openingDrafts) return
+    // Pictures go out again only through their confirmation step.
+    if (waitingImages) return setTool('image')
+    const { sending: _, error: __, sentFrom: ___, next: ____, ...message } = waiting
+    deliver(message, waiting.outgoing, submission(thread.id, message).payload, undefined, storable(text, held.current))
+  }
+  // It says it was not sent, but its row is here. The server knows by its ID.
+  useEffect(() => {
+    const id = waiting?.outgoing?.id
+    if (!stuck || !arrived || !id) return
+    let current = true
+    request<{ accepted: boolean }>(
+      '/api/draft-recovery',
+      { action: 'check', threadId: thread.id, requestId: id },
+      state.csrf,
+    )
+      .then(({ accepted }) => {
+        if (current && accepted && drafts.get(thread.id)?.outgoing?.id === id) release()
+      })
+      .catch(() => {
+        /* Send again asks with the same ID */
+      })
+    return () => {
+      current = false
+    }
+  }, [stuck, arrived, waiting?.outgoing, state.csrf])
+  const landed = useEffectEvent((message: string) => {
+    if (!message) return
+    const saved = drafts.get(thread.id)
+    // With nothing typed since, the message goes back in the box, ready to
+    // send again. Otherwise it stays in the chat, and the box as it is.
+    if (saved?.next !== undefined && !text && !box) {
+      const back = { ...saved, next: undefined }
+      drafts.update(thread.id, back)
+      place(back)
+    }
+    setError(message)
+  })
   useEffect(() => {
     if (!sending) return
     let current = true
     void sending.then((message) => {
       if (!current) return
       setSending(undefined)
+      if (__BRANDED__) landed(message ?? '')
       if (message === undefined) {
         outgoing.current = undefined
         return
       }
       if (message) {
-        setError(message)
+        // A matching row is only a hint. Keep the original request ID for retry.
+        if (!__BRANDED__) setError(message)
         return
       }
-      sent()
+      if (!__BRANDED__) {
+        outgoing.current = undefined
+        setFiles([])
+        setReviewModel(undefined)
+        setText('')
+        skipAutomaticSkills(false)
+        setReplyTo(undefined)
+        setQuoteRange(undefined)
+        setModel('')
+        setComparison(undefined)
+      }
+      if (list.current && followSend(draft?.sentFrom, currentFocus.current, follow.current)) {
+        clearFocus()
+        showPage(undefined)
+        bottom()
+      }
     })
     return () => {
       current = false
@@ -1287,7 +2000,7 @@ export function Chat({
     // Never repeat part of a request. Hand the text back for the owner to
     // complete when it cannot go out exactly as before.
     function handBack(note: string) {
-      if (text || files.length || replyTo)
+      if (text || files.length || replyTo || (__BRANDED__ && drafts.has(thread.id)))
         return setError('Send or clear your current message, then choose Send again.')
       setText((now) => now || owner!.text)
       skipAutomaticSkills(true)
@@ -1337,7 +2050,7 @@ export function Chat({
       if (again.current?.payload !== key) again.current = { payload: key, id: crypto.randomUUID() }
       await action({ ...payload, requestId: again.current.id })
       again.current = undefined
-      if (list.current) {
+      if (list.current && followSend(focus, currentFocus.current, follow.current)) {
         showPage(undefined)
         if (focus) select(thread.id)
         bottom()
@@ -1349,101 +2062,203 @@ export function Chat({
     }
   }
 
-  const turnHandlers = useStableHandlers<TurnHandlers>({
-    action,
-    act,
-    select,
-    press(bubble, m) {
-      selecting.current = window.getSelection()?.isCollapsed === false
-      keepSelection(bubble, m)
-    },
-    keepSelection,
-    showActions,
-    confirmRemoval: (m) => void confirmRemoval(m),
-    reviewAnswers,
-    inspect: (id) => inspect({ id }),
-    openBoard: () => setTool('tasks'),
-    openFiles,
-    openPage,
-    expandPage: (id, open) =>
-      setInlinePages((old) => {
-        const next = new Set(old)
-        if (open) next.add(id)
-        else next.delete(id)
-        return next
-      }),
-    closeReactions: () => reactTo(''),
-    openApps,
-    openQuestion(m) {
-      const answered = m.clarification?.answeredBy
-      if (!answered) return setQuestionId(m.id)
-      const request = requests.get(answered)
-      if (request) select(thread.id, { id: request.id })
-    },
-    reviewMail,
-    connect,
-    sendAgain: (id) => void sendAgain(id),
-    reply: (id) => changeReply(id),
-  })
-
-  function renderTurn({ m, before, day, cont }: (typeof turns)[number]) {
-    if (m.update) return <WorkUpdate key={m.id} message={m} day={day} cont={cont} />
-    const run = runs.get(m.runId)
-    const last = lastInRun.get(m.runId) === m.id
-    const selected = focus?.id === m.id
-    const again = !!m.botId && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId)
-    const source = !m.botId && m.context?.length === 1 ? byId.get(m.context[0]) : undefined
-    return (
-      <Turn
-        key={m.id}
-        message={m}
-        before={before}
-        day={day}
-        cont={cont}
-        run={run}
-        bots={state.bots}
-        providers={state.providers}
-        group={thread.group}
-        threadId={thread.id}
-        outsider={!!m.botId && !thread.botIds.includes(m.botId)}
-        connected={connected}
-        request={requests.get(m.runId)}
-        excludedSource={run?.blockedBy ? requests.get(run.blockedBy) : undefined}
-        original={!m.botId && run?.revisionOf ? requests.get(run.revisionOf) : undefined}
-        quotedSource={canReply(source) ? source : undefined}
-        evidence={m.context?.map((id) => byId.get(id)).filter((row) => !!row)}
-        answer={
-          m.clarification?.answeredBy ? requests.get(m.clarification.answeredBy)?.text : undefined
-        }
-        related={
-          last
-            ? [...(related.get(m.runId) ?? [])]
-                .map((id) => state.threads.find((t) => t.id === id))
-                .filter((t) => !!t)
-            : undefined
-        }
-        last={last}
-        again={again}
-        resendBusy={again && resendBusy}
-        focus={selected ? focus : undefined}
-        anchor={selected ? focusedMessage : undefined}
-        expanded={inlinePages.has(m.id)}
-        reacting={reactionId === m.id}
-        copied={copyId === m.id}
-        pending={pending}
-        quiet={!listening && !voicePrompt}
-        appsBusy={!!m.appRequest && appsBusy}
-        quickMenu={quickMenu}
-        messageMenu={messageMenu}
-        on={turnHandlers}
-      />
-    )
-  }
-
+  // On a computer these open from the details panel and from the chat's name.
+  const tools = (
+    <ToolItems>
+      {__BRANDED__ && (
+        <Menu.Item key="bot" onClick={chooseBot}>
+          <Users />
+          {thread.group ? 'Members' : 'Bot settings'}
+        </Menu.Item>
+      )}
+      {__BRANDED__ && !thread.group && (
+        <Menu.Item key="computer" onClick={() => openComputer()}>
+          <Monitor />
+          Bot computer
+        </Menu.Item>
+      )}
+      <Menu.Item onClick={() => copy(location.origin + chatPath(thread.id), 'url')}>
+        <Link2 />
+        Copy private link
+      </Menu.Item>
+      <Menu.Item key="find" onClick={openFind}>
+        <Search />
+        Find in chat
+      </Menu.Item>
+      <Menu.Item key="pages" disabled={listening || voicePrompt} onClick={() => setTool('pages')}>
+        <BookOpenText /> Private pages
+      </Menu.Item>
+      <Menu.Item key="files" disabled={listening || voicePrompt} onClick={() => openFiles()}>
+        <Files /> Chat files
+      </Menu.Item>
+      <Menu.Item disabled={!rows.length} onClick={() => download(thread, all, state.bots)}>
+        <Download />
+        Export conversation
+      </Menu.Item>
+      <Menu.Item disabled={!rows.length} onClick={() => chooseMessage(true)}>
+        <MoreHorizontal />
+        Message tools
+      </Menu.Item>
+      <Menu.Separator />
+      <Menu.Item
+        disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+        onClick={() => draw()}
+      >
+        <PencilLine />
+        Draw
+      </Menu.Item>
+      <Menu.Item
+        disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+        onClick={() => setTool('record')}
+      >
+        <Mic />
+        Record voice note
+      </Menu.Item>
+      {!thread.group && (
+        <Menu.Item key="voice" disabled={pending || listening || voicePrompt} onClick={() => setTool('voice')}>
+          <Headphones />
+          Voice mode
+        </Menu.Item>
+      )}
+      <Menu.Item disabled={pending || listening} onClick={() => setTool('documents')}>
+        <FilePenLine /> Documents
+      </Menu.Item>
+      <Menu.Item disabled={pending || listening} onClick={() => setTool('document')}>
+        <BookOpenText />
+        Read a document
+      </Menu.Item>
+      {state.browserEnabled && !thread.group && (
+        <Menu.Item
+          disabled={
+            pending ||
+            listening ||
+            voicePrompt ||
+            !!comparison ||
+            !!files.length ||
+            !!replyTo ||
+            !!text.trim()
+          }
+          onClick={() => {
+            setText('/browse ')
+            requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+          }}
+        >
+          <Globe /> Read a public page
+        </Menu.Item>
+      )}
+      {state.vaultEnabled && (
+        <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
+          <LockKeyhole /> Shared vault
+        </Menu.Item>
+      )}
+      {state.skills && (
+        <Menu.Item disabled={!canUseSkill} onClick={() => openSkills()}>
+          <BookOpenCheck />
+          Skills
+        </Menu.Item>
+      )}
+      {!thread.group && (
+        <Menu.Item
+          disabled={pending || listening || voicePrompt}
+          onClick={() => setTool('specialists')}
+        >
+          <UsersRound /> Ask specialists
+        </Menu.Item>
+      )}
+      <Menu.Item
+        key={thread.group ? 'tasks' : 'team'}
+        disabled={pending || listening || voicePrompt}
+        onClick={() => setTool('tasks')}
+      >
+        <ListChecks />
+        Team tasks
+      </Menu.Item>
+      <Menu.Item
+        disabled={pending || listening || voicePrompt}
+        onClick={() => {
+          chooseTrace(undefined)
+          setTool('memory')
+        }}
+      >
+        <History /> Chat memory
+      </Menu.Item>
+      {!thread.group && (
+        <Menu.Item
+          disabled={pending || listening || voicePrompt}
+          onClick={() => {
+            callFrom(undefined)
+            setTool('calls')
+          }}
+        >
+          <PhoneOutgoing /> Calls and meetings
+        </Menu.Item>
+      )}
+      <Menu.Item disabled={appsBusy} onClick={() => openApps()}>
+        <FolderInput />
+        Add from apps
+      </Menu.Item>
+      <Menu.Item onClick={() => connect()}>
+        <Blocks />
+        Connect apps
+      </Menu.Item>
+      {state.ownComputer?.linked && (
+        <Menu.Item
+          disabled={pending || listening || voicePrompt || !!comparison || !!text.trim()}
+          onClick={() => {
+            setText('Use Noka to ')
+            requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+          }}
+        >
+          <MousePointer2 /> Use my computer
+        </Menu.Item>
+      )}
+      <Menu.Item key={thread.group ? 'computer' : 'shared'} onClick={() => connect('computer')}>
+        <Monitor />
+        Shared computer
+      </Menu.Item>
+      <Menu.Separator />
+      {!thread.group && (
+        <Menu.Item disabled={!canSchedule} onClick={scheduleDraft} aria-label="Schedule message">
+          <CalendarClock />
+          {canSchedule
+            ? 'Schedule message'
+            : unconfirmedSend
+              ? 'Check previous send'
+              : text.trim().length > 4000
+                ? 'Schedule · 4,000 characters max'
+                : comparison || model
+                  ? 'Schedule · Use default model'
+                  : 'Schedule · Plain text only'}
+        </Menu.Item>
+      )}
+      {!thread.group && (
+        <Menu.Item key="routines" onClick={() => routines()}>
+          <CalendarClock />
+          Routines
+        </Menu.Item>
+      )}
+      <Menu.Item key="settings" onClick={() => settings()}>
+        <Settings2 />
+        Settings
+      </Menu.Item>
+    </ToolItems>
+  )
   return (
-    <MentionLinks bots={state.bots} threads={state.threads} select={turnHandlers.select}>
+    <MentionLinks
+      bots={state.bots}
+      threads={state.threads}
+      select={select}
+      vault={{
+        enabled: !!state.vaultEnabled,
+        csrf: state.csrf,
+        messages: state.messages,
+        open: () => settings('Vault'),
+      }}
+    >
       <main
-        className="chat"
+        className={
+          __BRANDED__ && thread.group && !Object.hasOwn(prefs.groupColors, thread.id) ? 'chat neutral' : 'chat'
+        }
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes('Files') || !e.currentTarget.contains(e.target as Node)) return
           e.preventDefault()
@@ -1528,6 +2343,7 @@ export function Chat({
               state={state}
               threadId={thread.id}
               bot={agent}
+              first={callKind}
               close={() => setTool(undefined)}
               connect={(slug: string) => {
                 setTool(undefined)
@@ -1603,7 +2419,11 @@ export function Chat({
                       {m.botId ? (state.bots.find((b) => b.id === m.botId)?.name ?? 'Bot') : 'You'} ·{' '}
                       {clock(m.createdAt)}
                     </strong>
-                    <span>{m.text.slice(0, 240)}</span>
+                    <span>
+                      {__BRANDED__
+                        ? plainText(m.text.slice(0, 768)).replace(/\s+/g, ' ').trim().slice(0, 240)
+                        : m.text.slice(0, 240)}
+                    </span>
                   </button>
                   <button
                     className="icon"
@@ -1862,6 +2682,11 @@ export function Chat({
             />
           </Suspense>
         )}
+        {tool === 'pages' && (
+          <Suspense fallback={<div role="status">Opening pages…</div>}>
+            <PrivatePages messages={state.messages} threadId={thread.id} close={() => setTool(undefined)} />
+          </Suspense>
+        )}
         {tool === 'files' && (
           <Suspense
             fallback={
@@ -1943,24 +2768,21 @@ export function Chat({
             />
           </Suspense>
         )}
-        {tool === 'image' && photos && imageProvider && !connectionsOpen && (
+        {tool === 'image' && review && !connectionsOpen && (
           <Suspense fallback={<div role="status">Opening image review…</div>}>
             <ImageReview
-              key={photoKey + imageProvider}
-              source={photos}
-              provider={imageProvider}
-              retry={imageRetry}
-              initial={text}
-              resume={reviewDraft?.key === photoKey ? reviewDraft.question : undefined}
-              allowed={allowed.includes(imageProvider)}
+              key={reviewKey + review.provider}
+              {...review}
+              resume={reviewDraft?.key === reviewKey ? reviewDraft.question : undefined}
+              allowed={allowed.includes(review.provider)}
               state={state}
               close={() => {
                 rememberQuestion(undefined)
                 setTool(undefined)
               }}
               connect={(question) => {
-                rememberQuestion({ key: photoKey, question })
-                connect(imageProvider)
+                rememberQuestion({ key: reviewKey, question })
+                connect(review.provider)
               }}
               send={(image) => void send(image)}
             />
@@ -1996,6 +2818,21 @@ export function Chat({
           />
         )}
         <header className="chat-head">
+          <button
+            className="icon mobile-only frost chat-back"
+            aria-label="Conversations"
+            aria-description={hasUnread ? 'Unread activity in another chat' : undefined}
+            onClick={() => select('')}
+          >
+            {__BRANDED__ ? (
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M4 7h12M4 13h12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            ) : (
+              <ArrowLeft size={18} />
+            )}
+            {hasUnread && <i className="dot" aria-hidden="true" />}
+          </button>
           {!connected && (
             <button className="apps-link frost" onClick={() => connect()}>
               <span className="small-logos">
@@ -2008,7 +2845,7 @@ export function Chat({
               Connect apps
             </button>
           )}
-          {rows.some((row) => row.attachments?.length) && (
+          {all.some((row) => row.attachments?.length) && (
             <button
               className="icon frost quick-files"
               aria-label="Chat files"
@@ -2019,15 +2856,28 @@ export function Chat({
               <Files size={17} />
             </button>
           )}
-          <div className="who frost">
-            <button
-              className="who-avatar"
-              aria-label={thread.group ? 'Members' : 'Bot settings'}
-              onClick={chooseBot}
-              title={thread.group ? 'Members' : 'Bot settings'}
-            >
-              <Portrait thread={thread} bots={members} size={24} />
-            </button>
+          <div
+            className="who frost"
+            onContextMenu={
+              !__BRANDED__ || phoneSize.matches
+                ? undefined
+                : (e) => {
+                    e.preventDefault()
+                    const { clientX, clientY } = e
+                    openTools({ getBoundingClientRect: () => new DOMRect(clientX, clientY, 0, 0) })
+                  }
+            }
+          >
+            {!__BRANDED__ && (
+              <button
+                className="who-avatar"
+                aria-label={thread.group ? 'Members' : 'Bot settings'}
+                onClick={chooseBot}
+                title={thread.group ? 'Members' : 'Bot settings'}
+              >
+                <Portrait thread={thread} bots={members} size={22} />
+              </button>
+            )}
             <button
               className="who-toggle"
               id="details-toggle"
@@ -2035,186 +2885,73 @@ export function Chat({
               aria-expanded={detailsOpen}
               aria-label={thread.group ? 'Group details' : 'Bot details'}
               title={thread.title}
-              onClick={() => changeDetails(!detailsOpen)}
+              onClick={() => {
+                // The panel's own close button slides it away first.
+                const leave =
+                  __BRANDED__ && detailsOpen
+                    ? document.querySelector<HTMLElement>('#chat-details button[aria-label="Close"]')
+                    : null
+                if (leave) leave.click()
+                else changeDetails(!detailsOpen)
+              }}
             >
+              {__BRANDED__ && (
+                <>
+                  <span className="who-small">
+                    <Portrait thread={thread} bots={members} size={24} />
+                  </span>
+                  <span className="who-large">
+                    <Portrait thread={thread} bots={members} size={52} />
+                  </span>
+                </>
+              )}
               <strong>{thread.title}</strong>
+              {__BRANDED__ ? <ChevronRight size={14} strokeWidth={1.6} /> : <ChevronDown size={14} />}
             </button>
           </div>
           <div className="head-end">
-            <button
-              className="icon frost"
-              aria-label={thread.group ? 'Shared computer' : 'Bot computer'}
-              title={thread.group ? 'Shared computer' : agent.name + ' · Bot computer'}
-              onClick={() => (thread.group ? connect('computer') : openComputer())}
-            >
-              <Monitor size={17} />
-            </button>
-            <Popup
-              label="Chat tools"
-              side="bottom"
-              className="icon frost"
-              button={copyId === 'url' ? <Check size={18} /> : <MoreHorizontal size={17} />}
-            >
-              <Menu.Item onClick={() => copy(location.origin + chatPath(thread.id), 'url')}>
-                <Link2 />
-                Copy private link
-              </Menu.Item>
-              {!!currentTasks?.working.length && (
-                <Menu.Item onClick={() => showTasks(true)}>
-                  <ListChecks />
-                  Current tasks
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={find}>
-                <Search />
-                Find in chat
-              </Menu.Item>
-              <Menu.Item disabled={listening || voicePrompt} onClick={() => openFiles()}>
-                <Files /> Chat files
-              </Menu.Item>
-              <Menu.Item disabled={!rows.length} onClick={() => download(thread, rows, state.bots)}>
-                <Download />
-                Export conversation
-              </Menu.Item>
-              <Menu.Item disabled={!rows.length} onClick={() => chooseMessage(true)}>
-                <MoreHorizontal />
-                Message tools
-              </Menu.Item>
-              <Menu.Separator />
-              <Menu.Item
-                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
-                onClick={() => draw()}
+            {!__BRANDED__ && (
+              <button
+                className="icon frost"
+                aria-label={thread.group ? 'Shared computer' : 'Bot computer'}
+                title={thread.group ? 'Shared computer' : agent.name + ' · Bot computer'}
+                onClick={() => (thread.group ? connect('computer') : openComputer())}
               >
-                <PencilLine />
-                Draw
-              </Menu.Item>
-              <Menu.Item
-                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
-                onClick={() => setTool('record')}
+                <Monitor size={17} />
+              </button>
+            )}
+            {(!__BRANDED__ || phoneSize.matches) && (
+              <Popup
+                label="Chat tools"
+                side="bottom"
+                className="icon frost"
+                button={copyId === 'url' ? <Check size={18} /> : <MoreHorizontal size={17} />}
               >
-                <Mic />
-                Record voice note
-              </Menu.Item>
-              {!thread.group && (
-                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('voice')}>
-                  <Headphones />
-                  Voice mode
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={pending || listening} onClick={() => setTool('documents')}>
-                <FilePenLine /> Documents
-              </Menu.Item>
-              <Menu.Item disabled={pending || listening} onClick={() => setTool('document')}>
-                <BookOpenText />
-                Read a document
-              </Menu.Item>
-              {state.browserEnabled && !thread.group && (
-                <Menu.Item
-                  disabled={
-                    pending ||
-                    listening ||
-                    voicePrompt ||
-                    !!comparison ||
-                    !!files.length ||
-                    !!replyTo ||
-                    !!text.trim()
-                  }
-                  onClick={() => {
-                    setText('/browse ')
-                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
-                  }}
-                >
-                  <Globe /> Read a public page
-                </Menu.Item>
-              )}
-              {state.ownComputer?.linked && (
-                <Menu.Item
-                  disabled={pending || listening || voicePrompt || !!comparison || !!text.trim()}
-                  onClick={() => {
-                    setText('Use Noka to ')
-                    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
-                  }}
-                >
-                  <MousePointer2 /> Use my computer
-                </Menu.Item>
-              )}
-              {state.vaultEnabled && (
-                <Menu.Item disabled={pending || listening} onClick={() => setVault({})}>
-                  <LockKeyhole /> Shared vault
-                </Menu.Item>
-              )}
-              {state.skills && (
-                <Menu.Item disabled={!canUseSkill} onClick={() => openSkills()}>
-                  <BookOpenCheck />
-                  Skills
-                </Menu.Item>
-              )}
-              {!thread.group && (
-                <Menu.Item
-                  disabled={pending || listening || voicePrompt}
-                  onClick={() => setTool('specialists')}
-                >
-                  <UsersRound /> Ask specialists
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('tasks')}>
-                <ListChecks />
-                Team tasks
-              </Menu.Item>
-              <Menu.Item
-                disabled={pending || listening || voicePrompt}
-                onClick={() => {
-                  chooseTrace(undefined)
-                  setTool('memory')
-                }}
-              >
-                <History /> Chat memory
-              </Menu.Item>
-              {!thread.group && (
-                <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => setTool('calls')}>
-                  <PhoneOutgoing /> Calls and meetings
-                </Menu.Item>
-              )}
-              <Menu.Item disabled={appsBusy} onClick={() => openApps()}>
-                <FolderInput />
-                Add from apps
-              </Menu.Item>
-              <Menu.Item onClick={() => connect()}>
-                <Blocks />
-                Connect apps
-              </Menu.Item>
-              <Menu.Item onClick={() => connect('computer')}>
-                <Monitor />
-                Shared computer
-              </Menu.Item>
-              <Menu.Separator />
-              {!thread.group && (
-                <Menu.Item disabled={!canSchedule} onClick={scheduleDraft} aria-label="Schedule message">
-                  <CalendarClock />
-                  {canSchedule
-                    ? 'Schedule message'
-                    : unconfirmedSend
-                      ? 'Check previous send'
-                      : text.trim().length > 4000
-                        ? 'Schedule · 4,000 characters max'
-                        : comparison || model
-                          ? 'Schedule · Use default model'
-                          : 'Schedule · Plain text only'}
-                </Menu.Item>
-              )}
-              {!thread.group && (
-                <Menu.Item onClick={() => routines()}>
-                  <CalendarClock />
-                  Routines
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={settings}>
-                <Settings2 />
-                Settings
-              </Menu.Item>
-            </Popup>
+                {tools}
+              </Popup>
+            )}
           </div>
         </header>
+        {__BRANDED__ && (
+          <Menu.Root open={!!toolsAt} onOpenChange={(open) => !open && openTools(undefined)} modal={false}>
+            <Menu.Portal>
+              <Menu.Positioner anchor={toolsAt} side="bottom" align="start" collisionPadding={10} className="menu-pos">
+                <Menu.Popup className="menu" aria-label="Chat tools">
+                  {tools}
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        )}
+        {finding > 0 && (
+          <FindBar
+            messages={all}
+            asked={finding}
+            show={(hit) => showFound?.(hit)}
+            light={light}
+            close={closeFind}
+          />
+        )}
         <div
           className="stream"
           ref={list}
@@ -2224,21 +2961,26 @@ export function Chat({
             // attachment has enlarged the transcript, before the resize observer.
             // A reader scrolling up moves away from the previous offset.
             const distance = el.scrollHeight - el.clientHeight - el.scrollTop
-            if (!focus && follow.current && end === timeline.length && distance > 1 && !movedUp(el)) {
+            if (
+              !focus &&
+              follow.current &&
+              end === rows.length &&
+              distance > 1 &&
+              (el.scrollTop >= lastBottom.current - 1 ||
+                // A font, image or row above changed height before this event.
+                (__BRANDED__ && el.scrollHeight - el.clientHeight !== lastSize.current))
+            ) {
               bottom()
               return
             }
-            follow.current = end === timeline.length && distance <= 1
-            if (follow.current) {
-              lastBottom.current = el.scrollTop
-              lastHeight.current = el.scrollHeight
-            }
+            follow.current = end === rows.length && distance <= 1
+            if (follow.current) lastBottom.current = el.scrollTop
             // Hold the start of the visible batch while new turns arrive.
-            else if (!range && !focus) showPage({ first, focus })
-            promptJump((old) => (follow.current ? '' : old || 'Jump to latest'))
+            else if (!__BRANDED__ && !range && !focus) gently(() => showPage({ first, focus }))
+            gently(() => promptJump((old) => (follow.current ? '' : old || 'Jump to latest')))
           }}
         >
-          {!hasMessages ? (
+          {!drawnRows.length && !openCards ? (
             <div className="intro">
               <Portrait thread={thread} bots={members} size={60} />
               <h1>{thread.title}</h1>
@@ -2262,42 +3004,649 @@ export function Chat({
             </div>
           ) : (
             <div className="transcript" role="log" aria-label="Messages">
-              {first > 0 && (
+              {!__BRANDED__ && first > 0 && (
                 <button className="pill history-page" onClick={earlier}>
                   Earlier messages
                 </button>
               )}
-              {turns.map(renderTurn)}
-              {end < timeline.length && (
+              {drawRows((m, before, next) => {
+                const own = !m.botId
+                const sent = m.id !== waitingId
+                const bot = state.bots.find((b) => b.id === m.botId)
+                const separate =
+                  !before ||
+                  labelDate(before.createdAt) !== labelDate(m.createdAt) ||
+                  m.createdAt - before.createdAt > 60 * 60 * 1000
+                const run = runs.get(m.runId)
+                const excludedSource = run?.blockedBy ? requests.get(run.blockedBy) : undefined
+                const plan = run?.comparison
+                const summary = plan?.final === m.id
+                const recipient = run?.imageProvider ?? 'chatgpt'
+                const available = run?.visual ? state.providers[recipient].ready : connected
+                const provider = run?.visual
+                  ? recipient
+                  : (m.provider ?? (summary ? plan?.writer : plan?.answers.find((a) => a.id === m.id)?.model))
+                const fresh = __BRANDED__ && m.id === unseen
+                const dated = __BRANDED__ ? opensBlock(m, before) : separate
+                // A quick first note and the answer after it belong together.
+                const near = (a: Message, b: Message) =>
+                  b.createdAt - a.createdAt < 180000 || (__BRANDED__ && a.runId === b.runId && !opensBlock(b, a))
+                const cont = before?.botId === m.botId && !separate && !fresh && near(before, m)
+                const leads =
+                  !!next &&
+                  next.botId === m.botId &&
+                  !(__BRANDED__ && next.id === unseen) &&
+                  near(m, next) &&
+                  !(own && next.context?.length === 1) &&
+                  labelDate(next.createdAt) === labelDate(m.createdAt)
+                if (__BRANDED__ && talk?.lines.has(m.id))
+                  return (
+                    <BotLine
+                      {...{ id: m.id, talk, door, bots: state.bots }}
+                      key={m.id}
+                      day={dated && labelDate(m.createdAt) + ' ' + clock(m.createdAt)}
+                      place={m.id === spot ? focusedMessage : undefined}
+                    />
+                  )
+                // Progress is a real bubble, but has no separate worker ID to
+                // quote, react to or edit. Mention links remain interactive.
+                if (m.id.startsWith('update:'))
+                  return (
+                    <div className={'turn' + (cont ? ' continuation' : '') + (leads ? ' leads' : '') + (dated ? ' dated' : '')} key={m.id}>
+                      {dated && <div className="day">{labelDate(m.createdAt)} {clock(m.createdAt)}</div>}
+                      {thread.group && !cont && bot && (
+                        <div className="message-route turn-name" style={{ '--bot': botColor(bot) } as CSSProperties}>
+                          <OpenBot bot={bot} threads={state.threads} open={select}><bdi>{bot.name}</bdi></OpenBot>
+                        </div>
+                      )}
+                      <article className="theirs work-update">
+                        {thread.group && bot && (
+                          <span className="turn-bot">
+                            {!leads && <OpenBot avatar bot={bot} threads={state.threads} open={select}><Avatar bot={bot} size={20} /></OpenBot>}
+                          </span>
+                        )}
+                        <div className="bubble"><div className="msg">
+                          <Answer text={m.text} sender={m.botId ?? undefined} />
+                        </div></div>
+                      </article>
+                    </div>
+                  )
+                const detail = plan || (m.route && m.route.length > 1)
+                const typing = m.status === 'working'
+                const peer = state.bots.find((b) => b.id === (m.handoffTo ?? m.handoffFrom))
+                const routed = !!(
+                  peer ||
+                  (bot && (thread.group || !thread.botIds.includes(bot.id))) ||
+                  m.formerBotName ||
+                  (bot && before?.handoffFrom)
+                )
+                const showRoute = !typing && !own && routed && (!cont || !!peer || !!before?.handoffTo)
+                const original = own && run?.revisionOf ? requests.get(run.revisionOf) : undefined
+                const pause = m.status === 'paused' && run?.status === 'paused'
+                const selected = focus?.id === m.id
+                const document = showsAsPage(m, requests.get(m.runId))
+                const inline = inlinePages.has(m.id) || !!(selected && pattern)
+                const compact = document && !inline
+                const link =
+                  __BRANDED__ && own && sent && !m.attachments?.length && !(selected && pattern)
+                    ? cardLink(m.text)
+                    : undefined
+                const quoted = own && m.context?.length === 1 ? m.context[0] : undefined
+                const evidence = m.context?.map((id) => byId.get(id)).filter((row) => !!row)
+                return (
+                  <div
+                    className={
+                      'turn' +
+                      (cont && !showRoute && !(__BRANDED__ && quoted) ? ' continuation' : '') +
+                      (leads ? ' leads' : '') +
+                      (__BRANDED__ && m.reactions?.length ? ' reacted' : '') +
+                      (__BRANDED__ && dated ? ' dated' : '') +
+                      (__BRANDED__ && showRoute && thread.group ? ' named' : '') +
+                      (fresh ? ' fresh' : '')
+                    }
+                    key={talk?.turns.get(m.id) ?? m.id}
+                    // Read out once, when its own row takes over.
+                    aria-live={sent ? undefined : 'off'}
+                  >
+                    {dated && (
+                      <div className="day">
+                        {labelDate(m.createdAt)}
+                        {__BRANDED__ ? ' ' + clock(m.createdAt) : <span>{clock(m.createdAt)}</span>}
+                      </div>
+                    )}
+                    {fresh && <UnreadLine />}
+                    {showRoute && (
+                      <div
+                        className={
+                          __BRANDED__ && thread.group ? 'message-route turn-name' : 'message-route'
+                        }
+                        style={bot && ({ '--bot': botColor(bot) } as CSSProperties)}
+                      >
+                        {!(__BRANDED__ && thread.group) && 'Message from'}
+                        {bot && !(__BRANDED__ && thread.group) && <Avatar bot={bot} size={16} />}
+                        {__BRANDED__ && thread.group ? (
+                          <OpenBot bot={bot} threads={state.threads} open={select}>
+                            <bdi>{bot?.name ?? m.formerBotName ?? 'Bot'}</bdi>
+                          </OpenBot>
+                        ) : (
+                          <bdi>{bot?.name ?? m.formerBotName ?? 'Bot'}</bdi>
+                        )}
+                        {peer && (
+                          <>
+                            to
+                            <Avatar bot={peer} size={16} />
+                            <bdi>{peer.name}</bdi>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {__BRANDED__ && !thread.group && !own && m.connectRequest && (canReply(m) || m.connected) && (
+                      <ConnectCard
+                        slug={m.connectRequest}
+                        messageId={m.id}
+                        botName={bot?.name ?? 'Your bot'}
+                        connected={m.connected}
+                        onNeedsKey={() => {
+                          showBoxed('')
+                          openBox({ ...composioSeed, key: Date.now() })
+                        }}
+                        onManage={(slug) => connect({ app: slug })}
+                      />
+                    )}
+                    {__BRANDED__ &&
+                      !thread.group &&
+                      !own &&
+                      m.vaultRequest &&
+                      (canReply(m) || m.vaultRequest.saved) && (
+                        <VaultAsk
+                          asked={m.vaultRequest}
+                          messageId={m.id}
+                          botName={bot?.name ?? 'Your bot'}
+                          csrf={state.csrf}
+                          enabled={!!state.vaultEnabled}
+                          action={action}
+                        />
+                      )}
+                    {__BRANDED__ && quoted && (
+                      <div className="sent-quote">{quote(quoted, false, m.quoteRange, m.runId)}</div>
+                    )}
+                    <article
+                      className={
+                        own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'
+                      }
+                      title={__BRANDED__ ? undefined : clock(m.createdAt)}
+                      ref={selected ? focusedMessage : undefined}
+                      aria-current={selected && !focus.quiet ? 'location' : undefined}
+                      tabIndex={selected ? -1 : undefined}
+                      onKeyDown={
+                        __BRANDED__
+                          ? (e) => {
+                              if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+                              e.preventDefault()
+                              const over = e.target as Element
+                              showAll(over === e.currentTarget ? (over.querySelector('.bubble') ?? over) : over, m)
+                            }
+                          : undefined
+                      }
+                    >
+                      {__BRANDED__ && thread.group && bot && !typing && (
+                        <span className="turn-bot">
+                          {!leads && (
+                            <OpenBot avatar bot={bot} threads={state.threads} open={select}>
+                              <Avatar bot={bot} size={20} />
+                            </OpenBot>
+                          )}
+                        </span>
+                      )}
+                      <div
+                        className={link ? 'bubble rl-holder' : 'bubble'}
+                        onPointerMove={cancelPress}
+                        onPointerUp={() => cancelPress()}
+                        onPointerCancel={() => cancelPress()}
+                        onPointerDown={(e) => {
+                          startPress(e, m)
+                          selecting.current = window.getSelection()?.isCollapsed === false
+                          selectedText.current = { id: m.id, initial: selectedPassage(e.currentTarget, m) }
+                        }}
+                        onClick={(e) => showActions(e, m)}
+                        onContextMenu={(e) => showActions(e, m)}
+                      >
+                        {m.botRemoval && (
+                          <button type="button" className="pill" onClick={() => void confirmRemoval(m)}>
+                            Delete {m.botRemoval.name}
+                          </button>
+                        )}
+                        {original && (
+                          <button
+                            className="receipt original-request"
+                            onClick={() => select(original.threadId, { id: original.id })}
+                          >
+                            <History size={13} />
+                            View previous request
+                          </button>
+                        )}
+                        {own && plan && (
+                          <button
+                            className="receipt original-request compare-open"
+                            aria-label="Compare answers"
+                            onClick={() => reviewAnswers(m.runId)}
+                          >
+                            <Columns2 size={14} /> Compare {plan.models.length} answers{' '}
+                            <ChevronRight size={13} />
+                          </button>
+                        )}
+                        {provider && !typing && detail && (
+                          <button
+                            className="receipt"
+                            onClick={() => inspect({ id: m.runId })}
+                            title={names[provider] + ' · Task activity'}
+                            aria-label={
+                              m.route && m.route.length > 1
+                                ? 'Models used'
+                                : 'Task activity · ' + names[provider]
+                            }
+                          >
+                            {m.route && m.route.length > 1 ? (
+                              m.route.map((id) => names[id]).join(' → ')
+                            ) : (
+                              <>
+                                <ProviderLogo id={provider} size={13} />
+                                {summary && 'Synthesis · '}
+                                {names[provider]}
+                              </>
+                            )}
+                            <ChevronRight size={12} />
+                          </button>
+                        )}
+                        {!__BRANDED__ && quoted && quote(quoted, false, m.quoteRange, m.runId)}
+                        {own && run?.boardTask && (
+                          <div className="recall-status project-receipt">
+                            <ListChecks size={14} />
+                            <button onClick={() => setTool('tasks')}>Team tasks</button>
+                            <span>
+                              {run.boardTask.sync === 'synced'
+                                ? run.status === 'done'
+                                  ? 'Sent for review'
+                                  : 'Marked blocked'
+                                : run.boardTask.sync === 'check' ||
+                                    ['done', 'stopped', 'error'].includes(run.status)
+                                  ? 'Check task status'
+                                  : run.status === 'paused'
+                                    ? 'Paused'
+                                    : run.boardTask.started
+                                      ? 'Working'
+                                      : 'Checking assignment'}
+                            </span>
+                          </div>
+                        )}
+                        {run?.visual && m.attachments?.length ? (
+                          <div className="recall-status">
+                            <ScanEye size={14} />
+                            Image request · {names[recipient]} only
+                          </div>
+                        ) : null}
+                        {!!m.attachments?.length &&
+                          (__BRANDED__ && !own ? (
+                            <BotFiles items={m.attachments} open={listening || voicePrompt ? undefined : openFiles} />
+                          ) : (
+                            <SharedFiles
+                              items={m.attachments}
+                              preview={listening || voicePrompt ? undefined : openFiles}
+                            />
+                          ))}
+                        {!sent && !!waiting?.files?.length && (
+                          <WaitingFiles files={waiting.files} uploaded={sending ? uploaded : undefined} />
+                        )}
+                        {document && (
+                          <div className="page-tile">
+                            <button
+                              type="button"
+                              className="chat-page-card"
+                              aria-label={'Open page · ' + pageTitle(m.text)}
+                              title={pageTitle(m.text)}
+                              onClick={() => openPage(m.id)}
+                            >
+                              <span className="page-glyph" aria-hidden="true" />
+                              <span>
+                                <strong dir="auto">{pageTitle(m.text)}</strong>
+                                <small>Page · {fileSize(new Blob([m.text]).size)}</small>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon"
+                              aria-label={inline ? 'Collapse page in chat' : 'Read page in chat'}
+                              title={inline ? 'Collapse page in chat' : 'Read page in chat'}
+                              aria-expanded={inline}
+                              disabled={!!(selected && pattern)}
+                              onClick={() =>
+                                setInlinePages((old) => {
+                                  const next = new Set(old)
+                                  if (inline) next.delete(m.id)
+                                  else next.add(m.id)
+                                  return next
+                                })
+                              }
+                            >
+                              <ChevronDown size={15} />
+                            </button>
+                          </div>
+                        )}
+                        {typing && m.progress?.phase === 'computer' ? (
+                          <UsingComputer
+                            message={m}
+                            name={bot?.name ?? 'A bot'}
+                            stop={() => void act('stop', m.runId)}
+                            resume={() => action({ type: 'continueComputer', runId: m.runId })}
+                          />
+                        ) : typing ? (
+                          <>
+                            {__BRANDED__ && bot && !m.queued && (
+                              <WorkingMark color={botColor(bot)}>
+                                <Avatar bot={bot} size={30} state="working" />
+                              </WorkingMark>
+                            )}
+                            <Working
+                              message={m}
+                              bot={bot}
+                              asks={asks(m)}
+                              inspect={() => inspect({ id: m.runId })}
+                            />
+                          </>
+                        ) : compact ? null : (
+                          <div className="msg">
+                            {pause && run.retiredSource ? (
+                              'This task used an older copy. Stop it and ask again.'
+                            ) : pause &&
+                              m.text === 'No subscription available. Check your accounts or resume later.' ? (
+                              (plan || run?.visual) && provider ? (
+                                state.providers[provider].ready ? (
+                                  'Choose Resume to try ' + names[provider] + ' again.'
+                                ) : (
+                                  'Connect ' + names[provider] + ', then choose Resume.'
+                                )
+                              ) : connected ? (
+                                'You’re connected. Choose Resume to get a reply.'
+                              ) : (
+                                'Connect a subscription so ' + (bot?.name || 'your bot') + ' can reply.'
+                              )
+                            ) : !own && m.status === 'done' ? (
+                              <Answer
+                                sender={m.botId ?? undefined}
+                                text={
+                                  m.handoffTo && peer && m.text.startsWith('@' + peer.name + ' ') && !selected
+                                    ? m.text.slice(peer.name.length + 2)
+                                    : m.text
+                                }
+                                pattern={selected ? pattern : undefined}
+                              />
+                            ) : link ? (
+                              <LinkCard url={link} />
+                            ) : selected ? (
+                              highlight(m.text, pattern)
+                            ) : own ? (
+                              <Mentions text={m.text} />
+                            ) : (
+                              m.text
+                            )}
+                          </div>
+                        )}
+                        {m.avatarReview && (
+                          <ChatAvatar plan={m.avatarReview} id={m.id} action={action} bots={state.bots} />
+                        )}
+                        {m.status === 'done' && (
+                          <MessageReactions
+                            message={m}
+                            bots={state.bots}
+                            action={action}
+                            open={reactionId === m.id}
+                            close={() => reactTo('')}
+                          />
+                        )}
+                        {!thread.group && !own && m.appRequest && canReply(m) && (
+                          <AppRequest
+                            slug={m.appRequest}
+                            messageId={m.id}
+                            disabled={appsBusy}
+                            open={openApps}
+                          />
+                        )}
+                        {m.clarification && canReply(m) && (
+                          <QuestionButton
+                            answer={
+                              m.clarification.answeredBy
+                                ? requests.get(m.clarification.answeredBy)?.text
+                                : undefined
+                            }
+                            message={m}
+                            open={() => {
+                              const answered = m.clarification?.answeredBy
+                              if (answered) {
+                                const request = requests.get(answered)
+                                if (request) select(thread.id, { id: request.id })
+                              } else setQuestionId(m.id)
+                            }}
+                          />
+                        )}
+                        {m.draftState && mailEligible(m) && (
+                          <button className="recall-link" onClick={() => reviewMail(m.id)}>
+                            <Mail size={14} />
+                            {m.draftState === 'saved'
+                              ? 'Gmail draft saved'
+                              : m.draftState === 'saving'
+                                ? 'Saving draft…'
+                                : 'Check Gmail draft'}
+                            <ChevronRight size={13} />
+                          </button>
+                        )}
+                        {!__BRANDED__ && !quoted && m.status === 'done' && !!evidence?.length && (
+                          <Popup
+                            className="recall-link"
+                            variant="recall-sources"
+                            label="Earlier messages in context"
+                            align="start"
+                            button={
+                              <>
+                                <History size={14} />
+                                {evidence.length} earlier {evidence.length === 1 ? 'message' : 'messages'}
+                                <ChevronDown size={13} />
+                              </>
+                            }
+                          >
+                            <div className="recall-title">Earlier messages shared with the bot</div>
+                            {evidence.map((source) => (
+                              <Menu.Item key={source.id} onClick={() => select(thread.id, { id: source.id })}>
+                                <span>
+                                  <small>
+                                    {labelDate(source.createdAt)} · {clock(source.createdAt)}
+                                  </small>
+                                  <span>{source.text}</span>
+                                </span>
+                                <ChevronRight size={14} />
+                              </Menu.Item>
+                            ))}
+                          </Popup>
+                        )}
+                        {pause && (
+                          <div className="ops">
+                            {!run.retiredSource && !available && (
+                              <button
+                                className="pill primary"
+                                onClick={() => connect(run.visual ? recipient : undefined)}
+                              >
+                                {run.visual ? 'Connect ' + names[recipient] : 'Connect subscription'}
+                              </button>
+                            )}
+                            {!run.retiredSource && (
+                              <button
+                                className={'pill' + (available ? ' primary' : '')}
+                                disabled={run.visual && !available}
+                                onClick={() => act('resume', run.id)}
+                              >
+                                {run.visual ? 'Resume image with ' + names[recipient] : 'Resume'}
+                              </button>
+                            )}
+                            <button className="pill" onClick={() => act('stop', run.id)}>
+                              Stop
+                            </button>
+                          </div>
+                        )}
+                        {!own && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId) && (
+                          <div className="ops">
+                            <button
+                              className="pill"
+                              disabled={resendBusy}
+                              onClick={() => void sendAgain(m.runId)}
+                            >
+                              <RotateCw size={15} />
+                              Send again
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {inlineTask?.id === m.id && (
+                        <div className="typing-tools">
+                          {singleTask && (
+                            <button
+                              type="button"
+                              className="icon"
+                              aria-label="Stop task"
+                              title="Stop task"
+                              onClick={() => act('stop', singleTask.run.id)}
+                            >
+                              <Square size={11} fill="currentColor" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon"
+                            aria-label="Current tasks"
+                            title="Current tasks"
+                            aria-haspopup="dialog"
+                            onClick={() => showTasks(true)}
+                          >
+                            <ListChecks size={15} />
+                          </button>
+                        </div>
+                      )}
+                      {sent && !typing && (m.text || m.attachments?.length) && (
+                        <>
+                          <div className="message-controls">
+                            <Menu.Trigger
+                              handle={quickMenu}
+                              payload={{ message: m, compact: false, react: __BRANDED__ && !phoneSize.matches }}
+                              id={'quick-' + m.id}
+                              onClick={(e) => {
+                                if (__BRANDED__ && e.altKey) showAll(e.currentTarget, m)
+                              }}
+                              className="icon"
+                              title="React"
+                              aria-label="React"
+                            >
+                              {__BRANDED__ ? <SmileMark size={15} /> : <SmilePlus size={15} />}
+                            </Menu.Trigger>
+                            <button
+                              className="icon"
+                              disabled={!canReply(m) || pending}
+                              title="Reply"
+                              aria-label="Reply"
+                              data-tip={
+                                __BRANDED__ ? 'Reply to ' + (bot?.name ?? 'your') + ' message' : undefined
+                              }
+                              onClick={() => changeReply(m.id)}
+                            >
+                              {__BRANDED__ ? <ReplyArrow size={15} own={own} /> : <Reply size={15} />}
+                            </button>
+                            <Menu.Trigger
+                              handle={quickMenu}
+                              payload={{ message: m, compact: true }}
+                              onClick={(e) => {
+                                if (__BRANDED__ && e.altKey) showAll(e.currentTarget, m)
+                              }}
+                              className="icon"
+                              title="More"
+                              aria-label="More message options"
+                              data-tip={__BRANDED__ ? 'More' : undefined}
+                            >
+                              {copyId === m.id ? <Check size={15} /> : <MoreHorizontal size={15} />}
+                            </Menu.Trigger>
+                          </div>
+                          <Menu.Trigger
+                            handle={messageMenu}
+                            payload={m}
+                            onPointerDownCapture={(e) => {
+                              selectedText.current = {
+                                id: m.id,
+                                initial: selectedPassage(e.currentTarget, m),
+                              }
+                            }}
+                            className="icon message-tools"
+                            id={'tools-' + m.id}
+                            title="Message actions"
+                            aria-label={copyId === m.id ? 'Copied' : 'Message actions'}
+                          >
+                            {copyId === m.id ? <Check size={16} /> : <Settings2 size={16} />}
+                          </Menu.Trigger>
+                        </>
+                      )}
+                    </article>
+                    {!own && m.postiz && <PostizCard message={m} action={action} />}
+                    {!own && m.approval && <ApprovalCard message={m} action={action} />}
+                    {!own && !typing && !!m.steps?.length && <ToolSteps steps={m.steps} />}
+                    {!sent && stuck && <Unsent again={sendWaiting} remove={release} busy={openingDrafts} />}
+                    {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (
+                      <div className="recall-status">
+                        <EyeOff size={13} />
+                        {run.retiredSource
+                          ? 'Earlier shared content stays out of recall'
+                          : 'A source exchange is excluded from recall'}
+                        {excludedSource && excludedSource.threadId === thread.id && (
+                          <button onClick={() => select(thread.id, { id: excludedSource.id })}>
+                            Show source
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {lastInRun.get(m.runId) === m.id && run?.excluded && (
+                      <div className="recall-status" role="status">
+                        <EyeOff size={13} /> Exchange excluded from recall
+                        {!run.retiredSource && ['done', 'stopped', 'error'].includes(run.status) && (
+                          <button onClick={() => act('setRecall', m.runId, false)}>Restore</button>
+                        )}
+                      </div>
+                    )}
+                    {lastInRun.get(m.runId) === m.id &&
+                      [...(related.get(m.runId) ?? [])].map((id) => (
+                        <button className="handoff" key={id} onClick={() => select(id)}>
+                          <Users size={14} />
+                          Open {state.threads.find((t) => t.id === id)?.title}
+                          <ChevronRight size={14} />
+                        </button>
+                      ))}
+                  </div>
+                )
+              })}
+              {end < rows.length && (
                 <button
                   className="pill history-page"
                   onClick={() =>
-                    showPage({ focus, first, end: end + batch >= timeline.length ? undefined : end + batch })
+                    showPage({ focus, first, end: end + batch >= rows.length ? undefined : end + batch })
                   }
                 >
                   Later messages
                 </button>
               )}
-              {end === timeline.length &&
-                leaving.map((row, i) => (
-                  <OutboundTurn
-                    key={row.key}
-                    row={row}
-                    before={i ? undefined : latest}
-                    follows={!!i}
-                    bots={state.bots}
-                    quoted={
-                      row.draft.replyTo && canReply(byId.get(row.draft.replyTo))
-                        ? byId.get(row.draft.replyTo)
-                        : undefined
-                    }
-                    open={(id) => select(thread.id, { id })}
-                    retry={() => outbox.retry(row.key, state.csrf, action)}
-                    edit={() => editUnsent(row.key)}
-                  />
-                ))}
-              {end === timeline.length &&
-                typing.map((m) => renderTurn({ m, before: latest, day: undefined, cont: false }))}
+              {end === rows.length && (
+                <NeedsYou
+                  approvals={thread.approvals}
+                  signIns={thread.signIns}
+                  bots={state.bots}
+                  thread={thread}
+                  csrf={state.csrf}
+                  latest={latest && [latest.id, latest.status, latest.text.length].join()}
+                  action={action}
+                />
+              )}
             </div>
           )}
         </div>
@@ -2309,7 +3658,15 @@ export function Chat({
         <Menu.Root
           handle={quickMenu}
           modal={false}
-          onOpenChange={(open) => {
+          onOpenChange={(open, details) => {
+            // Lifting the finger keeps the menu. Escape or a choice still closes it.
+            if (!open && press.current?.opened && !['escape-key', 'item-press'].includes(details.reason))
+              return details.cancel()
+            if (open && details.reason === 'trigger-press') {
+              // With Option held, the click that follows shows all actions.
+              if (__BRANDED__ && 'altKey' in details.event && details.event.altKey) return details.cancel()
+              pointed.current = false
+            }
             if (!open) positionMenu(undefined)
           }}
         >
@@ -2317,23 +3674,34 @@ export function Chat({
             const m = payload && byId.get(payload.message.id)
             if (!m || !payload) return null
             const value = m.text || m.attachments?.map((a) => a.name).join('\n') || ''
+            // Beside the last bubble: the smiley opens only the reactions, below it.
+            const pill = payload.react && !menuPoint
+            const beside = __BRANDED__ && !menuPoint
             return (
               <Menu.Portal>
                 <Menu.Positioner
                   anchor={menuPoint}
-                  side={menuPoint ? 'bottom' : 'top'}
-                  align={menuPoint ? 'start' : 'center'}
-                  sideOffset={5}
+                  side={menuPoint || pill ? 'bottom' : 'top'}
+                  align={menuPoint || beside ? 'start' : 'center'}
+                  sideOffset={beside ? 3 : __BRANDED__ ? 0 : 5}
                   collisionPadding={10}
+                  // At the edge of the window these slide over and keep their side.
+                  collisionAvoidance={beside ? { side: 'flip', align: 'shift' } : undefined}
                   className="menu-pos"
                 >
-                  <Menu.Popup className="menu quick-actions">
+                  <Menu.Popup
+                    className={
+                      'menu quick-actions' +
+                      (pill ? ' reaction-pill' : beside && payload.compact ? ' beside' : '')
+                    }
+                    finalFocus={afterMenu}
+                  >
                     {!payload.compact && (
                       <>
                         {m.status === 'done' && (
                           <>
                             <div className="quick-reactions">
-                              {['👍', '👎', '❤️', '😂', '🎉'].map((emoji) => (
+                              {(__BRANDED__ ? ['👍', '❤️', '🎉', '👎', '😂'] : ['👍', '👎', '❤️', '😂', '🎉']).map((emoji) => (
                                 <Menu.Item
                                   key={emoji}
                                   aria-label={'React ' + emoji}
@@ -2348,43 +3716,90 @@ export function Chat({
                                 disabled={pending}
                                 onClick={() => reactTo(m.id)}
                               >
-                                <SmilePlus />
+                                {__BRANDED__ ? <SmileAddMark /> : <SmilePlus />}
                               </Menu.Item>
                             </div>
-                            <Menu.Separator />
+                            {!pill && <Menu.Separator />}
                           </>
                         )}
-                        <Menu.Item disabled={!canReply(m) || pending} onClick={() => changeReply(m.id)}>
-                          <Reply />
-                          Reply
-                        </Menu.Item>
+                        {!(pill && m.status === 'done') && (
+                          <Menu.Item
+                            disabled={!canReply(m) || pending}
+                            onClick={() => changeReply(m.id)}
+                            {...replyByTouch(m.id, quickMenu)}
+                          >
+                            {__BRANDED__ ? <ReplyArrow own={!m.botId} /> : <Reply />}
+                            Reply
+                          </Menu.Item>
+                        )}
                       </>
                     )}
-                    <Menu.Item disabled={!value} onClick={() => copy(value, m.id)}>
-                      <Copy />
-                      Copy
-                    </Menu.Item>
-                    <Menu.Item
-                      disabled={!supported || !m.text || listening || voicePrompt}
-                      onClick={() => read(m.text, undefined, m.botId ?? undefined)}
-                    >
-                      <Volume2 />
-                      Read Aloud
-                    </Menu.Item>
+                    {!pill && (
+                      <Menu.Item disabled={!value} onClick={() => copy(value, m.id)}>
+                        {__BRANDED__ ? <CopyMark /> : <Copy />}
+                        Copy
+                      </Menu.Item>
+                    )}
+                    {__BRANDED__ && !pill && (
+                      <Menu.Item onClick={() => copy(m.runId, m.id)}>
+                        <HashMark />
+                        Copy request ID
+                      </Menu.Item>
+                    )}
+                    {!pill && (!__BRANDED__ || !!m.botId || phoneSize.matches) && (
+                      <Menu.Item
+                        disabled={!supported || !m.text || listening || voicePrompt}
+                        onClick={() => read(m.text, undefined, m.botId ?? undefined)}
+                      >
+                        {__BRANDED__ ? <SpeakerMark /> : <Volume2 />}
+                        {__BRANDED__ ? 'Read aloud' : 'Read Aloud'}
+                      </Menu.Item>
+                    )}
+                    {/* With a mouse or keyboard, Option or Shift+F10 opens the rest. */}
+                    {__BRANDED__ && (phoneSize.matches || menuPoint?.touch) && (
+                      <>
+                        <Menu.Item onClick={() => requestAnimationFrame(() => messageMenu.open('tools-' + m.id))}>
+                          <MoreHorizontal />
+                          More actions
+                        </Menu.Item>
+                        <div className="quick-time">
+                          {labelDate(m.createdAt)} {clock(m.createdAt)}
+                        </div>
+                      </>
+                    )}
                   </Menu.Popup>
                 </Menu.Positioner>
               </Menu.Portal>
             )
           }}
         </Menu.Root>
-        <Menu.Root handle={messageMenu} modal={false}>
+        <Menu.Root
+          handle={messageMenu}
+          modal={false}
+          onOpenChange={(open, { reason }) => {
+            if (open && reason === 'trigger-press') pointed.current = false
+            if (__BRANDED__ && (!open || reason === 'trigger-press')) positionActions(undefined)
+            holder.current?.tools(open, reason)
+          }}
+        >
           {({ payload: m }) =>
             m && (
-              <Menu.Portal>
-                <Menu.Positioner side="top" sideOffset={6} collisionPadding={10} className="menu-pos">
-                  <Menu.Popup className="menu rg-message-actions">
-                    {canReply(byId.get(m.id)) && (
-                      <Menu.Item disabled={pending} onClick={() => changeReply(m.id)}>
+              <Menu.Portal container={heldTools.current ?? undefined}>
+                <Menu.Positioner
+                  anchor={__BRANDED__ ? actionPoint : undefined}
+                  side={__BRANDED__ && actionPoint && !actionPoint.above ? 'bottom' : 'top'}
+                  align={__BRANDED__ && actionPoint ? 'start' : 'center'}
+                  sideOffset={!__BRANDED__ || !actionPoint ? 6 : actionPoint.above ? 4 : 0}
+                  collisionPadding={10}
+                  className="menu-pos"
+                >
+                  <Menu.Popup className="menu rg-message-actions" finalFocus={afterMenu}>
+                    {!heldTools.current && canReply(byId.get(m.id)) && (
+                      <Menu.Item
+                        disabled={pending}
+                        onClick={() => changeReply(m.id)}
+                        {...replyByTouch(m.id, messageMenu)}
+                      >
                         <Reply />
                         Reply
                       </Menu.Item>
@@ -2405,12 +3820,12 @@ export function Chat({
                         Quote a passage
                       </Menu.Item>
                     )}
-                    {m.status === 'done' && (
+                    {!heldTools.current && m.status === 'done' && (
                       <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => reactTo(m.id)}>
                         <SmilePlus /> React
                       </Menu.Item>
                     )}
-                    {m.text && (
+                    {!heldTools.current && m.text && (
                       <Menu.Item onClick={() => copy(m.text, m.id)}>
                         <Copy />
                         Copy message
@@ -2420,7 +3835,7 @@ export function Chat({
                       <Link2 />
                       Copy private message link
                     </Menu.Item>
-                    {m.botId && m.status === 'done' && m.text && supported && (
+                    {!heldTools.current && m.botId && m.status === 'done' && m.text && supported && (
                       <Menu.Item
                         disabled={listening || voicePrompt}
                         onClick={() => read(m.text, undefined, m.botId ?? undefined)}
@@ -2482,6 +3897,13 @@ export function Chat({
                         Task activity
                       </Menu.Item>
                     )}
+                    {__BRANDED__ && m.status === 'done' && (m.botId || m.context?.length !== 1) && (
+                      <EarlierMessages
+                        sources={(m.context ?? []).map((id) => byId.get(id)).filter((row) => !!row)}
+                        when={(at) => labelDate(at) + ' · ' + clock(at)}
+                        open={(id) => select(thread.id, { id, fromPanel: true })}
+                      />
+                    )}
                     {requests.has(m.runId) &&
                       !runs.get(m.runId)?.importedNote &&
                       runs.get(m.runId)?.status === 'done' &&
@@ -2522,29 +3944,75 @@ export function Chat({
                             : 'Exclude exchange from recall'}
                         </Menu.Item>
                       )}
+                    {__BRANDED__ && !phoneSize.matches && (
+                      <div className="quick-time">
+                        {labelDate(m.createdAt)} {clock(m.createdAt)}
+                      </div>
+                    )}
                   </Menu.Popup>
                 </Menu.Positioner>
               </Menu.Portal>
             )
           }
         </Menu.Root>
+        {__BRANDED__ && (
+          <HoldMessage
+            {...{ canReply, copy, slot: heldTools }}
+            ref={holder}
+            find={(id) => byId.get(id)}
+            busy={pending}
+            speaks={supported && !listening && !voicePrompt}
+            focus={() => field.current?.focus({ preventScroll: true })}
+            reply={changeReply}
+            unread={() => markThreadUnread(thread.id)}
+            read={(m) => read(m.text, undefined, m.botId ?? undefined)}
+            react={(m, emoji) => void quickReact(m, emoji)}
+            pick={reactTo}
+            more={(id) => messageMenu.open('tools-' + id)}
+            less={() => messageMenu.close()}
+          />
+        )}
         <footer className="send-area">
-          {jump && (!focus || byId.has(focus.id)) && (
+          {jump && fresh > 0 && (!focus || byId.has(focus.id)) ? (
+            <div className="jump-new">
+              <button
+                type="button"
+                onClick={() => {
+                  showPage(undefined)
+                  if (focus) select(thread.id)
+                  bottom()
+                }}
+              >
+                <ArrowDown size={14} />
+                {fresh === 1 ? '1 new message' : fresh + ' new messages'}
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => {
+                  sawAll()
+                  promptJump('Jump to latest')
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ) : jump && (!focus || byId.has(focus.id)) && (
             <button
-              className="jump"
+              className={jump === 'New messages' ? 'jump unread' : 'jump'}
               aria-label={jump}
-              title={jump}
               onClick={() => {
                 showPage(undefined)
                 if (focus) select(thread.id)
                 bottom()
               }}
             >
-              <ArrowDown size={17} />
+              <ArrowDown size={15} />
+              {jump}
             </button>
           )}
           <div className="send-extras" ref={extras}>
-            {!appsBusy && !thread.group && !tool && !comparison && !files.length && text.trim() && (
+            {!appsBusy && !box && !boxed && !thread.group && !tool && !comparison && !files.length && text.trim() && (
               <AppHint draft={text} open={openApps} />
             )}
             {watch &&
@@ -2568,7 +4036,7 @@ export function Chat({
               <button
                 className="rg-reminder"
                 type="button"
-                disabled={pending || !!leaving.length || listening || voicePrompt}
+                disabled={pending || listening || voicePrompt}
                 onClick={() => setQuestionId(reminder.id)}
               >
                 <span>Still needs an answer</span>
@@ -2576,7 +4044,13 @@ export function Chat({
                 <ChevronRight size={14} />
               </button>
             )}
-            {prefs.previewMarkdown && text.trim() && previewText.trim() && !listening && (
+            {prefs.previewMarkdown &&
+              text.trim() &&
+              previewText.trim() &&
+              !listening &&
+              !typedSecret &&
+              !workerSecret &&
+              !(__BRANDED__ && (chatSecret(previewText) || findHeld(previewText, held.current))) && (
               <div className="rg-draft-preview" role="region" aria-label="Markdown preview">
                 <strong>Preview</strong>
                 <Answer text={previewText} />
@@ -2603,11 +4077,14 @@ export function Chat({
             <CurrentTasks
               open={tasksOpen}
               show={showTasks}
+              single={singleTask}
+              inline={!!inlineTask}
               group={currentTasks}
               state={state}
               thread={thread}
               inspect={(id) => inspect({ id })}
               jump={(id) => select(thread.id, { id, fromPanel: true })}
+              stop={(id) => act('stop', id)}
             />
             {error && (
               <p className="compose-error" role="alert">
@@ -2645,21 +4122,14 @@ export function Chat({
               thread={thread}
               occupied={!!text || !!files.length || !!replyTo || pending || listening || voicePrompt}
               apply={(saved, quiet) => {
-                place(saved)
+                place(inBox(saved))
+                redraw()
+                setError('')
                 // A draft put back on arrival must not pull focus or a keyboard.
                 if (!quiet) requestAnimationFrame(() => field.current?.focus())
               }}
             />
             {player}
-            {listening && (
-              <div className="voice-notice listening-now" role="status">
-                <Mic size={17} />
-                <span>{heard ? '“' + heard + '”' : 'Listening… speak now'}</span>
-                <button type="button" className="pill" onClick={dictate}>
-                  Done
-                </button>
-              </div>
-            )}
             {voicePrompt && (
               <div className="voice-notice">
                 <Mic size={17} />
@@ -2751,6 +4221,32 @@ export function Chat({
                 )}
               </div>
             )}
+            {!__BRANDED__ && replyTo && (
+              <div className="reply-draft" role="group" aria-label="Reply reference">
+                <Reply size={16} />
+                {quote(replyTo, true, quoteRange)}
+                {quoteRange && !unavailable && (
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-label="Edit quoted passage"
+                    disabled={pending}
+                    onClick={() => pick({ id: replyTo, initial: quoteRange })}
+                  >
+                    <TextQuote size={16} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Remove reply"
+                  disabled={pending}
+                  onClick={() => changeReply()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
             {comparison && (
               <CompareDraft
                 value={comparison}
@@ -2838,6 +4334,12 @@ export function Chat({
                 Add a public HTTPS link and your question. Skip sign-in links, private data and query strings.
               </p>
             )}
+            {crowded && (
+              <p className="reply-missing" role="status">
+                There may be more than one key or password here. Take them out before you send. Save each one with +
+                and Add to Vault.
+              </p>
+            )}
             {needsText && (
               <p className="reply-missing" role="status">
                 {comparison
@@ -2848,6 +4350,7 @@ export function Chat({
           </div>
           {vault !== undefined && (
             <SharedVault
+              approvals={!!state.autonomy}
               initial={vault}
               clearPaste={() => setVault({})}
               enabled={!!state.vaultEnabled}
@@ -2855,59 +4358,80 @@ export function Chat({
               close={() => setVault(undefined)}
             />
           )}
+          {__BRANDED__ && box && (
+            <VaultBox
+              key={box.key}
+              seed={box}
+              take={handOver}
+              csrf={state.csrf}
+              enabled={!!state.vaultEnabled}
+              saved={boxSaved}
+              close={(value) => {
+                if (value) putBack(value, gap.current.around, !!box.loose)
+                closeBox()
+              }}
+            />
+          )}
+          {__BRANDED__ && boxed && !box && <VaultReceipt label={boxed} close={() => closeBox()} />}
           <form
             className="composer"
+            data-replying={replying ? '' : undefined}
             onSubmit={(e) => {
               e.preventDefault()
               void send()
             }}
           >
+            {__BRANDED__ && replyTo && (
+              <ReplyRow
+                source={unavailable ? undefined : byId.get(replyTo)}
+                author={
+                  byId.get(replyTo)?.botId
+                    ? (state.bots.find((bot) => bot.id === byId.get(replyTo)?.botId)?.name ?? 'Bot')
+                    : 'You'
+                }
+                range={quoteRange}
+                disabled={pending}
+                jump={() => select(thread.id, { id: replyTo })}
+                edit={() => pick({ id: replyTo, initial: quoteRange })}
+                remove={() => changeReply()}
+              />
+            )}
             {dragging && (
               <div role="status" className="file-drop">
                 <Paperclip size={20} />
                 <span>Drop files for {thread.title}</span>
               </div>
             )}
-            {replyTo && (
-              <div className="reply-draft" role="group" aria-label="Reply reference">
-                <MessageCircleMore size={14} />
-                <Quote
-                  source={unavailable ? undefined : byId.get(replyTo)}
-                  composing
-                  range={quoteRange}
-                  bots={state.bots}
-                  open={(id) => select(thread.id, { id })}
-                />
-                {quoteRange && !unavailable && (
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Edit quoted passage"
-                    disabled={pending}
-                    onClick={() => pick({ id: replyTo, initial: quoteRange })}
-                  >
-                    <TextQuote size={16} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label="Remove reply"
-                  disabled={pending}
-                  onClick={() => changeReply()}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            )}
-            <Popup label="More actions" button={<Plus size={20} />} className="compose-circle" align="start">
-              <Menu.Item
-                disabled={pending || files.length >= maxFiles || listening || voicePrompt}
-                onClick={() => uploader.current?.click()}
-              >
-                <Paperclip />
-                Attach files
+            <Popup
+              label="More actions"
+              button={<Plus size={20} />}
+              className="compose-circle"
+              align="start"
+              variant="plus-menu"
+            >
+              {__BRANDED__ && phoneSize.matches && (
+                <>
+                  <Menu.Item disabled={!canAttach} onClick={() => pickFiles('image/*,video/*')}>
+                    <PlusIcon name="photo">
+                      <Image />
+                    </PlusIcon>
+                    Photo or video
+                  </Menu.Item>
+                  <Menu.Item disabled={!canAttach} onClick={() => pickFiles('image/*', true)}>
+                    <PlusIcon name="camera">
+                      <Camera />
+                    </PlusIcon>
+                    Take photo
+                  </Menu.Item>
+                </>
+              )}
+              <Menu.Item disabled={!canAttach} onClick={() => pickFiles()}>
+                <PlusIcon name="file">
+                  <Paperclip />
+                </PlusIcon>
+                {__BRANDED__ && phoneSize.matches ? 'Choose file' : 'Attach files'}
               </Menu.Item>
+              {__BRANDED__ && phoneSize.matches && <Menu.Separator />}
               <Menu.Item
                 disabled={pending || listening || voicePrompt || !!comparison || !rows.some(canReply)}
                 onClick={() => {
@@ -2915,34 +4439,133 @@ export function Chat({
                   setTool('point')
                 }}
               >
-                <TextQuote />
+                <PlusIcon name="point">
+                  <TextQuote />
+                </PlusIcon>
                 Point in chat
               </Menu.Item>
               <Menu.Item
-                disabled={!canUseSkill || text.length > 12000}
+                disabled={!canUseSkill || text.length > 12000 || !!typedSecret || workerSecret}
                 onClick={() => openSkills({ source: text, teaching: true })}
               >
-                <BookOpenCheck />
+                <PlusIcon name="teach">
+                  <BookOpenCheck />
+                </PlusIcon>
                 Teach a task
               </Menu.Item>
+              {__BRANDED__ && !phoneSize.matches && <Menu.Separator />}
+              {__BRANDED__ && state.vaultEnabled && (
+                <Menu.Item
+                  disabled={pending || listening || voicePrompt}
+                  onClick={() => {
+                    showBoxed('')
+                    openBox({ key: Date.now() })
+                  }}
+                >
+                  <PlusIcon name="vault">
+                    <LockKeyhole />
+                  </PlusIcon>
+                  Add to Vault
+                </Menu.Item>
+              )}
+              {__BRANDED__ && (
+                <>
+                  {thread.group && (
+                    <Menu.Item onClick={() => openPicker('recipient')}>
+                      <PlusIcon name="people">
+                        <Users />
+                      </PlusIcon>
+                      Reply to · {wrongRecipient ? 'Choose' : target ? agent.name : 'Group'}
+                    </Menu.Item>
+                  )}
+                  <Menu.Item onClick={() => openPicker('select-model')}>
+                    <PlusIcon name="model">
+                      <Cpu />
+                    </PlusIcon>
+                    Model ·{' '}
+                    {comparison
+                      ? comparison.models.length + ' models'
+                      : !model
+                        ? 'Auto'
+                        : names[model]}
+                  </Menu.Item>
+                </>
+              )}
             </Popup>
             <textarea
               ref={field}
               spellCheck={prefs.spellcheck}
               rows={1}
               value={text}
-              readOnly={pending}
+              // iOS closes the keyboard when a field turns read-only.
+              readOnly={locked && !__BRANDED__}
+              aria-readonly={locked}
+              onBeforeInput={(e) => {
+                if (locked) e.preventDefault()
+              }}
               maxLength={16000}
-              placeholder={listening ? 'Listening…' : replyTo ? 'Reply…' : 'Message ' + thread.title}
+              placeholder={
+                listening
+                  ? 'Listening…'
+                  : replying
+                  ? 'Reply…'
+                  : (__BRANDED__ && phoneSize.matches ? 'Ask ' : 'Message ') + thread.title
+              }
               aria-label="Message"
               onPaste={(e) => {
+                const pasted = e.clipboardData.getData('text/plain')
+                if (__BRANDED__) {
+                  const { selectionStart, selectionEnd } = e.currentTarget
+                  if (takeArrival(text.slice(0, selectionStart), pasted, text.slice(selectionEnd)))
+                    return e.preventDefault()
+                }
+                const secret = __BRANDED__ ? undefined : chatSecret(pasted)
+                if (secret) {
+                  e.preventDefault()
+                  const field = e.currentTarget
+                  const safe = secret.remainder
+                    ? text.slice(0, field.selectionStart) + secret.remainder + text.slice(field.selectionEnd)
+                    : text
+                  void captureSecret(secret, safe)
+                  return
+                }
+                const value = vaultPaste(
+                  e.clipboardData.getData('text/plain'),
+                  text.slice(0, e.currentTarget.selectionStart),
+                )
+                if (!__BRANDED__ && value !== undefined) {
+                  e.preventDefault()
+                  setVault(value)
+                  return
+                }
                 if (e.clipboardData.files.length) {
                   e.preventDefault()
                   addFiles(Array.from(e.clipboardData.files))
                 }
               }}
               onChange={(e) => {
+                // Dictation and Backspace get past onBeforeInput while it sends.
+                if (__BRANDED__ && locked) return
                 receipt('')
+                if (__BRANDED__) {
+                  showBoxed('')
+                  // A phone keyboard can paste, and a drag can drop, without a paste event.
+                  const inserted =
+                    (e.nativeEvent as InputEvent).inputType?.startsWith('insertFrom') ||
+                    e.target.value.length - text.length >= 12
+                  const next = e.target.value
+                  if (inserted && !chatSecret(text) && findSecret(next)) {
+                    // Whole words only, or a part of the secret could stay.
+                    const most = Math.min(text.length, next.length)
+                    let from = 0
+                    while (from < most && text[from] === next[from]) from++
+                    let to = next.length
+                    while (to > from && next.length - to < most - from && text[text.length - 1 - (next.length - to)] === next[to - 1]) to--
+                    while (from > 0 && /\S/.test(next[from - 1])) from--
+                    while (to < next.length && /\S/.test(next[to])) to++
+                    if (takeArrival(next.slice(0, from), next.slice(from, to), next.slice(to))) return
+                  }
+                }
                 setText(e.target.value)
                 if (!e.target.value) skipAutomaticSkills(false)
               }}
@@ -2957,7 +4580,9 @@ export function Chat({
             {thread.group && (
               <Popup
                 label="Reply to"
-                className="chip recipient"
+                align={__BRANDED__ && !target ? 'start' : 'end'}
+                from={__BRANDED__ && !target ? plusButton : undefined}
+                className={'chip recipient' + (__BRANDED__ && !target ? ' resting' : '')}
                 button={
                   <>
                     {target ? <Avatar bot={agent} size={19} /> : <Users size={16} />}
@@ -2999,7 +4624,12 @@ export function Chat({
             <Popup
               label="Model for this message"
               variant="model-menu"
-              className={'chip select-model' + (comparison || model ? ' override' : '')}
+              align={__BRANDED__ && !comparison && !model ? 'start' : 'end'}
+              from={__BRANDED__ && !comparison && !model ? plusButton : undefined}
+              className={
+                'chip select-model' +
+                (comparison || model ? ' override' : __BRANDED__ ? ' resting' : '')
+              }
               button={
                 <>
                   {comparison ? (
@@ -3008,7 +4638,10 @@ export function Chat({
                       <span>{comparison.models.length} models</span>
                     </>
                   ) : groupAuto && !model ? (
-                    <span className="auto-mark">Auto</span>
+                    <>
+                      {__BRANDED__ && <Cpu size={16} />}
+                      <span className="auto-mark">Auto</span>
+                    </>
                   ) : (
                     <>
                       <ProviderLogo id={activeModel} size={17} />
@@ -3082,7 +4715,18 @@ export function Chat({
                 Connect subscriptions
               </Menu.Item>
             </Popup>
-            {!pending && !listening && !voicePrompt && files.length < maxFiles && (
+            {__BRANDED__ && Recognition && !pending && !listening && (!thread.group || !!text.trim() || !!files.length) && (
+              <button
+                type="button"
+                className="compose-circle note-button"
+                aria-label="Dictate message"
+                title="Dictate message"
+                onClick={() => askVoice(!voicePrompt)}
+              >
+                <Mic size={16} />
+              </button>
+            )}
+            {!(__BRANDED__ && Recognition) && !pending && !listening && !voicePrompt && files.length < maxFiles && (
               <button
                 type="button"
                 className="compose-circle note-button"
@@ -3093,7 +4737,7 @@ export function Chat({
                 <Mic size={19} />
               </button>
             )}
-            {!thread.group && !listening && !voicePrompt && !pending && (
+            {!__BRANDED__ && !thread.group && !listening && !voicePrompt && !pending && (
               <button
                 type="button"
                 className="compose-circle call-button"
@@ -3104,7 +4748,32 @@ export function Chat({
                 <Phone size={17} />
               </button>
             )}
-            {(Recognition && !text.trim() && !files.length && !pending) || listening ? (
+            {__BRANDED__ && !text.trim() && !files.length && !pending && !listening ? (
+              <button
+                key="talk"
+                className={'compose-circle voice' + (thread.group ? ' group-mic' : '')}
+                type="button"
+                disabled={voicePrompt && !thread.group}
+                aria-label={
+                  !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
+                }
+                title={
+                  !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
+                }
+                onClick={() =>
+                  !thread.group ? setTool('call') : Recognition ? askVoice(!voicePrompt) : setTool('record')
+                }
+              >
+                {thread.group ? (
+                  <Mic size={16} />
+                ) : (
+                  <>
+                    <AudioLines className="talk-wave" size={16} strokeWidth={2.4} />
+                    <Phone className="talk-phone" size={20} fill="currentColor" strokeWidth={0} />
+                  </>
+                )}
+              </button>
+            ) : (Recognition && !text.trim() && !files.length && !pending) || listening ? (
               <button
                 key="dictate"
                 className={'compose-circle voice' + (listening ? ' recording' : '')}
@@ -3124,11 +4793,15 @@ export function Chat({
                 type="submit"
                 key="send"
                 className="compose-circle send"
-                disabled={!canSend}
+                // Pressing Send must not take the keyboard away.
+                onMouseDown={(e) => {
+                  if (__BRANDED__) e.preventDefault()
+                }}
+                disabled={!canSend && !(stuck && !!text.trim())}
                 aria-label={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : 'Send'}
                 title={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : undefined}
               >
-                {pending ? (
+                {sending || savingSecret ? (
                   <LoaderCircle size={18} className="spin" />
                 ) : stopCommand ? (
                   <Square size={15} fill="currentColor" />
@@ -3139,6 +4812,13 @@ export function Chat({
             )}
           </form>
         </footer>
+        {__BRANDED__ && (
+          <BotExchange
+            {...{ talk, door, state, thread, runs, focus, select, act }}
+            inspect={(id) => inspect({ id })}
+            when={(time) => [labelDate(time), <span key="hour">{clock(time)}</span>]}
+          />
+        )}
       </main>
       {pageMessage && canOpenPage(pageMessage) && (
         <Suspense
@@ -3187,15 +4867,66 @@ export function Chat({
             pageSessions={pageSessions}
             close={() => changeDetails(false)}
             edit={edit}
+            page={thread.group ? undefined : botPage}
             select={select}
+            activity={(id) => inspect({ id })}
             routines={routines}
             files={listening || voicePrompt ? undefined : openFiles}
             canvas={pending || listening || voicePrompt ? undefined : editAnswer}
             canvases={canvases}
+            tools={__BRANDED__ ? tools : undefined}
+            meeting={
+              thread.group || pending || listening || voicePrompt
+                ? undefined
+                : () => {
+                    callFrom('meeting')
+                    setTool('calls')
+                  }
+            }
             botComputer={thread.group ? undefined : () => openComputer()}
+            skills={state.skills && canUseSkill ? () => openSkills() : undefined}
+            settings={settings}
+            computer={() => connect('computer')}
+            find={find}
+            hide={hide}
+            deleteBot={deleteBot}
           />
         </Suspense>
       )}
     </MentionLinks>
   )
 }
+
+// Menus, dialogs and the phone list change state above the chat. Draw the
+// conversation again only when something it shows is different.
+type ChatProps = Parameters<typeof ChatView>[0]
+type Call = (...args: unknown[]) => unknown
+const StillChat = memo(ChatView)
+function SteadyChat(props: ChatProps) {
+  const latest = useRef(props)
+  useLayoutEffect(() => {
+    latest.current = props
+  })
+  const [calls] = useState(() => new Map<string, Call>())
+  // The message the find bar shows. Going anywhere else takes over from it.
+  const [found, showFound] = useState<MessageFocus>()
+  const [linked, link] = useState(props.focus)
+  if (linked !== props.focus) {
+    link(props.focus)
+    showFound(undefined)
+  }
+  const [leave] = useState(() => (id: string, focus?: MessageFocus) => {
+    showFound(undefined)
+    latest.current.select(id, focus)
+  })
+  const steady: Record<string, unknown> = { ...props }
+  for (const [name, value] of Object.entries(props)) {
+    if (typeof value !== 'function') continue
+    if (!calls.has(name))
+      calls.set(name, (...args) => (latest.current as unknown as Record<string, Call>)[name]?.(...args))
+    steady[name] = calls.get(name)
+  }
+  Object.assign(steady, { select: leave, showFound, focus: found ?? props.focus })
+  return <StillChat {...(steady as unknown as ChatProps)} />
+}
+export const Chat = __BRANDED__ ? SteadyChat : ChatView

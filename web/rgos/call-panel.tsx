@@ -40,6 +40,7 @@ type Props = {
   close: () => void
   connect: (slug: string) => void
   insert?: (text: string) => void
+  first?: 'meeting' // the page it opens on
 }
 
 const service = {
@@ -213,11 +214,11 @@ export default function CallPanel(props: Props) {
   return <Calls key={props.threadId + '-' + props.state.csrf} {...props} />
 }
 
-function Calls({ state, bot, threadId, close, connect, insert }: Props) {
+function Calls({ state, bot, threadId, close, connect, insert, first }: Props) {
   const { csrf } = state
   const [list, setList] = useState<List>()
   const [reload, check] = useState(0)
-  const [tab, setTab] = useState<Kind | 'history'>('phone')
+  const [tab, setTab] = useState<Kind | 'history'>(first ?? 'phone')
   const [number, dial] = useState('')
   const [goal, describe] = useState('')
   const [url, paste] = useState('')

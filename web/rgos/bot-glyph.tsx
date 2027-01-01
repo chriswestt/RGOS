@@ -1,8 +1,11 @@
 import type { Glyph } from './bot-styles'
+import { Character } from './brand/characters'
+
+declare const __BRANDED__: boolean
 
 // Silhouettes use the same 40-unit grid at picker, roster and profile sizes.
 // Eyes follow the face rather than the bounding box of its outline.
-const faces: Record<Glyph, [string, string]> = {
+export const faces: Record<Glyph, [string, string]> = {
   BotRound: ['M36.5 20a16.5 16.5 0 1 1-33 0 16.5 16.5 0 1 1 33 0', 'M20 12l3 5M27 9l3 5'],
   BotCloud: [
     'M4 23C1 11 9 4 20 6Q30 3 33 13C42 18 37 30 29 31Q25 37 17 34C8 39 1 32 4 23Z',
@@ -52,6 +55,7 @@ const faces: Record<Glyph, [string, string]> = {
   ],
 }
 export function BotGlyph({ icon, color, size }: { icon: Glyph; color: string; size: number }) {
+  if (__BRANDED__) return <Character icon={icon} color={color} size={size} />
   const [outline, eyes] = faces[icon]
   return (
     <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" fill="none">

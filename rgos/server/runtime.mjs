@@ -1882,6 +1882,9 @@ export function createRuntime({
     calls: calls.action,
     importMemory: imports.action,
     avatarPhoto: appearance.photo,
+    saveOwner(data) {
+      return transaction(() => appearance.saveOwner(data))
+    },
     alertsFor(event) {
       return closed ? [] : groupAlerts.notices(event)
     },
@@ -1966,6 +1969,7 @@ export function createRuntime({
       const providers = allowances.decorate(activity.withAttempts(await availability()))
       return {
         providers,
+        owner: appearance.owner(),
         bots: appearance.decorate(bots()).map(bot => {
           const info = library?.info?.(bot.id, bot.order)
           return info ? { ...bot, library: info } : bot

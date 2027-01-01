@@ -82,7 +82,11 @@ const hookTables = {
   webhook_runs: 'requestId event instructionsLength',
 }
 // Older snapshots predate custom initials and unconfirmed avatar previews.
-const avatarTables = { bot_initials: 'botId letters', avatar_reviews: 'messageId plan' }
+const avatarTables = {
+  bot_initials: 'botId letters',
+  avatar_reviews: 'messageId plan',
+  owner_profile: 'id name version image',
+}
 // Backups made before bots had tools have none of these.
 const agentTables = {
   agent_actions: 'messageId seq tool kind summary ok',

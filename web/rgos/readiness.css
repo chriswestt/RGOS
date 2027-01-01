@@ -82,7 +82,7 @@
   border-radius: 16px;
   overflow: hidden;
 }
-.rd-group > div > * + * {
+.rd-group > div > :where(:not(:first-child)) {
   border-top: 1px solid var(--rp-stroke);
 }
 .rd-group button {

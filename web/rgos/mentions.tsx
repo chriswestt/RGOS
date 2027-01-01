@@ -1,6 +1,11 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { Bot, Thread } from './client'
 import { getBotColor } from './preferences'
+import { Avatar, botColor } from './marks'
+import { addresses, TextLink, unbroken } from './brand/links'
+import { VaultNames, VaultText, type VaultLinks } from './brand/vault-names'
+
+declare const __BRANDED__: boolean
 
 type Lookup = {
   pattern: RegExp
@@ -13,17 +18,17 @@ export function MentionLinks({
   bots,
   threads,
   select,
+  vault,
   children,
 }: {
   bots: Bot[]
   threads: Thread[]
   select: (id: string) => void
+  vault?: VaultLinks
   children: ReactNode
 }) {
-  // Every message moves its chat's clock. Only a changed address matters here.
-  const addresses = JSON.stringify(threads.filter((t) => !t.group).map((t) => [t.botIds[0], t.id]))
   const index = useMemo(() => {
-    const direct = new Map<string, string>(JSON.parse(addresses))
+    const direct = new Map(threads.filter((t) => !t.group).map((t) => [t.botIds[0], t.id]))
     const targets: Lookup['targets'] = new Map()
     const seen = new Set<string>()
     for (const bot of bots) {
@@ -46,10 +51,33 @@ export function MentionLinks({
         'giu',
       ),
     }
-  }, [bots, addresses, select])
-  return <Directory.Provider value={index}>{children}</Directory.Provider>
+  }, [bots, threads, select])
+  const names = <Directory.Provider value={index}>{children}</Directory.Provider>
+  return __BRANDED__ && vault ? <VaultNames {...vault}>{names}</VaultNames> : names
 }
-export function Mentions({ text, sender }: { text: string; sender?: string }) {
+type Props = { text: string; sender?: string; names?: boolean }
+export function Mentions({ text, sender, names = true }: Props) {
+  if (!__BRANDED__) return <Names text={text} sender={sender} />
+  return addresses(text).map((piece, i) =>
+    typeof piece === 'string' ? (
+      names ? (
+        // Only a bot's words. The owner's stay as they were written.
+        sender ? (
+          <VaultText key={i} text={piece}>
+            {(rest) => <Names text={rest} sender={sender} />}
+          </VaultText>
+        ) : (
+          <Names key={i} text={piece} />
+        )
+      ) : (
+        piece
+      )
+    ) : (
+      <TextLink key={i} url={piece.url} label={piece.text} />
+    ),
+  )
+}
+function Names({ text, sender }: Props) {
   const index = useContext(Directory)
   if (!index) return text
   let last = 0
@@ -61,6 +89,27 @@ export function Mentions({ text, sender }: { text: string; sender?: string }) {
     // Bare names must match the displayed capitalization. Short names are
     // common words, so require an explicit @ for those.
     if (!hit[1] && (hit[2] !== item.bot.name || hit[2].length < 3)) continue
+    if (__BRANDED__) {
+      parts.push(
+        <Fragment key={'t' + hit.index}>{text.slice(last, hit.index)}</Fragment>,
+        <button
+          className={'rl-bot' + unbroken(item.bot.name)}
+          key={hit.index}
+          type="button"
+          style={{ '--bot': botColor(item.bot) } as CSSProperties}
+          aria-label={'Open chat with ' + item.bot.name}
+          title={'Chat with ' + item.bot.name}
+          onClick={() => index.select(item.thread)}
+        >
+          <span className="rl-face" aria-hidden="true">
+            <Avatar bot={item.bot} size={13} />
+          </span>
+          <bdi>{item.bot.name}</bdi>
+        </button>,
+      )
+      last = hit.index + hit[0].length
+      continue
+    }
     const color = getBotColor(item.bot.id, item.bot.appearance) || 'var(--blue)'
     parts.push(
       text.slice(last, hit.index),

@@ -1,6 +1,8 @@
 import type { Message, QuoteRange } from './client'
 import type { DocumentMeta } from './documents-client'
 
+declare const __BRANDED__: boolean
+
 export function pageTitle(text: string) {
   return (
     Array.from(
@@ -30,6 +32,7 @@ const deliverable =
   /\b(?:scripts?|screenplays?|(?:email|ad|sales|landing page|website|marketing|social(?: media)?) copy|emails?|newsletters?|articles?|blog posts?|proposals?|reports?|briefs?|memos?|documents?|pages?|checklists?|templates?|contracts?|spreadsheets?|decks?|presentations?|press releases?|captions?|outlines?|deliverables?|files?|pdfs?|docx|csv)\b/i
 const create =
   /\b(?:write|compose|draft|prepare|create|generate|build|produce|rewrite|design|make|give me|send me|return|put together|turn .{1,60} into|i (?:need|want))\b/i
+const explicitPage = /\b(?:as|in) (?:a|one) (?:page|document|doc)\b/i
 export function isPage(m: Message, request?: Message) {
   if (!canOpenPage(m) || m.handoffTo || m.appRequest || m.avatarReview || m.botRemoval) return false
   const prompt = request?.runId === m.runId && !request.botId ? request.text.trim() : ''
@@ -43,6 +46,7 @@ export function isPage(m: Message, request?: Message) {
   if (/\b(?:as a page|in a document|as a document)\b/i.test(start)) return true
   if (/\b(?:don't|do not|without|never) (?:write|create|make|draft|produce|send|generate)\b/i.test(start))
     return false
+  if (__BRANDED__ && explicitPage.test(start)) return true
   const item = deliverable.exec(start)
   if (!item) return false
   const before = start.slice(0, item.index)
@@ -50,6 +54,15 @@ export function isPage(m: Message, request?: Message) {
     /^(?:please )?(?:an? |the |new |content |video |short |reel |youtube |instagram ){0,4}$/i.test(before) ||
     create.test(before.slice(-120))
   )
+}
+
+/** In the branded app the words themselves are the message. Only something very
+ * long, or a page the owner asked for, folds into a card. */
+export function showsAsPage(m: Message, request?: Message) {
+  if (!isPage(m, request)) return false
+  if (!__BRANDED__ || m.text.length >= 6000) return true
+  const asked = request?.runId === m.runId && !request.botId ? request.text.trim().slice(0, 500) : ''
+  return explicitPage.test(asked)
 }
 
 export type PagePart = { title: string; range?: QuoteRange; id: string; gap: string }

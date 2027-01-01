@@ -10,8 +10,8 @@
 .answer :where(h1, h2, h3, h4, h5, h6, ul, ol, p, li, pre, hr, blockquote) {
   margin: 0;
 }
-.answer > * + *,
-.answer blockquote > * + *,
+.answer > :where(:not(:first-child)),
+.answer blockquote > :where(:not(:first-child)),
 .answer li > p + p {
   margin-top: 0.7em;
 }
@@ -31,7 +31,7 @@
 .answer h3 {
   font-size: 1.08em;
 }
-.answer :is(h1, h2, h3, h4, h5, h6) + * {
+.answer :is(h1, h2, h3, h4, h5, h6) + :where(p, ul, ol, hr, blockquote, h1, h2, h3, h4, h5, h6, .answer-code, .answer-table, .answer-source) {
   margin-top: 0.4em;
 }
 .answer strong {

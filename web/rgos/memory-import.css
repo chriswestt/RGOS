@@ -151,7 +151,7 @@
 .mi-item p {
   white-space: pre-wrap;
 }
-.mi-list > * + * {
+.mi-list > :where(:not(:first-child)) {
   border-top: 1px solid var(--rp-stroke);
 }
 .mi-receipt {

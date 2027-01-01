@@ -173,6 +173,8 @@ try {
     // The composer keeps Control+K for itself.
     await page.evaluate(() => document.activeElement?.blur())
     await page.keyboard.press('Control+k')
+    // An empty phone search only lists recent conversations.
+    if (mobile) await page.getByRole('combobox', { name: 'Search chats' }).fill('Team routines')
     await page.getByRole('option', { name: 'Team routines' }).click()
     await expect(dialog).toHaveAccessibleName('Team routines')
     await expect(dialog).toHaveAccessibleDescription(

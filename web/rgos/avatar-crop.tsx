@@ -3,7 +3,7 @@ import { Minus, Plus, RotateCcw } from 'lucide-react'
 import { avatarShape } from './marks'
 import { photoLimit, type BotAvatar } from './preferences'
 
-const frame = 106
+export const frame = 106
 export type Crop = { zoom: number; x: number; y: number }
 export const centered: Crop = { zoom: 1, x: 0, y: 0 }
 

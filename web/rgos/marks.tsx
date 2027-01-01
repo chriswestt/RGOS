@@ -9,6 +9,10 @@ import chatgpt from './assets/openai.svg'
 import claude from './assets/claude-color.svg'
 import gemini from './assets/gemini-color.svg'
 import grok from './assets/grok.svg'
+import { OwnerFace } from './brand/owner-face'
+import { Character, characterFor, savedColor, shownColor, type CharacterState } from './brand/characters'
+
+declare const __BRANDED__: boolean
 
 const marks = { chatgpt, claude, gemini, grok }
 export function ProviderLogo({ id, size = 20 }: { id: Model; size?: number }) {
@@ -45,8 +49,11 @@ const colors = [
   '#5855ba',
   '#b17a0e',
 ]
-export function botColor(bot: Identity) {
+export const botColor = (bot: Identity) => (__BRANDED__ ? shownColor(storedBotColor(bot)) : storedBotColor(bot))
+// The value to save again. In a branded build the one on screen can differ.
+export function storedBotColor(bot: Identity) {
   const preferred = getBotColor(bot.id, bot.appearance)
+  if (__BRANDED__) return savedColor(bot.id, bot.name, preferred)
   if (preferred) return preferred
   if (bot.name.trim().toUpperCase() === 'CEO') return '#455366'
   const hash = Array.from(bot.name.toLowerCase()).reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7)
@@ -236,15 +243,32 @@ export function Avatar({
   size = 36,
   color,
   appearance,
+  state,
 }: {
   bot: Identity
   size?: number
   color?: string
   appearance?: BotAvatar
+  state?: CharacterState
 }) {
   const { shape, photo, icon, letters } = appearance ?? getAvatar(bot.id, bot.appearance)
   const round = !appearance && size <= 38
   const chars = letters || initials(bot.name)
+  if (__BRANDED__ && !photo && (isGlyph(icon) || (!icon && !letters && shape === 'Circle')))
+    return (
+      <span
+        className="avatar bot-glyph bot-character"
+        aria-hidden="true"
+        style={{ width: size, height: size }}
+      >
+        <Character
+          icon={isGlyph(icon) ? icon : characterFor(bot.id)}
+          color={color || botColor(bot)}
+          size={size}
+          state={state ?? (size >= 60 ? 'idle' : undefined)}
+        />
+      </span>
+    )
   if (!photo && isGlyph(icon))
     return (
       <span
@@ -272,7 +296,7 @@ export function Avatar({
         height: size,
         ...avatarShape(round ? 'Circle' : shape),
         overflow: 'hidden',
-        backgroundColor: color || botColor(bot),
+        backgroundColor: __BRANDED__ && color ? shownColor(color) : color || botColor(bot),
         fontSize: size * (chars.length === 3 ? 0.3 : chars.length === 2 ? 0.365 : 0.5),
       }}
     >
@@ -288,7 +312,18 @@ export function Avatar({
     </span>
   )
 }
-export function Portrait({ thread, bots, size = 36 }: { thread: Thread; bots: Bot[]; size?: number }) {
+export function Portrait({
+  thread,
+  bots,
+  size = 36,
+  owner,
+}: {
+  thread: Thread
+  bots: Bot[]
+  size?: number
+  // On a Mac the owner is one of the faces in a group.
+  owner?: { name: string; photo?: string }
+}) {
   const members = thread.botIds.map((id) => bots.find((b) => b.id === id)!).filter(Boolean)
   if (!thread.group && members[0]) return <Avatar bot={members[0]} size={size} />
   if (thread.group && thread.groupAvatar)
@@ -296,16 +331,41 @@ export function Portrait({ thread, bots, size = 36 }: { thread: Thread; bots: Bo
       <Avatar
         bot={{ id: thread.id, name: thread.title }}
         color={thread.groupAvatar.color}
-        appearance={thread.groupAvatar}
+        appearance={
+          // A group's own initials stay initials, not one bot's character.
+          __BRANDED__ && !thread.groupAvatar.icon
+            ? { ...thread.groupAvatar, letters: initials(thread.title) }
+            : thread.groupAvatar
+        }
         size={size}
       />
     )
+  if (__BRANDED__ && owner) {
+    const count = Math.min(members.length + 1, 4)
+    const face = size * (count === 2 ? 0.52 : count === 3 ? 0.55 : 0.48)
+    return (
+      <span className={'mosaic count-' + count} aria-hidden="true" style={{ width: size, height: size }}>
+        <OwnerFace owner={owner} size={face} />
+        {members.slice(0, 3).map((m) => (
+          <Avatar key={m.id} size={face} bot={m} />
+        ))}
+      </span>
+    )
+  }
   const count = Math.min(members.length, 4)
+  // Larger groups show three bots and how many more there are, where that is big enough to read.
+  const more = __BRANDED__ && size >= 28 && members.length > 4 ? members.length - 3 : 0
+  const scale = __BRANDED__ ? (count === 2 ? 0.52 : count === 3 || more ? 0.55 : 0.48) : count === 2 ? 0.675 : 0.56
   return (
-    <span className={'mosaic count-' + count} aria-hidden="true" style={{ width: size, height: size }}>
-      {members.slice(0, 4).map((m) => (
-        <Avatar key={m.id} size={size * (count === 2 ? 0.675 : 0.56)} bot={m} />
+    <span
+      className={'mosaic count-' + (more ? 'more' : count)}
+      aria-hidden="true"
+      style={{ width: size, height: size }}
+    >
+      {members.slice(0, more ? 3 : 4).map((m) => (
+        <Avatar key={m.id} size={size * scale} bot={m} />
       ))}
+      {more > 0 && <b style={{ fontSize: size * (more > 9 ? 0.32 : 0.41) }}>+{more}</b>}
     </span>
   )
 }
@@ -317,10 +377,13 @@ export function Popup({
   align = 'end',
   children,
   variant = '',
+  from,
 }: {
   label: string
   button: ReactNode
   className?: string
+  // Another menu opens this one, so its own button stays out of the way.
+  from?: () => HTMLElement | null
   side?: 'top' | 'bottom' | 'right'
   align?: 'start' | 'end' | 'center'
   children: ReactNode
@@ -328,12 +391,21 @@ export function Popup({
 }) {
   return (
     <Menu.Root modal={false}>
-      <Menu.Trigger type="button" title={label} aria-label={label} className={className}>
+      <Menu.Trigger
+        type="button"
+        title={label}
+        aria-label={label}
+        className={className}
+        tabIndex={from ? -1 : undefined}
+        aria-hidden={from ? true : undefined}
+      >
         {button}
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side={side} align={align} sideOffset={8} collisionPadding={10} className="menu-pos">
-          <Menu.Popup className={'menu ' + variant}>{children}</Menu.Popup>
+          <Menu.Popup className={'menu ' + variant} finalFocus={from && (() => from() ?? true)}>
+            {children}
+          </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>

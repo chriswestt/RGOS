@@ -4,6 +4,8 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Download,
   LoaderCircle,
@@ -22,7 +24,13 @@ import { canReplaceAvatar, useAvatarSync } from './avatar-sync'
 import { quickRoles, RolePresets, type Preset } from './specialized-roles'
 import BotTemplate from './bot-template'
 import type { BotSetup } from './bot-template-file'
+import { isGlyph } from './bot-styles'
+import { BotVoice } from './bot-voice'
+import { useReadAloud } from './read-aloud'
+import { CharacterGrid, characterFor, previewSize, shownColor } from './brand/characters'
 import './panels.css'
+
+declare const __BRANDED__: boolean
 
 // A tab can outlive a deploy. Missing chunks should leave the chat and drafts usable.
 export function UpdatePanel({
@@ -81,19 +89,39 @@ export function UpdatePanel({
   )
 }
 
+// Panels load in the background once the chat is on screen. A panel that is
+// already here draws at once: React holds a late one back for 300ms.
+const waiting: (() => Promise<unknown>)[] = []
+export function warmPanels() {
+  const next = () => {
+    const load = waiting.shift()
+    if (load) void load().finally(() => setTimeout(next, 60))
+  }
+  setTimeout(next, 600)
+}
 export function lazyPanel<Props extends { close: () => void }>(
   title: string,
   load: () => Promise<{ default: ComponentType<Props> }>,
 ) {
-  return lazy<ComponentType<Props>>(async () => {
+  let ready: ComponentType<Props> | undefined
+  const get = async () => {
     try {
-      return await load()
+      const loaded = await load()
+      ready = loaded.default
+      return loaded
     } catch {
       return {
         default: ({ close }: Props) => <UpdatePanel close={close} fallbackTitle={title} />,
       }
     }
-  })
+  }
+  const Late = lazy<ComponentType<Props>>(get)
+  if (!__BRANDED__) return Late
+  waiting.push(get)
+  return function LazyPanel(props: Props) {
+    const [Panel] = useState(() => (ready ?? Late) as ComponentType<Props>)
+    return <Panel {...props} />
+  }
 }
 const AvatarEditor = lazy(async () => {
   try {
@@ -115,8 +143,14 @@ export function Frame({
   close,
   locked = false,
   settings = false,
-}: FrameProps & { settings?: boolean }) {
+  back = false,
+  quiet = false,
+}: FrameProps & { settings?: boolean; back?: boolean; quiet?: boolean }) {
   const popup = useRef<HTMLDivElement>(null)
+  // The phone details page is a native modal, which covers everything outside it.
+  const [host] = useState(() =>
+    __BRANDED__ ? (document.querySelector<HTMLElement>('dialog.dt-dialog[open]') ?? undefined) : undefined,
+  )
   return (
     <Dialog.Root
       open
@@ -124,17 +158,19 @@ export function Frame({
         if (!open && !locked) close()
       }}
     >
-      <Dialog.Portal>
+      <Dialog.Portal container={host}>
         <Dialog.Backdrop className="rp-backdrop" />
         <Dialog.Viewport className="rp-viewport">
           <Dialog.Popup
             ref={popup}
-            initialFocus={settings ? popup : true}
-            className={'rp-popup ' + (settings ? 'rp-settings' : 'rp-editor')}
+            // On a phone, focusing a field here opens the keyboard while the sheet
+            // is still sliding up, and iOS throws the whole page about.
+            initialFocus={settings || quiet || matchMedia('(pointer: coarse)').matches ? popup : true}
+            className={'rp-popup ' + (settings ? 'rp-settings' : 'rp-editor') + (back ? ' rp-push' : '')}
           >
             {children}
-            <Dialog.Close disabled={locked} aria-label="Close" className="rp-close">
-              <X size={19} />
+            <Dialog.Close disabled={locked} aria-label={back ? 'Back' : 'Close'} className="rp-close">
+              {back ? <ChevronLeft size={19} /> : <X size={19} />}
             </Dialog.Close>
           </Dialog.Popup>
         </Dialog.Viewport>
@@ -148,9 +184,18 @@ export function Panel({
   children,
   close,
   locked,
-}: FrameProps & { title: string; description?: string }) {
+  back,
+  quiet,
+}: FrameProps & {
+  title: string
+  description?: string
+  // A page that came from the right goes back there.
+  back?: boolean
+  // Something to read: focus starts on the dialog, not on its first button.
+  quiet?: boolean
+}) {
   return (
-    <Frame close={close} locked={locked}>
+    <Frame close={close} locked={locked} back={back} quiet={quiet}>
       <div className="rp-heading">
         <Dialog.Title className="rp-title">{title}</Dialog.Title>
         {description && <Dialog.Description className="rp-note">{description}</Dialog.Description>}
@@ -191,29 +236,65 @@ function SubmitButton({
   waiting,
   error,
   disabled,
+  cancel,
   children,
 }: {
   waiting: boolean
   error: string
   disabled: boolean
+  cancel?: boolean
   children: string
 }) {
+  const submit = (
+    <button disabled={disabled || waiting} type="submit" aria-busy={waiting}>
+      {waiting && <LoaderCircle className="rp-spin" size={16} />}
+      {children}
+    </button>
+  )
   return (
     <div className="rp-submit">
       {error && <div role="alert">{error}</div>}
-      <button disabled={disabled || waiting} type="submit" aria-busy={waiting}>
-        {waiting && <LoaderCircle className="rp-spin" size={16} />}
-        {children}
-      </button>
+      {cancel ? (
+        <div className="rb-submit">
+          <Dialog.Close disabled={waiting}>Cancel</Dialog.Close>
+          {submit}
+        </div>
+      ) : (
+        submit
+      )}
     </div>
   )
 }
 // Keep the original instructions out of the request when replacing them.
 // A synced photo and two long copies can also exceed the action size limit.
-async function profileGuard({ instructions, ...fields }: Omit<Bot, 'appearance' | 'reportsTo'>) {
+export async function profileGuard({ instructions, ...fields }: Omit<Bot, 'appearance' | 'reportsTo'>) {
   const bytes = new TextEncoder().encode(JSON.stringify(instructions))
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return { ...fields, instructionsHash: Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('') }
+}
+
+// Branded bot dialogs show the name and character first. Everything else stays
+// in this disclosure. The shared build renders the same fields in place.
+function More({
+  label,
+  open,
+  toggle,
+  children,
+}: {
+  label: string
+  open: boolean
+  toggle: (open: boolean) => void
+  children: ReactNode
+}) {
+  if (!__BRANDED__) return children
+  return (
+    <details className="rb-more" open={open} onToggle={(e) => toggle(e.currentTarget.open)}>
+      <summary>
+        {label} <ChevronDown size={14} />
+      </summary>
+      <div className="rb-more-body">{children}</div>
+    </details>
+  )
 }
 
 type BotTarget = Pick<Bot, 'id' | 'name'>
@@ -262,15 +343,21 @@ export function DeleteBotDialog({
   )
 }
 
+function VoiceCalls({ bot }: { bot: string }) {
+  return <BotVoice bot={bot} sample={useReadAloud(bot).sample} title="Voice calls" />
+}
+
 export function BotEditor({
   bot,
+  phone,
   initialAvatar = false,
   action,
   deleteBot,
   select,
   csrf,
   providers,
-}: { bot?: Bot; initialAvatar?: boolean; deleteBot: (bot: BotTarget) => void } & Submit &
+  newGroup,
+}: { bot?: Bot; phone: boolean; initialAvatar?: boolean; deleteBot: (bot: BotTarget) => void; newGroup?: () => void } & Submit &
   Pick<Snapshot, 'csrf' | 'providers'>) {
   // Live snapshots can change while this form is open. Keep the exact base
   // the owner saw, even when saving just a photo or a color.
@@ -294,6 +381,7 @@ export function BotEditor({
   const [adoptedTitle, adopt] = useState('')
   const [roleOpen, showRoles] = useState(false)
   const [templateOpen, showTemplate] = useState(false)
+  const [discard, askDiscard] = useState(false)
   const [starterName, autoName] = useState(false)
   const [customAvatar, preserveAvatar] = useState(false)
   const titleField = useRef<HTMLInputElement>(null)
@@ -304,13 +392,37 @@ export function BotEditor({
   const [order, setOrder] = useState<Model[]>(base?.order ?? models)
   const [error, setError] = useState('')
   const [waiting, setWaiting] = useState(false)
-  const [customize, setCustomize] = useState(initialAvatar)
+  const [customize, setCustomize] = useState(!__BRANDED__ && initialAvatar)
+  // A phone edits a bot on a page: its name, its avatar behind one row and its
+  // voice. The rest waits in the disclosure below.
+  const [avatarPage, showAvatar] = useState(false)
+  // Keep an active photo editor in its current host until it closes.
+  const page = __BRANDED__ && !!bot && (avatarPage || (phone && !customize))
+  const [enterAvatar] = useState(page && initialAvatar)
+  // Opened a moment after its parent, or the parent hides it from screen readers.
+  useEffect(() => {
+    if (!enterAvatar) return
+    const frame = requestAnimationFrame(() => showAvatar(true))
+    return () => cancelAnimationFrame(frame)
+  }, [enterAvatar])
+  const looks = useRef<HTMLDivElement>(null)
+  const [more, showMore] = useState(!!bot && !page)
   const [loading, setLoading] = useState(false)
   const form = useRef<HTMLFormElement>(null)
   const identity = { id: bot?.id || 'new', name: name.trim() || 'Bot' }
   const look = useAvatarSync(bot, identity.name)
   const { avatar: appearance, color, change: setAvatar, setColor } = look
   const prefs = usePreferences()
+  const character = isGlyph(appearance.icon)
+    ? appearance.icon
+    : bot && !appearance.icon && !appearance.photo && !appearance.letters && appearance.shape === 'Circle'
+      ? characterFor(bot.id)
+      : undefined
+  const dirty = () => !!(name || roleTitle || instructions || look.visible || customize || order.join() !== models.join())
+  function startGroup() {
+    if (dirty()) askDiscard(true)
+    else newGroup?.()
+  }
   function fillTemplate(setup: BotSetup) {
     if (bot || waiting || loading || !canReplaceAvatar(form.current)) return
     setName(setup.name)
@@ -342,7 +454,7 @@ export function BotEditor({
       if (title.trim() !== roleTitle.trim() && title.trim() !== initialTitle) adopt(title.trim())
       setRoleTitle(title)
     }
-    if (!bot && !appearance.photo && !customAvatar && !form.current?.querySelector('[data-avatar-apply]')) {
+    if (!__BRANDED__ && !bot && !appearance.photo && !customAvatar && !form.current?.querySelector('[data-avatar-apply]')) {
       setAvatar({ shape: preset.shape, icon: preset.icon })
       setColor(swatches[preset.color][1])
       setCustomize(false)
@@ -350,6 +462,7 @@ export function BotEditor({
   }
   function returnToProfile(custom = false) {
     showRoles(false)
+    if (__BRANDED__ && custom) showMore(true)
     requestAnimationFrame(() => {
       const field = titleField.current
       field?.closest('.rp-body')?.scrollTo(0, 0)
@@ -361,14 +474,126 @@ export function BotEditor({
     next.splice(order.indexOf(id) + delta, 0, id)
     setOrder(next)
   }
+  const rolePanel = roleOpen && (
+        <Panel title="Role presets" close={() => showRoles(false)}>
+          <RolePresets
+            title={roleTitle}
+            instructions={instructions}
+            custom={() => returnToProfile(true)}
+            apply={(preset, title, text) => {
+              startRole(preset, text, title)
+              returnToProfile()
+            }}
+          />
+        </Panel>
+      )
+  const avatarOptions = customize && (
+        <Suspense
+          fallback={
+            <span className="rp-note" role="status">
+              Loading avatar options…
+            </span>
+          }
+        >
+          <AvatarEditor
+            key={look.revision}
+            identity={identity}
+            setColor={setColor}
+            close={() => {
+              setCustomize(false)
+              requestAnimationFrame(() =>
+                (looks.current ?? form.current)
+                  ?.querySelector<HTMLButtonElement>('[aria-label="Edit avatar"]')
+                  ?.focus(),
+              )
+            }}
+            value={appearance}
+            color={color}
+            botId={bot?.id}
+            csrf={csrf}
+            allowed={order.filter(
+              (id) => providers[id]?.ready && !providers[id].quotaHold && (!bot || bot.order.includes(id)),
+            )}
+            change={(value, photo) => {
+              preserveAvatar(true)
+              setAvatar(value, photo)
+            }}
+            loading={loading}
+            setLoading={setLoading}
+          />
+        </Suspense>
+      )
+  const grid = __BRANDED__ && (
+    <CharacterGrid
+      icon={character}
+      color={color}
+      disabled={loading || waiting}
+      choose={(icon) => {
+        if (!canReplaceAvatar(looks.current ?? form.current)) return showMore(true)
+        preserveAvatar(true)
+        setCustomize(false)
+        setAvatar({ shape: 'Circle', icon })
+      }}
+      paint={(hex) => {
+        preserveAvatar(true)
+        setColor(hex)
+      }}
+    />
+  )
+  const photoOptions = (
+    <div className="rb-looks">
+      <button
+        type="button"
+        className="rb-styles"
+        aria-label="Edit avatar"
+        aria-expanded={customize}
+        aria-controls={customize ? 'avatar-options' : undefined}
+        disabled={loading || waiting}
+        onClick={() => {
+          if (canReplaceAvatar(looks.current ?? form.current)) setCustomize(!customize)
+        }}
+      >
+        Photo, icon or AI image <ChevronDown size={14} />
+      </button>
+      {avatarOptions}
+    </div>
+  )
+  const portrait = (size: number) => (
+    <div
+      key={appearance.icon}
+      className={'rb-preview' + (customAvatar ? ' rb-burst' : '')}
+      style={{ color: shownColor(color) }}
+    >
+      <Avatar bot={identity} color={color} size={size} appearance={appearance} />
+    </div>
+  )
+  const avatarView = avatarPage && (
+    <Panel
+      title="Avatar"
+      back
+      locked={loading}
+      close={() => {
+        if (!canReplaceAvatar(looks.current)) return
+        setCustomize(false)
+        showAvatar(false)
+      }}
+    >
+      <div className="rb-form eb-avatar" ref={looks}>
+        {portrait(104)}
+        {grid}
+        {photoOptions}
+        {(customize || look.visible) && look.controls(waiting || loading)}
+      </div>
+    </Panel>
+  )
   return (
     <form
       ref={form}
-      className="rp-form"
+      className={__BRANDED__ ? 'rp-form rb-form' + (page ? ' eb' : '') : 'rp-form'}
       onSubmit={async (e) => {
         e.preventDefault()
-        if (waiting || loading || roleOpen || templateOpen || !name.trim()) return
-        if (!canReplaceAvatar(e.currentTarget)) return
+        if (waiting || loading || roleOpen || templateOpen || (discard && newGroup) || !name.trim()) return
+        if (!canReplaceAvatar(e.currentTarget)) return showMore(true)
         setWaiting(true)
         setError('')
         try {
@@ -397,9 +622,87 @@ export function BotEditor({
         }
       }}
     >
+      {__BRANDED__ && (
+        <>
+          {page ? (
+            <button
+              type="button"
+              className="eb-portrait"
+              aria-label="Change avatar"
+              aria-haspopup="dialog"
+              disabled={waiting}
+              onClick={() => showAvatar(true)}
+            >
+              {portrait(104)}
+              <Pencil size={18} aria-hidden="true" />
+            </button>
+          ) : (
+            portrait(matchMedia('(max-width: 699px)').matches ? 90 : previewSize(character))
+          )}
+          {page && error && <div role="alert">{error}</div>}
+          <label className="rb-label" htmlFor="rb-name">
+            Name
+          </label>
+          <input
+            id="rb-name"
+            className="rp-input rb-name"
+            aria-label="Bot name"
+            required
+            placeholder="Name your Bot"
+            maxLength={64}
+            value={name}
+            onChange={(e) => {
+              autoName(false)
+              setName(e.target.value)
+            }}
+            autoComplete="off"
+          />
+          <span className="rb-label">{page ? 'Appearance' : 'Avatar'}</span>
+          {page ? (
+            <button
+              type="button"
+              className="rb-card rb-line"
+              aria-haspopup="dialog"
+              disabled={waiting}
+              onClick={() => showAvatar(true)}
+            >
+              <span>Avatar</span>
+              <ChevronRight size={16} />
+            </button>
+          ) : (
+            grid
+          )}
+          {page && <VoiceCalls bot={bot!.id} />}
+          {avatarView}
+          {rolePanel}
+        </>
+      )}
+      {__BRANDED__ && !bot && (
+        <div className="rb-start">
+          <span className="rb-label">Or start from a role</span>
+          <button
+            type="button"
+            className="rb-card rb-line"
+            aria-haspopup="dialog"
+            disabled={loading || waiting}
+            onClick={() => showRoles(true)}
+          >
+            <span>Browse team roles</span>
+            <ChevronRight size={16} />
+          </button>
+          {newGroup && (
+            <button type="button" className="rb-card rb-line" disabled={loading || waiting} onClick={startGroup}>
+              <span>New group chat</span>
+              <ChevronRight size={16} />
+            </button>
+          )}
+        </div>
+      )}
+      <More label={page ? 'Role, instructions and models' : bot ? 'Photo, role, instructions and models' : 'More options'} open={more} toggle={showMore}>
+      {__BRANDED__ && !page && photoOptions}
       <div className="rp-identity">
         <div className="rp-profile">
-          <input
+          {!__BRANDED__ && <input
             className="rp-input"
             aria-label="Bot name"
             required
@@ -411,7 +714,7 @@ export function BotEditor({
               setName(e.target.value)
             }}
             autoComplete="off"
-          />
+          />}
           <input
             ref={titleField}
             className="rp-input"
@@ -424,7 +727,7 @@ export function BotEditor({
             autoComplete="off"
           />
         </div>
-        <button
+        {!__BRANDED__ && <button
           type="button"
           className="av-toggle"
           aria-expanded={customize}
@@ -440,7 +743,7 @@ export function BotEditor({
           <span className="av-pencil">
             <Pencil size={11} strokeWidth={2.4} />
           </span>
-        </button>
+        </button>}
       </div>
       {bot?.library && (
         <div className="sr-sharing">
@@ -471,41 +774,8 @@ export function BotEditor({
           </p>
         </div>
       )}
-      {customize && (
-        <Suspense
-          fallback={
-            <span className="rp-note" role="status">
-              Loading avatar options…
-            </span>
-          }
-        >
-          <AvatarEditor
-            key={look.revision}
-            identity={identity}
-            setColor={setColor}
-            close={() => {
-              setCustomize(false)
-              requestAnimationFrame(() =>
-                form.current?.querySelector<HTMLButtonElement>('[aria-label="Edit avatar"]')?.focus(),
-              )
-            }}
-            value={appearance}
-            color={color}
-            botId={bot?.id}
-            csrf={csrf}
-            allowed={order.filter(
-              (id) => providers[id]?.ready && !providers[id].quotaHold && (!bot || bot.order.includes(id)),
-            )}
-            change={(value, photo) => {
-              preserveAvatar(true)
-              setAvatar(value, photo)
-            }}
-            loading={loading}
-            setLoading={setLoading}
-          />
-        </Suspense>
-      )}
-      <div className="rp-colors" role="group" aria-label="Bot color">
+      {!__BRANDED__ && avatarOptions}
+      {!__BRANDED__ && <div className="rp-colors" role="group" aria-label="Bot color">
         {swatches.map(([label, hex]) => (
           <button
             type="button"
@@ -521,8 +791,8 @@ export function BotEditor({
             <span style={{ background: hex }}>{color === hex && <Check size={15} strokeWidth={3} />}</span>
           </button>
         ))}
-      </div>
-      {(customize || look.visible) && look.controls(waiting || loading)}
+      </div>}
+      {!page && (customize || look.visible) && look.controls(waiting || loading)}
       <button
         type="button"
         className="bt-launch"
@@ -535,6 +805,30 @@ export function BotEditor({
         {bot ? <Download size={15} /> : <Upload size={15} />}
         {bot ? 'Export template' : 'Import template'}
       </button>
+      {__BRANDED__ && !bot && newGroup && (
+        <button type="button" className="bt-launch rb-group" disabled={loading || waiting} onClick={startGroup}>
+          <UsersRound size={15} />
+          New group chat
+        </button>
+      )}
+      {__BRANDED__ && !bot && newGroup && discard && (
+        <Panel
+          title="Discard this bot draft?"
+          description="Starting a group chat will clear your unsaved bot settings."
+          close={() => askDiscard(false)}
+        >
+          <div className="qa-update">
+            <div>
+              <button type="button" className="pill" onClick={() => askDiscard(false)}>
+                Keep editing
+              </button>
+              <button type="button" className="pill primary" onClick={newGroup}>
+                Discard and start group
+              </button>
+            </div>
+          </div>
+        </Panel>
+      )}
       {templateOpen && (
         <Panel
           title={bot ? 'Export template' : 'Import template'}
@@ -561,16 +855,7 @@ export function BotEditor({
                   }
                 : undefined
             }
-            dirty={
-              !!(
-                name ||
-                roleTitle ||
-                instructions ||
-                look.visible ||
-                customize ||
-                order.join() !== models.join()
-              )
-            }
+            dirty={dirty()}
             load={fillTemplate}
             close={() => showTemplate(false)}
           />
@@ -590,19 +875,7 @@ export function BotEditor({
         </span>
         <ChevronRight size={16} />
       </button>
-      {roleOpen && (
-        <Panel title="Role presets" close={() => showRoles(false)}>
-          <RolePresets
-            title={roleTitle}
-            instructions={instructions}
-            custom={() => returnToProfile(true)}
-            apply={(preset, title, text) => {
-              startRole(preset, text, title)
-              returnToProfile()
-            }}
-          />
-        </Panel>
-      )}
+      {!__BRANDED__ && rolePanel}
       {!bot && (
         <div role="group" aria-label="Starting roles" className="rp-roles">
           {quickRoles.map((preset) => (
@@ -689,9 +962,16 @@ export function BotEditor({
           <Trash2 size={16} /> Delete bot
         </button>
       )}
-      <SubmitButton waiting={waiting} error={error} disabled={!name.trim() || loading}>
-        {bot ? 'Save changes' : 'Create bot'}
-      </SubmitButton>
+      </More>
+      {page ? (
+        <button type="submit" className="eb-done" disabled={!name.trim() || loading || waiting} aria-busy={waiting}>
+          Done
+        </button>
+      ) : (
+        <SubmitButton waiting={waiting} error={error} disabled={!name.trim() || loading} cancel={__BRANDED__}>
+          {bot ? 'Save changes' : __BRANDED__ ? 'Create' : 'Create bot'}
+        </SubmitButton>
+      )}
     </form>
   )
 }

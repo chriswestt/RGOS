@@ -34,7 +34,7 @@ const labels: Record<Routine['history'][number]['status'], string> = {
 }
 type Schedule = Pick<
   Routine,
-  'frequency' | 'time' | 'weekday' | 'weekdays' | 'timezone' | 'date' | 'webhook' | 'cron' | 'everyMinutes'
+  'frequency' | 'time' | 'weekday' | 'weekdays' | 'timezone' | 'date' | 'webhook' | 'cron' | 'everyMinutes' | 'intervalHours' | 'monthDay'
 >
 // Cron and interval schedules are set by the bot. The form cannot edit them.
 const botSet = (frequency: Routine['frequency']) => frequency === 'cron' || frequency === 'interval'
@@ -105,6 +105,13 @@ function wording(schedule: Schedule): { words: string; code?: string; zone: stri
   if (frequency === 'webhook')
     return { words: 'Webhook · ' + (schedule.webhook?.event ?? 'Event unavailable'), zone: '' }
   const zone = ' · ' + timezone.replaceAll('_', ' ')
+  if (frequency === 'hourly')
+    return { words: schedule.intervalHours === 1 ? 'Every hour' : 'Every ' + schedule.intervalHours + ' hours', zone }
+  if (frequency === 'monthly')
+    return {
+      words: 'Monthly on day ' + schedule.monthDay + ((schedule.monthDay ?? 0) > 28 ? ' or the last day' : '') + ' at ' + time,
+      zone,
+    }
   if (botSet(frequency)) {
     const words =
       frequency === 'cron'
@@ -189,7 +196,7 @@ function messageTargets(state: Snapshot, thread: Thread) {
     else if (row.botId === botIds[0]) {
       // A teammate's assignment can appear after the bot's own reply. The
       // server marks it, so a real answer that opens with a mention still counts.
-      if (!row.text.trim() || row.handoffTo) continue
+      if (!row.text.trim() || row.handoffTo || (row.between && row.text.startsWith('@'))) continue
       if (!target.answer || row.status === 'done') target.answer = row.id
     }
   }
@@ -312,19 +319,21 @@ function RoutineEditor({
   const fixed = botSet(frequency)
   const spec = {
     frequency,
+    ...(frequency === 'monthly' && { monthDay: current?.monthDay }),
+    ...(frequency === 'hourly' && { intervalHours: current?.intervalHours, anchorAt: current?.anchorAt }),
     cron: frequency === 'cron' ? current?.cron : undefined,
     everyMinutes: frequency === 'interval' ? current?.everyMinutes : undefined,
     date: frequency === 'once' ? date : undefined,
-    time: fixed ? '' : time,
+    time: fixed ? '' : frequency === 'hourly' && current ? current.time : time,
     weekday: frequency === 'weekly' ? weekday : null,
     weekdays: frequency === 'selected' ? weekdays : undefined,
-    timezone,
+    timezone: frequency === 'hourly' && current ? current.timezone : timezone,
   }
   const models = bot.order.map((id) => names[id]).join(' → ')
   const consent = JSON.stringify([bot.id, bot.name, bot.order, prompt, title, spec])
   const valid =
     !changed &&
-    (fixed || !!time) &&
+    (fixed || !!spec.time) &&
     (frequency !== 'once' || !!date) &&
     (frequency !== 'selected' || weekdays.length > 0) &&
     !!title.trim() &&
@@ -337,8 +346,8 @@ function RoutineEditor({
       current.prompt !== prompt ||
       (!fixed &&
         (current.frequency !== frequency ||
-          current.time !== time ||
-          current.timezone !== timezone ||
+          current.time !== spec.time ||
+          current.timezone !== spec.timezone ||
           current.weekday !== spec.weekday ||
           JSON.stringify(current.weekdays) !== JSON.stringify(spec.weekdays) ||
           current.date !== spec.date)))
@@ -434,6 +443,8 @@ function RoutineEditor({
                     value={frequency}
                     onChange={(e) => repeat(e.target.value as Routine['frequency'])}
                   >
+                    {current?.frequency === 'monthly' && <option value="monthly">Monthly on day {current.monthDay}</option>}
+                    {current?.frequency === 'hourly' && <option value="hourly">Every {current.intervalHours} h</option>}
                     <option value="once">Once</option>
                     <option value="daily">Daily</option>
                     <option value="weekdays">Weekdays</option>
@@ -447,11 +458,13 @@ function RoutineEditor({
                     className="rp-input"
                     required
                     type="time"
-                    value={time}
+                    disabled={frequency === 'hourly'}
+                    value={spec.time}
                     onChange={(e) => schedule(e.target.value)}
                   />
                 </label>
               </div>
+              {frequency === 'hourly' && <p className="rp-detail">The interval follows elapsed hours. Ask the bot to change the start time or interval.</p>}
               {frequency === 'once' && (
                 <label>
                   <span className="rp-label">Date</span>
@@ -510,7 +523,7 @@ function RoutineEditor({
               )}
               <label>
                 <span className="rp-label">Time zone</span>
-                <select className="rp-input" value={timezone} onChange={(e) => zone(e.target.value)}>
+                <select className="rp-input" disabled={frequency === 'hourly'} value={spec.timezone} onChange={(e) => zone(e.target.value)}>
                   {Array.from(new Set([local, current?.timezone ?? local, ...zones])).map((value) => (
                     <option value={value} key={value}>
                       {value.replaceAll('_', ' ')}

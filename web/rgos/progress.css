@@ -4,17 +4,21 @@
   background: none;
   box-shadow: none;
   max-width: 100%;
-  min-width: 0;
 }
-.working.live-task {
+button.working.live-task {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 0 8px 0 0;
+  gap: 11px;
+  padding: 5px 8px 5px 0;
   max-width: 100%;
   min-height: 40px;
+  border-radius: 18px;
   color: var(--muted);
+}
+@media (pointer: coarse) {
+  button.working.live-task {
+    min-height: 44px;
+  }
 }
 .live-task .task-pulse {
   display: flex;
@@ -45,6 +49,15 @@
     transform: translateY(-3px);
     opacity: 1;
   }
+}
+.live-task:hover {
+  color: var(--text);
+}
+.live-task small {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .composer button.compose-circle:is(.note-button, .call-button) {
   background: transparent;
@@ -94,7 +107,7 @@
   }
 }
 
-/* Short windows still need room to scroll files and replies. */
+/* Short windows still need room to scroll files, replies and task controls. */
 @media (max-height: 440px) {
   .chat .send-area {
     max-height: calc(100% - 118px - env(safe-area-inset-top));
@@ -125,7 +138,7 @@
    roster is expanded. Keep a usable input next to the group controls. */
 @container (max-width: 616px) {
   .send-area .composer .recipient span:not(.avatar),
-  .send-area .composer:has(.recipient) .select-model span:not(.auto-mark) {
+  .send-area .composer .recipient ~ .select-model span:not(.auto-mark) {
     display: none;
   }
   .send-area .composer .chip {
@@ -169,87 +182,25 @@
   vertical-align: -0.1em;
   background: var(--sender-focus, var(--blue));
 }
-
-/* Fit the primary controls to the actual chat column, including split views. */
-@container (min-width: 420px) {
-  .send-area .composer:not(:has(.recipient, .reply-draft)) {
-    flex-wrap: nowrap;
-    align-items: flex-end;
-    gap: 6px;
-    padding: 7px;
-    border-radius: 22px;
-  }
-  .send-area .composer:not(:has(.recipient, .reply-draft)) textarea {
-    flex: 1;
-    order: 0;
-    width: auto;
-    min-height: 28px;
-    padding: 3px 2px;
-  }
-  .send-area .composer:not(:has(.recipient, .reply-draft)) .chip {
-    min-height: 28px;
-  }
-  .send-area .composer:not(:has(.recipient, .reply-draft)) .compose-circle {
-    width: 28px;
-    height: 28px;
+.typing-tools {
+  display: flex;
+  color: var(--muted);
+  opacity: 0;
+}
+.typing-tools .icon {
+  width: 30px;
+  height: 30px;
+}
+.is-typing:hover .typing-tools,
+.typing-tools:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .typing-tools {
+    opacity: 0.75;
+    margin-left: auto;
   }
 }
-@container (max-width: 615px) {
-  .composer .select-model:not(.override) span:not(.auto-mark) {
-    display: none;
-  }
-}
-@media (pointer: coarse) {
-  .send-area .composer:not(:has(.recipient, .reply-draft)) .compose-circle {
-    min-width: 36px;
-    min-height: 36px;
-  }
-}
-
-/* When the software keyboard is open, reserve room for the quote, an
-   attachment and the controls before allowing the draft to grow. */
-:root[data-keyboard] .chat .send-area {
-  max-height: calc(100% - var(--head-height));
-  padding-bottom: 4px;
-}
-:root[data-keyboard] .send-area .dr-saved[data-confirmed] {
-  display: none;
-}
-:root[data-keyboard] .chat .send-area .composer textarea {
-  max-height: clamp(32px, calc(var(--visible-height) - var(--head-height) - 170px), 16dvh);
-}
-/* In landscape the keyboard can leave less room than the header and
-   composer together. Keep the current draft and file controls accessible. */
-:root[data-keyboard='short'] .chat {
-  --head-height: env(safe-area-inset-top);
-}
-:root[data-keyboard='short'] .chat-head,
-:root[data-keyboard='short'] .send-area > .jump {
-  display: none;
-}
-:root[data-keyboard] .stream {
-  padding-block: var(--head-height) 0;
-}
-@container (min-width: 420px) {
-  :root[data-keyboard='short'] .chat .send-area .composer textarea {
-    order: 0;
-    flex: 1;
-    width: auto;
-  }
-}
-@container (min-width: 420px) {
-  :root[data-keyboard='short'] .file-queue:not(.batch-queue) {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding-block: 2px;
-  }
-  :root[data-keyboard='short'] .file-queue:not(.batch-queue) > div {
-    min-width: 0;
-    flex: 1;
-  }
-  :root[data-keyboard='short'] .file-queue:not(.batch-queue) > p {
-    max-width: 42%;
-    margin: 0;
-  }
+.theirs.is-typing .bubble {
+  min-width: 0;
 }

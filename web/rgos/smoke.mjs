@@ -185,7 +185,7 @@ try {
   await portrait()
   await btn('Shared computer').click()
   await p.getByRole('heading', { name: 'Computer', exact: true }).waitFor()
-  await p.getByText(/^Server status only/).waitFor()
+  await p.getByText('Connect your shared computer', { exact: true }).waitFor()
   await p.keyboard.press('Escape')
   await p.setViewportSize({ width: 1280, height: 780 })
   await p.locator('.chat-link').first().waitFor()

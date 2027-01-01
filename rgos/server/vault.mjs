@@ -55,7 +55,7 @@ function normalize(row) {
 }
 
 function details(kind, data) {
-  const spec = fields[kind]
+  const spec = kind === 'login' || kind === 'env' ? { ...fields[kind], note: 160 } : fields[kind]
   if (
     !data ||
     typeof data !== 'object' ||
@@ -65,6 +65,7 @@ function details(kind, data) {
     fail('Check the fields for this category.')
   const clean = {}
   for (const [key, limit] of Object.entries(spec)) {
+    if (key === 'note' && !data.note) continue
     const field = data[key] ?? ''
     if (typeof field !== 'string' || field.length > limit || /[\p{Cc}\p{Cf}]/u.test(field))
       fail('Check the length and format of each field.')
@@ -239,6 +240,13 @@ export function createVault({ directory, key, fetcher = fetch }) {
         Object.values(metadata).some((v) => v === value))
     )
       fail('Enter a separate, single-line secret value.')
+    if (credential && input.fields?.note === undefined && previous?.fields.note)
+      metadata.note = previous.fields.note
+    if (metadata.note) {
+      if (metadata.note.includes(value) || findSecrets(metadata.note).length || hasPrivateKey(metadata.note) ||
+          before.some((r) => r.value && metadata.note.includes(r.value)))
+        fail('Keep credentials out of “When to use”.')
+    } else delete metadata.note
     if (!credential && input.value !== undefined) throw Error()
     if (server !== '' && (kind !== 'env' || !serverId(server))) fail('Check the numeric Hetzner server ID.')
     if (server && server !== previous?.server && input.value === undefined)
@@ -348,6 +356,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
       const data = visible.map((row) => ({
         label: row.label,
         kind: row.kind,
+        ...(row.fields.note && { whenToUse: row.fields.note }),
         ...(row.kind === 'env' && row.fields.variable ? { variable: row.fields.variable } : {}),
         ...(row.preferred ? { preferred: true } : {}),
         use: row.server

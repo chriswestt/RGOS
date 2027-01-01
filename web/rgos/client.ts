@@ -1,4 +1,8 @@
 import type { BotAvatar, SharedAppearance } from './preferences'
+import type { Draft, MessageFocus } from './chat'
+import type { Approval } from './approval-card'
+import type { Turn } from './browser-takeover'
+import type { ToolStep } from './tool-steps'
 export const names = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok', chatgpt: 'ChatGPT' }
 export type Model = keyof typeof names
 export type Attachment = { id: string; name: string; type: string; size: number }
@@ -22,6 +26,9 @@ export type Thread = {
   group: boolean
   updatedAt: number
   alerts?: GroupNotifications
+  // Questions and sign-in pages that wait for the owner in this chat.
+  approvals?: Approval[]
+  signIns?: Turn[]
   groupAvatar?: Required<Pick<BotAvatar, 'icon' | 'shape'>> & { color: string }
 }
 type State = 'working' | 'paused' | 'error' | 'done' | 'stopped'
@@ -34,6 +41,8 @@ export type Run = {
   importedNote?: true
   specialistReview?: true
   visual?: boolean
+  /** The bot answered with a reaction and no words. */
+  quiet?: boolean
   imageProvider?: 'claude' | 'chatgpt'
   comparison?: Comparison & { answers: { id: string; model: Model }[]; final?: string }
   id: string
@@ -51,9 +60,12 @@ export type Routine = {
   threadId: string
   title: string
   prompt: string
-  frequency: 'daily' | 'weekdays' | 'weekly' | 'once' | 'selected' | 'webhook' | 'cron' | 'interval'
+  frequency: 'daily' | 'weekdays' | 'weekly' | 'once' | 'selected' | 'webhook' | 'monthly' | 'hourly' | 'cron' | 'interval'
   cron?: string
   everyMinutes?: number
+  monthDay?: number
+  intervalHours?: number
+  anchorAt?: number
   webhook?: { event: string; configured: boolean }
   weekdays?: number[]
   date?: string
@@ -85,6 +97,8 @@ export type QuestionCard = {
 export type Message = {
   handoffFrom?: string
   handoffTo?: string
+  /** Two bots talking in private: who asked, and who was asked. */
+  between?: [string, string]
   avatarReview?: {
     items: {
       id: string
@@ -125,23 +139,18 @@ export type Message = {
     status: 'pending' | 'ready' | 'running' | 'done' | 'failed' | 'dismissed' | 'unknown'
     result?: string
   }
+  answeredAt?: number
   formerBotName?: string
   appRequest?: string
+  connectRequest?: string
+  connected?: true
+  vaultRequest?: { kind: 'env' | 'login'; label: string; variable?: string; site?: string; saved?: true }
   reactions?: { botId?: string; emoji: string }[]
   clarification?: { questions: QuestionCard[]; answeredBy: string | null; remind?: true }
   progress?: {
     writingId?: string
-    phase:
-      | 'board'
-      | 'memory'
-      | 'answer'
-      | 'handoff'
-      | 'step'
-      | 'review'
-      | 'image'
-      | 'compare'
-      | 'computer'
-      | 'tool'
+    doing?: string
+    phase?: 'board' | 'memory' | 'answer' | 'handoff' | 'step' | 'review' | 'image' | 'compare' | 'tool' | 'computer'
     note?: string
     computer?: { note?: string; question?: string; kind?: 'confirm' | 'mouse' }
     provider?: Model
@@ -149,9 +158,11 @@ export type Message = {
     started: number
     step?: number
     total?: number
+    // How many tools it has used so far.
+    steps?: number
   }
+  steps?: ToolStep[]
   queued?: true
-  answeredAt?: number
   quoteRange?: QuoteRange
   id: string
   threadId: string
@@ -195,8 +206,9 @@ export type OwnComputer = {
 }
 export type Snapshot = {
   ownComputer?: OwnComputer
-  planUsage?: boolean
   autonomy?: { approvals: boolean; paused: boolean }
+  owner?: { name: string; photo?: string; version?: string }
+  planUsage?: boolean
   profileRevisions?: Record<string, string>
   skills?: Skill[]
   backgroundExports?: boolean
@@ -212,6 +224,8 @@ export type Snapshot = {
   sessionAlerts?: boolean
   browserEnabled?: boolean
   vaultEnabled?: boolean
+  signInsEnabled?: boolean
+  approvalRules?: { id: string; botId: string; tool: string; title: string; scope: string }[]
   macAlerts?: boolean
   canPair?: boolean
   sharing?: boolean
@@ -232,6 +246,17 @@ export type Action = (
   payload: Record<string, unknown>,
 ) => Promise<{ id?: string; revision?: number; threadId?: string; runId?: string; botId?: string }>
 export class PairingRequired extends Error {}
+// An identity proxy in front of a hosted worker answers for itself once its
+// own session ends. The worker always includes an error message.
+export class GatewayExpired extends Error {}
+declare const __BRANDED__: boolean
+// Browsers word a lost connection in their own way, such as "Load failed".
+// It stays a TypeError, since callers tell it from a refusal by that.
+export function lost(error: unknown): never {
+  throw typeof __BRANDED__ !== 'undefined' && __BRANDED__ && error instanceof TypeError
+    ? new TypeError('Can’t reach the server. Try again.', { cause: error })
+    : error
+}
 export async function request<T>(
   path: string,
   data?: object,
@@ -244,22 +269,49 @@ export async function request<T>(
       ? {
           method: 'POST',
           signal,
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf || '' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf || '',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
           body: JSON.stringify(data),
         }
-      : { signal },
-  )
+      : { signal, headers: { 'X-Requested-With': 'XMLHttpRequest' } },
+  ).catch(lost)
   if (response.status === 401) {
     const body = await response.json().catch(() => null)
     if (body?.pairing) throw new PairingRequired('Sign in again.')
+    if (typeof body?.error !== 'string') throw new GatewayExpired('Sign in again.')
     throw Error('Sign in again.')
   }
-  const result = await response.json()
-  if (!response.ok) throw Error(result.error || 'Check your connection and try again.')
+  const result = await response.json().catch(lost)
+  // Worker messages use the shared name. The build renames only the second one.
+  if (!response.ok)
+    throw Error(result.error?.replace(/\bRGO[S]\b/g, 'RGOS') || 'Check your connection and try again.')
   return result
 }
 export function failure(error: unknown) {
   return error instanceof Error ? error.message : 'Please try again.'
+}
+
+// A snapshot may arrive before Send returns. Another tab can post the
+// same caption (or no caption) with a different set of uploads.
+export function matchesPending(message: Message, draft: Draft) {
+  const files = draft.files ?? []
+  const attached = message.attachments ?? []
+  return (
+    message.id !== draft.after &&
+    message.text.trim() === draft.text.trim() &&
+    message.context?.[0] === draft.replyTo &&
+    JSON.stringify(message.quoteRange) === JSON.stringify(draft.quoteRange) &&
+    attached.length === files.length &&
+    files.every((item, i) => item.uploadedFor === draft.outgoing?.id && item.uploaded?.id === attached[i].id)
+  )
+}
+
+// Selecting even the same search hit again creates a new focus object.
+export function followSend(from: MessageFocus | undefined, focus: MessageFocus | undefined, following: boolean) {
+  return !__BRANDED__ || (from === focus && (!!focus || following))
 }
 
 // Every read lists all bots, chats and accounts, even when one message changed.
@@ -299,15 +351,26 @@ export function mergeSnapshot(
     next = { ...next, providers }
   }
   next = settle(previous, next)
+  // RGOS stores both halves of a private exchange in the recipient’s
+  // chat. Use the worker's explicit routing, never an @ in ordinary text.
+  const direct = new Set(next.threads.filter((thread) => !thread.group).map((thread) => thread.id))
+  if (next.messages.some((m) => !m.between && (m.handoffTo || m.handoffFrom))) {
+    next = { ...next, messages: next.messages.map((m): Message => {
+      if (!m.botId || m.between || !direct.has(m.threadId)) return m
+      if (m.handoffTo) return { ...m, between: [m.botId, m.handoffTo] }
+      if (m.handoffFrom) return { ...m, between: [m.handoffFrom, m.botId] }
+      return m
+    }) }
+  }
   if (!next.delta) return next
   if (!previous) throw Error('Missing initial conversation state.')
   if (!next.skills && previous.skills) next = { ...next, skills: previous.skills }
   if (!next.runs.length && !next.messages.length)
     return { ...next, runs: previous.runs, messages: previous.messages }
   const changed = new Set(next.runs.map((run) => run.id))
-  const current = new Set(next.messages.map((message) => message.id))
+  const keep = new Set(next.messages.map((message) => message.id))
   const messages = new Map(
-    previous.messages.filter((m) => !changed.has(m.runId) || current.has(m.id)).map((m) => [m.id, m]),
+    previous.messages.filter((m) => !changed.has(m.runId) || keep.has(m.id)).map((m) => [m.id, m]),
   )
   const runs = new Map(previous.runs.map((run) => [run.id, run]))
   for (const run of next.runs) runs.set(run.id, run)

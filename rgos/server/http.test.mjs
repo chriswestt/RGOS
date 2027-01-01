@@ -1148,3 +1148,33 @@ test('paired owner sees the same read-only computer for every active bot', async
   for (const path of ['/api/computer','/api/computer/bot'])
     assert.equal((await send(path, {headers:auth,body:{action:'connect'}})).status, 403)
 })
+
+test('owner profile uses authenticated PNGs, keeps changes across reads and rejects stale or unsigned edits', async (t) => {
+  const runtime = createRuntime({ path: ':memory:', availability: async () => ({}) })
+  t.after(() => runtime.close())
+  let updates = 0
+  const { send, login } = await setup(t, { ...remote, runtime, changed: () => updates++ })
+  const auth = await login()
+  const headers = { ...auth, 'x-csrf-token': (await send('/api/state', { headers: auth })).json.csrf }
+  const save = (body) => send('/api/owner', { body, headers })
+  const body = { name: 'Sample Owner', expected: null, pixels: Buffer.alloc(256 * 256 * 3, 100).toString('base64') }
+  assert.equal((await send('/api/owner', { headers: auth, body: { name: 'Invalid' } })).status, 403)
+  assert.equal((await save({ ...body, pixels: 'https://example.org/test.png' })).status, 400)
+  assert.equal((await save({ ...body, name: '  ' })).status, 400)
+  const { owner } = (await save(body)).json
+  assert.equal(owner.name, body.name)
+  assert.equal((await send(owner.photo)).status, 401)
+  const photo = await send(owner.photo, { headers: auth })
+  assert.equal(photo.headers['content-type'], 'image/png')
+  assert.equal(photo.data.readUInt32BE(16), 256)
+  assert.equal(photo.data.readUInt32BE(20), 256)
+  assert.deepEqual((await send('/api/state', { headers: auth })).json.owner, owner)
+  assert.equal((await save({ expected: null, name: 'Stale' })).status, 400)
+  const next = (await save({ expected: owner.version, name: 'New name' })).json.owner
+  assert.equal(next.name, 'New name')
+  assert.deepEqual((await send(next.photo, { headers: auth })).data, photo.data)
+  const removed = await save({ expected: next.version, pixels: null })
+  assert.equal(removed.json.owner.photo, undefined)
+  assert.equal((await send(next.photo, { headers: auth })).status, 404)
+  assert.equal(updates, 3)
+})

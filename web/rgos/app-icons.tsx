@@ -21,9 +21,11 @@ import {
   Sheet,
   Video,
 } from 'lucide-react'
+import { LogoTile } from './brand/app-icons'
 import './app-icons.css'
 
-// Keep third-party images and account metadata out of the client.
+// These drawings stand in until this server has the app's own logo. The page
+// never loads a picture from anywhere else.
 const icons: [RegExp, LucideIcon, string][] = [
   [/^googlemeet$/, Video, 'green'],
   [/^zoom$/, Video, 'blue'],
@@ -46,8 +48,10 @@ const icons: [RegExp, LucideIcon, string][] = [
   [/slack|teams|discord/, MessageSquare, 'green'],
   [/git/, GitBranch, 'gray'],
 ]
+declare const __BRANDED__: boolean
 export function AppTile({ slug }: { slug: string }) {
   const [, Icon = Blocks, color = 'purple'] = icons.find(([match]) => match.test(slug)) || []
+  if (__BRANDED__ && /^[a-z0-9_-]+$/.test(slug)) return <LogoTile key={slug} slug={slug} color={color} Icon={Icon} />
   return (
     <span aria-hidden="true" className={'ca-app-icon ' + color}>
       <Icon size={22} />

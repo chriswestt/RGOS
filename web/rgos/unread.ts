@@ -1,5 +1,7 @@
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Run, Snapshot } from './client'
+
+declare const __BRANDED__: boolean
 
 // The run order is append-only, including across incremental snapshots. Track
 // the last observed ID plus unresolved tasks, since an old pause can be resumed
@@ -53,12 +55,28 @@ function bounded(ids: string[], byId: Map<string, Run>) {
   return ids.filter((id) => kept.has(id))
 }
 
-function observe(
+export function observe(
   previous: RecordIds | null,
   runs: Run[],
   filesOnly: Set<string>,
   byId: Map<string, Run>,
+  before?: Run[],
 ): RecordIds {
+  // Deleting a bot removes its direct runs. Only move a missing cursor
+  // back when this tab actually saw it before the deletion.
+  if (
+    __BRANDED__ &&
+    previous?.through &&
+    before?.at(-1)?.id === previous.through &&
+    (!byId.has(previous.through) || (previous.first && !byId.has(previous.first)))
+  ) {
+    previous = {
+      ...previous,
+      first: null,
+      through: before.findLast((run) => byId.has(run.id))?.id ?? null,
+      unread: previous.unread.filter((id) => byId.has(id)),
+    }
+  }
   if (previous?.first && runs.length && runs[0].id !== previous.first) previous = null
   const through = previous?.through ? runs.findIndex((r) => r.id === previous?.through) : -1
   // Another tab can be ahead of this snapshot. Never roll back its progress.
@@ -70,6 +88,11 @@ function observe(
     pausedIds: string[] = []
   for (const [index, run] of runs.entries()) {
     const { id, status } = run
+    // A reaction without words is nothing to read.
+    if (run.quiet) {
+      unread.delete(id) // A pause may have been unread when another device resumed.
+      continue
+    }
     if (filesOnly.has(id)) continue
     const added = !!previous && index > through
     if (previous && !added && !tracking.has(id) && !paused.has(id)) continue
@@ -89,6 +112,10 @@ function observe(
     unread: bounded([...unread], byId),
   }
 }
+
+// Marking a chat read from the list, without opening it.
+const read = 'rgos:thread-read'
+export const markThreadRead = (id: string) => window.dispatchEvent(new CustomEvent(read, { detail: id }))
 
 function createTracker() {
   let saved: RecordIds | null = null
@@ -141,14 +168,32 @@ function createTracker() {
 export function useUnread(state: Snapshot, selected?: string): ReadonlySet<string> {
   const [tracker] = useState(createTracker)
   const saved = useSyncExternalStore(tracker.subscribe, tracker.snapshot)
+  const before = useRef<Run[]>(undefined)
   const byId = useMemo(() => new Map(state.runs.map((run) => [run.id, run])), [state.runs])
   useLayoutEffect(() => {
     const filesOnly = new Set<string>()
     for (const message of state.messages) {
       if (!message.botId && !message.text && message.attachments?.length) filesOnly.add(message.runId)
     }
-    tracker.update((previous) => observe(previous, state.runs, filesOnly, byId))
+    tracker.update((previous) => observe(previous, state.runs, filesOnly, byId, before.current))
+    before.current = state.runs
   }, [state.messages, state.runs, tracker, byId])
+
+  useEffect(() => {
+    if (!__BRANDED__) return
+    function mark(event: Event) {
+      const { detail } = event as CustomEvent<string>
+      tracker.update(
+        (previous) =>
+          previous && {
+            ...previous,
+            unread: previous.unread.filter((id) => byId.get(id)?.threadId !== detail),
+          },
+      )
+    }
+    window.addEventListener(read, mark)
+    return () => window.removeEventListener(read, mark)
+  }, [byId, tracker])
 
   useLayoutEffect(() => {
     if (!selected || !saved?.unread.length) return
@@ -181,80 +226,4 @@ export function useUnread(state: Snapshot, selected?: string): ReadonlySet<strin
     }
     return unread
   }, [byId, saved])
-}
-
-// A bot that asks a teammate for work leaves a message in the teammate's own
-// chat, while the run belongs to the chat where the owner asked. Keep the time
-// of the last such message seen in each chat, starting with everything so far.
-const seenKey = 'rgos.unread.teammates.v1'
-type Seen = Record<string, number>
-function decodeSeen(raw: string | null): Seen | null {
-  if (!raw || raw.length > 70000) return null
-  try {
-    const data = JSON.parse(raw)
-    if (data && typeof data === 'object' && Number.isFinite(data.from) && Object.values(data).every(Number.isFinite))
-      return data
-  } catch {
-    // Start again from the current messages.
-  }
-  return null
-}
-let fallback: string | null = null
-let stored = true
-function rawSeen() {
-  if (!stored) return fallback
-  try {
-    return localStorage.getItem(seenKey)
-  } catch {
-    stored = false
-    return fallback
-  }
-}
-const seenListeners = new Set<() => void>()
-function subscribeSeen(listener: () => void) {
-  seenListeners.add(listener)
-  window.addEventListener('storage', listener)
-  return () => {
-    seenListeners.delete(listener)
-    window.removeEventListener('storage', listener)
-  }
-}
-function saveSeen(next: Seen) {
-  fallback = JSON.stringify(next)
-  try {
-    localStorage.setItem(seenKey, fallback)
-  } catch {
-    stored = false // Full or blocked. Kept for this page only.
-  }
-  seenListeners.forEach((listener) => listener())
-}
-
-export function useTeammateUnread(state: Snapshot, selected?: string): ReadonlySet<string> {
-  const raw = useSyncExternalStore(subscribeSeen, rawSeen)
-  const latest = useMemo(() => {
-    const origin = new Map(state.runs.map((run) => [run.id, run.threadId]))
-    const latest = new Map<string, number>()
-    for (const m of state.messages) {
-      const from = m.handoffTo && origin.get(m.runId)
-      if (from && from !== m.threadId) latest.set(m.threadId, Math.max(latest.get(m.threadId) ?? 0, m.createdAt))
-    }
-    return latest
-  }, [state.messages, state.runs])
-  const ready = state.threads.length > 0
-  useLayoutEffect(() => {
-    function acknowledge() {
-      if (!ready) return
-      const seen = decodeSeen(rawSeen())
-      if (!seen) return saveSeen({ from: Math.max(0, ...latest.values()) })
-      const at = selected && !document.hidden ? latest.get(selected) : undefined
-      if (selected && at && at > (seen[selected] ?? seen.from)) saveSeen({ ...seen, [selected]: at })
-    }
-    acknowledge()
-    document.addEventListener('visibilitychange', acknowledge)
-    return () => document.removeEventListener('visibilitychange', acknowledge)
-  }, [latest, raw, ready, selected])
-  return useMemo(() => {
-    const seen = decodeSeen(raw)
-    return new Set(seen ? [...latest].filter(([id, at]) => at > (seen[id] ?? seen.from)).map(([id]) => id) : [])
-  }, [latest, raw])
 }

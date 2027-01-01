@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { MonitorSmartphone, Smartphone, Undo2 } from 'lucide-react'
 import type { Bot } from './client'
-import { Avatar, botColor } from './marks'
+import { Avatar, storedBotColor } from './marks'
+import { freshCharacter } from './brand/characters'
 import {
   clearAppearance,
   getAvatar,
@@ -12,6 +13,8 @@ import {
   sharedAvatar,
   type BotAvatar,
 } from './preferences'
+
+declare const __BRANDED__: boolean
 
 // Re-encode only the already cropped pixels, never the original file or its
 // metadata. The fixed-size payload leaves room for instructions in /api/action.
@@ -48,7 +51,7 @@ export async function avatarThumbnail(src: string) {
 
 // Both robot and image previews live inside the editor. A collapse or
 // reset would discard the preview and its undo history.
-export function canReplaceAvatar(form: HTMLFormElement | null) {
+export function canReplaceAvatar(form: HTMLElement | null) {
   const preview = form?.querySelector<HTMLButtonElement>('[data-avatar-apply]')
   if (!preview) return true
   preview.focus()
@@ -60,11 +63,12 @@ type Scope = 'device' | 'sync' | 'remove'
 export function useAvatarSync(bot: Bot | undefined, name: string) {
   // Freeze the preview and revision at open. A refresh or another tab changing
   // local preferences must never swap in different pixels after consent.
+  const [fresh] = useState(() => (__BRANDED__ && !bot ? freshCharacter() : undefined))
   const [start] = useState(() => ({
     shared: bot?.appearance,
     local: !!bot && hasLocalAppearance(bot.id),
-    avatar: bot ? getAvatar(bot.id, bot.appearance) : ({ shape: 'Circle' } as BotAvatar),
-    color: bot ? botColor(bot) : undefined,
+    avatar: bot ? getAvatar(bot.id, bot.appearance) : (fresh?.avatar ?? { shape: 'Circle' }) as BotAvatar,
+    color: bot ? storedBotColor(bot) : fresh?.color,
   }))
   const { shared } = start
   const remote = shared && sharedAvatar(shared)
@@ -74,7 +78,7 @@ export function useAvatarSync(bot: Bot | undefined, name: string) {
   const [chosen, setColor] = useState<string>()
   const [revision, reset] = useState(0)
   const avatar = draft ?? start.avatar
-  const color = chosen ?? start.color ?? botColor({ id: 'new', name })
+  const color = chosen ?? start.color ?? storedBotColor({ id: 'new', name })
   const localPhoto = avatar.photo?.startsWith('data:')
   const sync = scope === 'sync'
   const changed = !!draft || !!chosen || scope !== base
@@ -90,7 +94,7 @@ export function useAvatarSync(bot: Bot | undefined, name: string) {
     reset((n) => n + 1)
   }
   async function prepare() {
-    if (!changed) return
+    if (!changed && !fresh) return
     const version = shared?.version ?? null
     if (sync) {
       const same =
@@ -161,7 +165,8 @@ export function useAvatarSync(bot: Bot | undefined, name: string) {
               type="button"
               disabled={disabled}
               onClick={(e) => {
-                if (canReplaceAvatar(e.currentTarget.form)) follow()
+                const scope = e.currentTarget.form ?? (__BRANDED__ ? e.currentTarget.closest<HTMLElement>('.eb-avatar') : null)
+                if (canReplaceAvatar(scope)) follow()
               }}
             >
               <Avatar bot={{ id: bot!.id, name }} appearance={remote} color={shared.color} size={22} />

@@ -22,7 +22,7 @@
   background: var(--hover);
 }
 .question-chip svg:first-child,
-.qa-choice:has(:checked) svg {
+.qa-choice:has(:checked) .lucide-check {
   color: var(--blue);
 }
 .qa-head {
@@ -177,7 +177,7 @@
   flex: none;
 }
 .qa-choice .qa-badge svg,
-.qa-choice:has(:checked) svg {
+.qa-choice:has(:checked) .lucide-check {
   color: var(--qa-color);
 }
 .qa-actions {

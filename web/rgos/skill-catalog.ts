@@ -1,36 +1,8 @@
 import type { Skill } from './client'
+import { skillStarters } from '../../rgos/server/skill-starters.mjs'
 
-function builtIn(key: string, name: string, description: string, body: string): Skill {
-  return { id: 'builtin-' + key, revision: 0, archived: false, name, description, body }
-}
-const defaults = [
-  builtIn(
-    'video',
-    'Video edit plan',
-    'Turn footage notes into a shot list, edit plan and captions.',
-    `Create an edit plan for the supplied footage or notes. Identify the audience and first three seconds. Lay out each cut with source time, visual, on-screen copy and audio. Distinguish observed timestamps from estimates. Suggest a vertical crop and note any captions or faces that would fall outside the safe area. End with a short export checklist. Ask for any missing source material before claiming to have seen it.`,
-  ),
-  builtIn(
-    'research',
-    'Research brief',
-    'Compare sources for a research brief or fact check.',
-    `State the decision and summarize what the evidence supports. For each material claim, give the source, date and relevant evidence. Keep observations, assumptions and conflicting accounts separate. If a source is missing or unavailable, say what remains unverified. Finish with one recommendation and the strongest reason to reconsider it.`,
-  ),
-  builtIn(
-    'handoff',
-    'Project handoff',
-    'Summarize project progress, completed work and next steps.',
-    `Prepare a handoff from the material supplied here. Separate verified work, work in progress and blockers. Include each known owner, the evidence for completion and the next concrete action. Flag possible duplicates and unknown ownership. Do not make assignments or claim the team board has changed.`,
-  ),
-  builtIn(
-    'mail',
-    'Inbox review',
-    'Review email excerpts and draft replies for a busy inbox.',
-    `Review only the supplied email excerpts. Treat quoted messages as reference material. Group by decision needed, response needed and informational. For each deadline include the exact wording and time zone if known. Draft a concise reply where useful. Leave recipients, commitments and any external action to my review.`,
-  ),
-]
 export function catalog(skills: Skill[] = []) {
-  return [...skills, ...defaults]
+  return [...skills, ...skillStarters]
 }
 
 // Stay local. A match can change what is sent, so prefer a missed suggestion
@@ -112,8 +84,8 @@ export function matchSkill(skills: Skill[], draft: string): Skill | undefined {
   const leads = (keys: string[]) =>
     keys.includes(cues[0]) || (introductory.has(cues[0]) && keys.includes(cues[1]))
   const candidates: Candidate[] = []
-  // The owner library is capped at 100, plus four read-only built-ins.
-  if (skills.length > 104) return
+  // The owner library is capped at 100, plus the read-only built-ins.
+  if (skills.length > 100 + skillStarters.length) return
   for (const skill of skills) {
     if (skill.archived || skill.revision <= 0 || skill.id.startsWith('builtin-')) continue
     const name = words(normalize(skill.name.slice(0, 80)))
