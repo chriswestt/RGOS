@@ -3754,3 +3754,119 @@ test('where a press lands decides whether the tap is still there', async (t) => 
   const other = { ...next, url: 'https://amazon.evil.example/checkout' }
   assert.equal((await afterTap(t, [first, other], { lands: [other.url] })).paid, 1)
 })
+
+const broke = /This turn broke off partway and is starting again in a new session/
+const cut = () => {
+  throw Object.assign(Error(), { code: 'failed' })
+}
+
+test('a teammate’s turn that breaks off is not started again, and the asking bot hears it', async (t) => {
+  const f = await team(t, { botComputer: computer() })
+  await f.bot('Bea')
+  let heard
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt)) {
+      await run((call) => call('computer_run', { command: 'count' }))
+      cut()
+    }
+    return run(async (call) => {
+      heard = await call('ask_teammate', { teammate: 'Bea', request: 'What is the ad budget?' })
+      return 'Bea could not answer.'
+    })
+  }
+  const runId = await f.ask('Ask Bea about the ad budget.')
+  assert.equal(f.calls.filter((call) => /Private delegated task/.test(call.prompt)).length, 1)
+  assert.equal(f.calls.length, 2)
+  assert.equal(heard.ok, false)
+  assert.match(heard.text, /The teammate could not finish/)
+  assert.equal(f.runtime.taskDetails(runId).status, 'done')
+})
+
+test('a file sent before a turn broke off stays on the reply', async (t) => {
+  const f = await filing(t)
+  f.disk.set('agents/alex/out.txt', Buffer.from('the finished script'))
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'There is your script.'
+    assert.equal((await run((call) => call('file_send', { path: 'agents/alex/out.txt', name: 'script.txt' }))).ok, true)
+    cut()
+  }
+  const runId = await f.ask('Send me the script.')
+  assert.equal(f.calls.length, 2)
+  assert.match(f.calls[1].prompt, broke)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.equal(reply.text, 'There is your script.')
+  assert.deepEqual(reply.attachments.map((file) => file.name), ['script.txt'])
+  assert.equal(String(await f.attachments.read(reply.attachments[0].id)), 'the finished script')
+})
+
+test('a scheduled run that breaks off starts again by itself', async (t) => {
+  let later = 0
+  const f = await team(t, { botComputer: computer(), routineOptions: { now: () => Date.now() + later } })
+  await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+    title: 'Report', prompt: 'Write the report.', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'Report written.'
+    await run((call) => call('computer_run', { command: 'build' }))
+    cut()
+  }
+  later = 16 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  const [scheduled] = (await f.runtime.snapshot()).runs
+  await f.finished(scheduled.id)
+  assert.equal(f.calls.length, 2)
+  assert.match(f.calls[1].prompt, broke)
+  const said = await f.messages(scheduled.id)
+  assert.deepEqual(said.filter((m) => m.botId).map((m) => m.text), ['Report written.'])
+  assert.equal(said.filter((m) => !m.botId).length, 1)
+})
+
+test('the next try is told which steps are done and which failed', async (t) => {
+  const machine = computer()
+  const work = machine.run
+  machine.run = async (input, options) => {
+    if (input.command === 'post') throw Object.assign(Error('The computer did not answer.'), { expose: true })
+    return work(input, options)
+  }
+  const f = await team(t, { botComputer: machine })
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'All done.'
+    await run(async (call) => {
+      assert.equal((await call('computer_run', { command: 'mail', cwd: 'mail' })).ok, true)
+      assert.equal((await call('computer_run', { command: 'post', cwd: 'posts' })).ok, false)
+    })
+    cut()
+  }
+  await f.ask('Mail the list and post it.')
+  const { prompt } = f.calls[1]
+  assert.match(prompt, /Steps that changed something and are done: \["Ran a script in mail"\]\. Never do one of those a second time\./)
+  assert.match(prompt, /Tried and failed, so not done: \["computer_run did not work"\]\./)
+  assert.doesNotMatch(prompt, /Started, with no word on how it ended/)
+})
+
+// What happens today, written down: the tap's keys stay with the first try.
+test('an approved follow-up that breaks off starts again without the approval', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  f.play = async ({ run }) => (await run((call) => call(...askToPay)), 'Card.')
+  const first = await f.ask('pay the hosting')
+  let tries = 0
+  let paid
+  f.play = async ({ run }) => {
+    if (++tries === 1) {
+      await run((call) => call('team_list'))
+      cut()
+    }
+    paid = await run((call) => call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }))
+    return 'Looked.'
+  }
+  await approve(f, first)
+  assert.equal(tries, 2)
+  const { prompt } = f.calls.at(-1)
+  assert.match(prompt, broke)
+  assert.doesNotMatch(prompt, /The owner approved this request of yours|you may use these keys/)
+  assert.equal(paid.ok, false)
+  assert.match(paid.text, /need the owner’s approval first/)
+  assert.deepEqual(machine.ran, [])
+})
