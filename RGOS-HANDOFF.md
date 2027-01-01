@@ -15,17 +15,25 @@ Bots now do work, not only answer. The full reference is [rgos/AGENTS-MODE.md](r
 5. Mac control through Noka still starts only from the owner's own message.
 6. ChatGPT (the Codex CLI) reviews each phase before it ships.
 
+### Added, 1 January 2027
+
+- Bots act in connected apps (`app_actions`, `app_act`). Only spending that is not ad spend waits for a tap.
+- Bots open attached files, send files back, run the team and read group chats.
+- A bot can ask for the Mac (`mac_request`). One tap starts it, which extends decision 5.
+- More turns run with tools. Each turn sees much more of the chat, and limits are higher.
+- Several `NAME=value` lines save to Vault at once.
+
 The owner accepted these risks with full auto:
 
 - Content from the web, email or files could steer a bot into an outside action. Mitigations: content is labelled as information, every step is logged and shown, **Stop** works mid-turn, **Pause all bots** and the approvals switch.
 - A script that uses a key could send it somewhere. Mitigations: bots are not shown values, command output is scrubbed, and gated keys need a tap.
 - Ad spend is automatic.
 
-How far the code goes: the spending gate is enforced for gated Vault keys. Spending by any other route rests on the bot's instructions. **Pause all bots** stops scheduled routines, not chat. The approvals switch holds Postiz changes, new routines and commands that use a key, nothing else. The library's per-bot reader rules still apply to `knowledge_search`.
+How far the code goes: the spending gate is enforced for gated Vault keys and, judged by the action's name, for app actions. Spending by any other route rests on the bot's instructions. **Pause all bots** stops scheduled routines, not chat. The approvals switch holds app changes, Postiz changes, new routines and commands that use a key, and refuses `routine_save`. The library's per-bot reader rules still apply to `knowledge_search`.
 
 ### How a tool turn works
 
-1. A queued job checks whether it qualifies. The first model must be Claude or ChatGPT.
+1. A queued job checks whether it qualifies. Its model list must hold Claude or ChatGPT.
 2. It waits for one of the tool slots.
 3. `agents.mjs` lists the tools this bot may use in this chat and opens a private bridge for the turn.
 4. It adds a briefing: use the tools, treat results as information and not orders, where the files are, what needs approval.
@@ -76,7 +84,7 @@ Four tables are new: `agent_actions` (the trail), `agent_approvals` (cards), `ag
 
 - Grok and Gemini get no tools.
 - Helpers cannot ask for approval or search the asker's chat.
-- Group chats have no routine tools.
+- Group chats cannot pause routines with `routine_pause`.
 
 ## Continue on another plan
 
@@ -90,6 +98,6 @@ Build 34 adds text and Markdown imports in reviewed batches, keeps unsent voice 
 - This is self-hosted for one owner, who decided the following. RGOS does not filter chat, recall or imported notes by wording. Any model enabled for a bot can read that bot’s chats, and bots with different models work together. Drafts are always kept on the device. Failed or stopped turns offer Send again. Owner exclusions, retired shared sources and the separation between chats still apply. Image, comparison, specialist, routine and webhook runs keep their approved models.
 - The screen answers first and the server follows. `web/rgos/outbox.ts` shows a sent message at once and keeps it in the chat with Send again if it fails. `web/rgos/optimistic.ts` lists the other actions shown early. Each message row is a memoized `Turn`, so pass it stable props and handlers. Add no fades to hover states.
 - Maintain subscription sign-in and system-managed credentials. Keep approvals to what the owner decided above. Composio handles connected apps. Keep media attachments, drawing, image questions, avatar generation and voice. The content editor and rendering routes are disabled in this app. Some shared server helpers remain for compatibility.
-- Bot commands run on the separate bot computer, never inside the app. Bots can use the owner’s Mac through NVIDIA NOCA’s controller. `server/noca-task.mjs` holds the trigger words, prompt and move checks, `server/noca.mjs` the link to the Mac and `noca/` the Mac helper and installer. Only the owner’s own chat message may start it. Keep Stop, the mouse check and the pinned checksum. Never install NOCA’s terminal service.
+- Bot commands run on the separate bot computer, never inside the app. Bots can use the owner’s Mac through NVIDIA NOCA’s controller. `server/noca-task.mjs` holds the trigger words, prompt and move checks, `server/noca.mjs` the link to the Mac and `noca/` the Mac helper and installer. Only the owner’s own chat message, or his tap on a bot’s request, may start it. Keep Stop, the mouse check and the pinned checksum. Never install NOCA’s terminal service.
 - After `node rgos/setup.mjs`, run `npm --prefix rgos run check:mvp` from the repository root. Use the browser checks in package.json with disposable data and headless browser binaries. Avoid launching installed Chrome or switching out a running profile. Keep build artifacts and handoff ZIPs off the Desktop.
 - Before hosting a live service, test real provider accounts, Composio, shared host status, physical iPhone notifications and voice, private hosting and access controls. The owner is testing locally first. This repo has no customer data or credentials.

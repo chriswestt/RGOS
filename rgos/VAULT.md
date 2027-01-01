@@ -13,7 +13,9 @@ Click **Save to vault**. Ask any bot “What’s in the vault?” to see availab
 
 Paste API keys straight into any chat and press **Send**. RGOS saves each one to Vault before the message is stored, then replaces it with its name, for example `[POSTIZ_API_KEY saved in Vault]`. The bot sees that name, never the value. RGOS takes the name from `NAME=value`, from a known key format or from your wording, such as “connect to Postiz, here’s my key”. If it cannot tell, it saves `API_KEY` and the bot asks which service it is for. You can paste several at once. A new key for a name already in use replaces the old one. Multi-line private key files do not fit; add those in Vault.
 
-The name in front is optional. When a bot asked for `TWENTY_API_KEY=the key` and you paste only the key, it is saved as `TWENTY_API_KEY`. A bare key never replaces a saved one: to replace, write the name out. Bots can also save a key they created or found (`secret_save`), and any bot can read your chat with any other bot, so a key given to one is there for all.
+Paste several `NAME=value` lines at once, such as from an `.env` file, and they are all saved. The message box keeps "Saved to Vault: …" with the names, along with any plain sentences of yours. Nothing is sent until you press **Send**.
+
+The name in front is optional. When a bot asked for `TWENTY_API_KEY=the key` and you paste only the key, it is saved as `TWENTY_API_KEY`. If you paste a bare key after a bot asked for one name, the Vault box can open with that name already filled in. A bare key pasted in chat never replaces a saved one: to replace, write the name out. Bots can also save a key they created or found (`secret_save`). A bot replaces a saved key only when your own message names it and says to replace, update, rotate or change it. And any bot can read your chat with any other bot, so a key given to one is there for all.
 
 Detection cannot recognize every secret. An unlabeled password looks like ordinary text. Files, imported notes and old messages may contain unfiltered values. Rotate a credential at its provider if it reached a model or transcript.
 
