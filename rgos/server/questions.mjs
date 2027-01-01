@@ -221,10 +221,12 @@ export function createQuestions(db, check) {
   const clear = db.prepare('DELETE FROM question_turns WHERE messageId=? AND remind=1')
   const forget = db.prepare('DELETE FROM question_turns WHERE runId=?')
   const remind = db.prepare('UPDATE question_turns SET remind=1 WHERE runId=?')
-  const working = db.prepare(`SELECT t.runId FROM question_turns t JOIN runs r ON r.id=t.runId
-    WHERE t.messageId=? AND t.runId<>? AND r.status='working'`)
-  // Replies that were running when the owner answered their card with a tap.
-  const halted = new Set()
+  // A reply he typed while a card was open, still running or paused when he tapped the card.
+  // It keeps its tie to the card, so it is known after a restart too.
+  const overtake = db.prepare(`UPDATE question_turns SET remind=2 WHERE messageId=? AND runId<>?
+    AND runId IN (SELECT id FROM runs WHERE status IN ('working','paused'))`)
+  const tied = db.prepare(`SELECT q.answeredBy FROM question_turns t JOIN chat_questions q ON q.messageId=t.messageId
+    WHERE t.runId=?`)
   return {
     // Pin the exact card before this owner turn can be queued. Never let a
     // later question, a routine or an imported reference answer it instead.
@@ -286,7 +288,8 @@ export function createQuestions(db, check) {
     // His typed reply is about to start real work, so it has answered the card and a
     // later tap is refused. If he tapped first, that answer wins and this reply must not act.
     close(job, record) {
-      if (halted.has(job.runId)) return false
+      const answered = tied.get(job.runId)?.answeredBy
+      if (answered && answered !== job.runId) return false
       const card = job.pendingQuestion
       if (!card || card.direct) return true
       const by = find.get(card.id)?.answeredBy
@@ -342,7 +345,7 @@ export function createQuestions(db, check) {
         check(event.type !== 'duplicate', 'Request ID already used.')
         // A reply he typed while this card was open may still be running. The tap is
         // the answer now, so that reply must not also act on the request.
-        for (const { runId } of working.all(p.messageId, event.runId)) halted.add(runId)
+        overtake.run(p.messageId, event.runId)
         mark.run(event.runId, p.messageId)
         clear.run(p.messageId)
         record({ runId: row.runId })

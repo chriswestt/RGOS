@@ -8,12 +8,17 @@ export function veiler(vault) {
   return (text, secrets = sorted()) => {
     if (typeof text !== 'string' || !text) return text
     for (const { variable, value } of secrets) {
-      if (typeof value !== 'string' || value.length < 6 || !text.includes(value)) continue
+      if (typeof value !== 'string' || value.length < 6) continue
       const name = '[' + variable + ' saved in Vault]'
-      text =
-        value.length >= 8
-          ? text.replaceAll(value, name)
-          : text.replace(new RegExp('(?<![A-Za-z0-9])' + escaped(value) + '(?![A-Za-z0-9])', 'g'), () => name)
+      // Inside JSON a quote or a backslash in the value is written differently.
+      const inJson = JSON.stringify(value).slice(1, -1)
+      for (const form of inJson === value ? [value] : [value, inJson]) {
+        if (!text.includes(form)) continue
+        text =
+          value.length >= 8
+            ? text.replaceAll(form, name)
+            : text.replace(new RegExp('(?<![A-Za-z0-9])' + escaped(form) + '(?![A-Za-z0-9])', 'g'), () => name)
+      }
     }
     return text
   }

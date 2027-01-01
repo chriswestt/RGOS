@@ -48,6 +48,42 @@ export function deletes(text, names) {
   return found
 }
 
+// Does the owner's message order switching on this bot's routine? Leans shut the
+// same way: the sentence must be that order, naming the bot, the routine by its
+// title, or all routines. "Don't turn on Sales", a question or a bare mention is no.
+const on = new RegExp(
+  `^${lead}(${request})${lead}(?:(?:turn|switch) (?:back )?on|resume|restart|start|enable|unpause|activate|reactivate|re-enable) (.+?)${tail}$`,
+)
+const onAfter = new RegExp(`^${lead}(${request})${lead}(?:turn|switch) (.+?) (?:back )?on${tail}$`)
+const all = /^(?:all|every|each)(?: of)?(?: the| my| our)? routines?$/
+export function switchesOn(text, bot, title, names) {
+  if (typeof text !== 'string' || text.length > longest) return false
+  let clean = text
+    .replace(/[’‘]/g, "'")
+    .replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|"[^"]*"|«[^»]*»/g, ' quoted ')
+    .replace(/^[ \t]*>[^\n]*/gm, ' quoted ')
+    .replace(/[§¤]/g, ' ')
+    .toLowerCase()
+  if (/["“”`«»]/.test(clean)) return false
+  clean = clean.replace(swearing, '').replace(/[ \t]+/g, ' ')
+  const named = String(title ?? '').trim().toLowerCase()
+  if (named.length >= 3) clean = clean.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(named)}(?![\\p{L}\\p{N}])`, 'gu'), '¤')
+  const mine = names.indexOf(bot)
+  for (const [name, i] of names.map((name, i) => [name.toLowerCase(), i]).sort((a, b) => b[0].length - a[0].length))
+    clean = clean.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(name)}(?![\\p{L}\\p{N}])`, 'gu'), `§${i}§`)
+  if (doubt.test(clean)) return false
+  const own = `(?:the |my |our )?§${mine}§(?:'s|')?`
+  const what = new RegExp(`^(?:${own}(?: [a-z0-9¤-]+){0,4}|(?:the |my |our )?(?:${own} )?¤(?: routine| schedule| check)?)$`)
+  for (const [sentence, end] of clean.matchAll(/[^.!?;\n]+([.!?;]*)/g)) {
+    const words = sentence.slice(0, sentence.length - end.length).trim().replace(/^(?:@§\d+§[,:]? |§\d+§ ?[,:] ?)/, '')
+    const match = on.exec(words) ?? onAfter.exec(words)
+    if (!match || (end.includes('?') && !match[1])) continue
+    const object = match[2].trim()
+    if (all.test(object) || what.test(object)) return true
+  }
+  return false
+}
+
 const weekdays = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ')
 
 // A routine from routines.list(), in words.

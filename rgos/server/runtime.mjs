@@ -398,11 +398,11 @@ export function createRuntime({
     attachments,
     mac: computerLink,
     // A reply that starts to act has answered its question card.
-    onAct(job) {
-      if (!questions.close(job, transcript.record)) return false
+    onAct: (job) => questions.close(job, transcript.record),
+    // The bot has sent or posted something for the owner: a card it asked before that is over.
+    onReach(job) {
       if (!job.parent && !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId))
         questions.supersede(job, transcript.record)
-      return true
     },
     secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
     // A teammate asked in the middle of a turn stops when that turn is gone.
@@ -994,7 +994,7 @@ export function createRuntime({
         task: job.task,
         bot,
         history: history.slice(-12),
-        quoted: quoted && passage(quoted.text, passages.get(quoted.ownerId)),
+        quoted: quoted && veil(passage(quoted.text, passages.get(quoted.ownerId))),
         session,
         signal,
         secret: containsSecret,
@@ -1223,7 +1223,8 @@ export function createRuntime({
         if (!order.includes(job.preferred)) job.preferred = order[0]
         job.agent = session.briefing
       }
-      const prompt = job.computer ? undefined : promptFor(job, bot, roster, recall)
+      // Whatever path a part took into it, a saved key shows only as its name.
+      const prompt = job.computer ? undefined : veil(promptFor(job, bot, roster, recall))
       if (!job.computer) progress(phase)
       // Only chat tasks whose visible answer is the first JSON text field.
       // Image reviews and editor protocols retain their stricter validators.

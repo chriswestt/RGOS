@@ -2,7 +2,7 @@
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
 import { handedTo } from './handover.mjs'
-import { deletes, when } from './bot-orders.mjs'
+import { deletes, switchesOn, when } from './bot-orders.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { askedIn, findSecrets } from './secret-text.mjs'
 import { veiler } from './veil.mjs'
@@ -81,8 +81,9 @@ export function createAgents({
   attachments,
   // The line to the owner's Mac.
   mac,
-  // Told when a turn starts a step that changes something.
+  // Told when a turn starts a step that changes something, and when something has really left.
   onAct,
+  onReach,
   // True for text that carries a key or a setting the Vault would save.
   secretLike = () => false,
   // Ends a teammate's unfinished turn when the bot that asked is gone.
@@ -704,12 +705,12 @@ export function createAgents({
       // Switching on makes that bot work. For a teammate's routine that is his call:
       // his own message must name the teammate or the routine, or say all routines.
       if (on && r.bot.id !== ctx.bot.id) {
-        const said = !ctx.job.parent && !ctx.job.boardTask && ctx.job.task !== tapped && !routineRun(ctx.job) ? ownText(ctx.job.task).toLowerCase() : ''
-        const title = String(r.title ?? '').trim().toLowerCase()
         const told =
-          said.includes(r.bot.name.trim().toLowerCase()) ||
-          (title.length >= 4 && said.includes(title)) ||
-          /\b(?:all|every|each)\b[^.?!\n]*\broutines?\b|\broutines?\b[^.?!\n]*\ball\b/.test(said)
+          !ctx.job.parent &&
+          !ctx.job.boardTask &&
+          ctx.job.task !== tapped &&
+          !routineRun(ctx.job) &&
+          switchesOn(ownText(ctx.job.task), r.bot.name, r.title, roster().map((b) => b.name))
         if (!told)
           return refused(
             `He has not told you to switch on ${r.bot.name}'s routine in this message. Tell him it is ready and paused. He can say: turn on ${r.bot.name}'s ${named(r.title)}.`,
@@ -1196,7 +1197,10 @@ export function createAgents({
             acted = true
           },
           // Told by a tool at the moment something may really be out, not when it was asked for.
-          reach: () => reach(job.messageId),
+          reach() {
+            reach(job.messageId)
+            onReach?.(job)
+          },
           lend() {
             asks++
             if (!held) return

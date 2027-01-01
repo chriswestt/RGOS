@@ -139,6 +139,9 @@ const EACH = 12000
 const NEWEST = 30000
 // Room every message in the window gets before long ones get more.
 const WHOLE = 2000
+// The newest messages that come first, and the room they may share.
+const LATEST = 4
+const LATEST_ROOM = 40000
 const TRAILS = 16000
 const STEPS = 8
 
@@ -522,13 +525,14 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
           .iterate(job.threadId, start),
       )
 
-    // Newest first. Every message gets room for an ordinary message whole, until
-    // the room runs out: older ones are then left to recall, so a long chat never
-    // shrinks each message to a stub. What is left goes to long messages.
+    // The latest two exchanges come first and share up to half the room, so what
+    // "the second one" points at is there in full. Then, newest first, every older
+    // message gets room for an ordinary message whole until the room runs out:
+    // the rest is left to recall, so a long chat never shrinks each message to a
+    // stub. What is left after that goes to long messages.
     const reserve = Math.min(TRAILS, 6000)
     let remaining = BUDGET - 2 - reserve
-    const items = []
-    for (const [i, row] of rows.entries()) {
+    const items = rows.map((row, i) => {
       const record = { id: row.id, at: new Date(row.createdAt).toISOString(), from: speaker(row.botId) }
       // He pressed Stop: that request is over unless he asks again. Anything else that broke off was not completed.
       const halted = row.run === 'stopped'
@@ -536,20 +540,27 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       const broke = row.botId && (row.status !== 'done' || row.run !== 'done')
       const full = broke ? (row.text + (halted ? ' (stopped by the owner)' : ' (did not finish)')).trim() : row.text
       const cap = i < 2 ? NEWEST : EACH
-      const size = quoted(clip(full, cap))
-      const give = Math.min(size, WHOLE)
-      const cost = JSON.stringify({ ...record, text: '' }).length + 1 + give
-      if (cost > remaining) break
-      remaining -= cost
-      items.push({ record, botId: row.botId, full, cap, size, give })
+      return { record, botId: row.botId, full, cap, size: quoted(clip(full, cap)), give: 0, head: JSON.stringify({ ...record, text: '' }).length + 1 }
+    })
+    const latest = items.slice(0, LATEST)
+    for (const item of latest) remaining -= item.head
+    const share = Math.max(0, Math.min(LATEST_ROOM, remaining))
+    remaining -= share - pour(latest, share)
+    let kept = latest.length
+    for (const item of items.slice(LATEST)) {
+      const give = Math.min(item.size, WHOLE)
+      if (item.head + give > remaining) break
+      remaining -= item.head + give
+      item.give = give
+      kept++
     }
-    // The newest two share first, then the others, newest first.
-    remaining = pour(items.slice(0, 2), remaining)
-    for (const item of items.slice(2)) {
+    items.length = kept
+    for (const item of items.slice(LATEST)) {
       const more = Math.min(item.size - item.give, remaining)
       item.give += more
       remaining -= more
     }
+    remaining = pour(latest, remaining)
     remaining += reserve
     let trails = Math.min(remaining, TRAILS)
     for (const item of items) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deletes, when } from './bot-orders.mjs'
+import { switchesOn, deletes, when } from './bot-orders.mjs'
 
 const names = ['CEO', 'HH', 'Sales', 'Finance & Legal', 'Engineer', 'Engineer 2']
 const found = (text) => [...deletes(text, names)].sort()
@@ -61,4 +61,40 @@ test('a schedule is said in words', () => {
   assert.equal(when({ ...base, frequency: 'once', date: '2027-01-02' }), 'Once on 2027-01-02 at 08:00 (UTC)')
   assert.equal(when({ ...base, frequency: 'cron', cron: '0 8 1 * *' }), 'Cron 0 8 1 * * (UTC)')
   assert.match(when({ ...base, frequency: 'cron', cron: '0 8 * * *' }), /^Every day at .*\(UTC\)$/)
+})
+
+test('a teammate’s routine is switched on only by an order that names it', () => {
+  const names = ['CEO', 'Sales', 'EVA', 'Media Buyer', 'Rachel']
+  const on = (text, bot = 'Sales', title = 'Outreach') => switchesOn(text, bot, title, names)
+  for (const text of [
+    'Turn on Sales’s Outreach routine.',
+    "turn on Sales's Outreach",
+    'Switch the Outreach routine back on',
+    'turn Sales back on please',
+    'Resume the Sales routines',
+    'Can you turn on all the routines?',
+    'ok just fucking turn on every routine',
+    'CEO, enable Sales’s morning check now',
+  ])
+    assert.equal(on(text), true, text)
+  for (const text of [
+    'Do not turn on the Sales routine.',
+    "Don't turn on all routines.",
+    'Are all the routines off?',
+    'How did Sales do last week?',
+    'Check every box on the routine form.',
+    'Which is the best evaluation method?',
+    'Turn on Sales’s routine if the numbers are good.',
+    'Should I turn on the Sales routine?',
+    'He said: "turn on the Sales routine"',
+    'Turn on the lights.',
+    'Turn on Rachel’s inbox routine.',
+    'What is on today?',
+    '',
+  ])
+    assert.equal(on(text), false, text)
+  // Each bot by its own name, and the longer name first.
+  assert.equal(on('Turn on Media Buyer’s ads check', 'Media Buyer', 'Ads read'), true)
+  assert.equal(on('Which is the best evaluation method?', 'EVA', 'Daily plan'), false)
+  assert.equal(on('turn on the daily plan', 'EVA', 'Daily plan'), true)
 })

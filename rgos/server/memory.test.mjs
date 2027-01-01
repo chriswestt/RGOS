@@ -555,3 +555,19 @@ test('recent messages stay whole in a long chat, and a stopped request is marked
   assert.match(asked.note, /He stopped this request himself\. Do not carry it out/)
   assert.equal(answer.text, 'Stopped. (stopped by the owner)')
 })
+
+test('the latest exchange is in view whole even when the chat is busy', (t) => {
+  const { put, recent } = window(t)
+  for (let i = 0; i < 60; i++) put('Note ' + i + '. ' + 'word '.repeat(390), i % 2 ? { bot: 'bot' } : {})
+  const reply = 'Three options. ' + 'a '.repeat(1200) + 'OPTION-2: post on Friday. ' + 'b '.repeat(1300)
+  put(reply, { bot: 'bot' })
+  put('do the second one')
+  const rows = recent()
+  assert.ok(JSON.stringify(rows).length <= 80000)
+  assert.equal(rows.at(-1).text, 'do the second one')
+  assert.equal(rows.at(-2).text, reply)
+  assert.equal(rows.at(-2).clipped, undefined)
+  // Older messages of ordinary length are still whole, and the oldest are left to recall.
+  assert.ok(rows.length > 20 && rows.length < 62)
+  assert.ok(rows.slice(0, -2).every((row) => !row.clipped))
+})
