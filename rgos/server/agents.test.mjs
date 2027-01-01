@@ -3029,7 +3029,7 @@ test('a saved login types on its own site only, and its value shows nowhere', as
   web.url = 'https://www.amazon.com/ap/signin'
   const vault = realVault(t)
   const save = (input) => vault.action({ action: 'save', ...input }, () => true)
-  await save({ kind: 'login', label: 'Amazon login', fields: { site: 'amazon.com', username: 'chris@example.com' }, value: PASSWORD })
+  await save({ kind: 'login', label: 'Amazon login', fields: { site: 'amazon.com', username: 'owner@example.com' }, value: PASSWORD })
   const f = await team(t, { botBrowser: web.botBrowser, vault })
   let got
   const type = (secret) => ['browser_type', { ref: 'e3', secret }]
@@ -3040,7 +3040,7 @@ test('a saved login types on its own site only, and its value shows nowhere', as
     return 'Signed in.'
   }
   const runId = await f.ask('sign in to amazon')
-  assert.match(got[0].text, /"site":"amazon\.com","username":"chris@example\.com"/)
+  assert.match(got[0].text, /"site":"amazon\.com","username":"owner@example\.com"/)
   assert.equal(got[1].ok, true)
   assert.match(got[1].text, /You typed \[the saved value\]/)
   assert.equal(got[2].ok, false)
