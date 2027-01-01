@@ -205,3 +205,51 @@
     min-height: 36px;
   }
 }
+
+/* When the software keyboard is open, reserve room for the quote, an
+   attachment and the controls before allowing the draft to grow. */
+:root[data-keyboard] .chat .send-area {
+  max-height: calc(100% - var(--head-height));
+  padding-bottom: 4px;
+}
+:root[data-keyboard] .send-area .dr-saved[data-confirmed] {
+  display: none;
+}
+:root[data-keyboard] .chat .send-area .composer textarea {
+  max-height: clamp(32px, calc(var(--visible-height) - var(--head-height) - 170px), 16dvh);
+}
+/* In landscape the keyboard can leave less room than the header and
+   composer together. Keep the current draft and file controls accessible. */
+:root[data-keyboard='short'] .chat {
+  --head-height: env(safe-area-inset-top);
+}
+:root[data-keyboard='short'] .chat-head,
+:root[data-keyboard='short'] .send-area > .jump {
+  display: none;
+}
+:root[data-keyboard] .stream {
+  padding-block: var(--head-height) 0;
+}
+@container (min-width: 420px) {
+  :root[data-keyboard='short'] .chat .send-area .composer textarea {
+    order: 0;
+    flex: 1;
+    width: auto;
+  }
+}
+@container (min-width: 420px) {
+  :root[data-keyboard='short'] .file-queue:not(.batch-queue) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-block: 2px;
+  }
+  :root[data-keyboard='short'] .file-queue:not(.batch-queue) > div {
+    min-width: 0;
+    flex: 1;
+  }
+  :root[data-keyboard='short'] .file-queue:not(.batch-queue) > p {
+    max-width: 42%;
+    margin: 0;
+  }
+}

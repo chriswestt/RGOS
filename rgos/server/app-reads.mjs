@@ -285,7 +285,7 @@ export async function readApp(slug, query, get) {
   if (slug === 'trello') return trello(query, get)
   if (slug === 'gmail') {
     const base = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
-    const page = await get(getUrl(base, { maxResults: '5', q: query || 'in:inbox', fields: 'messages(id)' }))
+    const page = await get(getUrl(base, { maxResults: '5', q: query || 'in:inbox', fields: 'messages(id),resultSizeEstimate' }))
     const items = []
     for (const { id } of (page.messages || []).slice(0, 5)) {
       if (typeof id !== 'string' || !validId(id)) throw Error()
