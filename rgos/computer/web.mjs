@@ -438,6 +438,26 @@ function inPage(first, second) {
     return (!!box[SECRET] && value !== '') || options.typed.some((secret) => secret.length >= 4 && value.includes(secret))
   }
 
+  // Resolves once nothing in the document has changed for a moment.
+  if (options.mode === 'quiet')
+    return new Promise((done) => {
+      let timer
+      const finish = () => {
+        observer.disconnect()
+        clearTimeout(timer)
+        clearTimeout(limit)
+        done()
+      }
+      const restart = () => {
+        clearTimeout(timer)
+        timer = setTimeout(finish, options.still)
+      }
+      const observer = new MutationObserver(restart)
+      const limit = setTimeout(finish, options.most)
+      observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+      restart()
+    })
+
   // Blurred, and marked so the screenshot also paints over it.
   const blur = (el) => {
     if (el.hasAttribute('data-rgos-hidden')) return 0
@@ -682,6 +702,8 @@ export function createWeb({
   chromium, profile, downloads, launch = {}, gate = addressGate(),
   // `plainHttp` (host:port) may take a saved value without https, for the local test server only.
   plainHttp = [], maxDownload = MAX_FILE,
+  // How long a page may go on changing after a press before it is read as it is.
+  settleMs = 5000,
   maxTabs = 4, idleMs = 30 * 60_000, actionMs = 10_000, loadMs = 30_000, callMs = 70_000, downloadMs = 120_000,
 } = {}) {
   const tabs = new Map() // bot id → its tab, kept after the tab closes so refs are never numbered twice
@@ -692,6 +714,7 @@ export function createWeb({
   let closing = Promise.resolve()
   let used = 0
   let downloading = Promise.resolve() // one download at a time, so its size can be watched
+  let turn = Promise.resolve() // one tab at a time is in front, taking input
 
   const isOpen = (tab) => tab.pages.length > 0 || tab.opening
   const current = (tab) => tab.pages.at(-1)
@@ -787,6 +810,7 @@ export function createWeb({
       const tab = tabOf(page)
       if (!tab) return
       if (request.isNavigationRequest()) tab.loading.add(request)
+      else if (['fetch', 'xhr'].includes(request.resourceType())) tab.fetching.add(request)
       // A redirected page or inner frame could be read, so the whole page is dropped.
       if (!request.redirectedFrom() || !request.isNavigationRequest()) return
       const judged = gate(request.url()).then((ok) => {
@@ -798,7 +822,10 @@ export function createWeb({
       tab.judging.push(judged)
     })
     const settled = (request) => {
-      for (const tab of tabs.values()) tab.loading.delete(request)
+      for (const tab of tabs.values()) {
+        tab.loading.delete(request)
+        tab.fetching.delete(request)
+      }
     }
     context.on('requestfinished', settled)
     context.on('requestfailed', settled)
@@ -847,6 +874,7 @@ export function createWeb({
     tab.refused = false
     tab.judging = []
     tab.loading.clear()
+    tab.fetching.clear()
   }
 
   async function drop(tab) {
@@ -915,7 +943,7 @@ export function createWeb({
     if (typeof bot !== 'string' || !bot || bot.length > 200) throw new Refuse('Say which bot this is.')
     let tab = tabs.get(bot)
     if (!tab)
-      tabs.set(bot, (tab = { pages: [], chain: Promise.resolve(), busy: 0, used: 0, counter: 0, notices: [], secretFields: [], judging: [], loading: new Set() }))
+      tabs.set(bot, (tab = { pages: [], chain: Promise.resolve(), busy: 0, used: 0, counter: 0, notices: [], secretFields: [], judging: [], loading: new Set(), fetching: new Set() }))
     tab.busy++
     clearTimeout(tab.idle)
     const result = tab.chain.then(async () => {
@@ -954,6 +982,36 @@ export function createWeb({
     const page = current(tab)
     if (!page) throw new Refuse(NO_PAGE)
     return page
+  }
+
+  // Chromium can drop clicks and keys on a tab that is not the one in front, and says nothing:
+  // the press "works" and the page never hears of it. So each one brings its tab forward, and no
+  // other tab may do so until it is done.
+  function inFront(page, work) {
+    const result = turn.then(async () => {
+      await page.bringToFront()
+      return work()
+    })
+    // A page that hangs does not hold the others up for ever.
+    turn = Promise.race([result.catch(() => {}), sleep(actionMs + 5000, undefined, { ref: false })])
+    return result
+  }
+
+  // After a press: until what it started has arrived and the page has stopped changing.
+  async function afterPress(tab) {
+    const end = Date.now() + settleMs
+    do {
+      await settle(tab)
+      const page = current(tab)
+      if (!page) return
+      try {
+        await page.mainFrame().evaluate(inPage, { mode: 'quiet', still: 500, most: Math.max(500, end - Date.now()) })
+      } catch {
+        continue // The page moved to another while it was watched: watch that one.
+      }
+      if (!tab.fetching.size && !tab.loading.size) return
+      await sleep(100)
+    } while (Date.now() < end)
   }
 
   async function settle(tab) {
@@ -1233,39 +1291,42 @@ export function createWeb({
       press.sent = true
     }
     // Everything a click needs is tried first without clicking.
-    const click = async (target) => {
-      await target.click({ trial: true }).catch(unclickable)
-      // Hovering over it may have changed what it says.
-      await element(tab, move.ref)
-      send()
-      await target.click()
-    }
+    const click = (target) =>
+      inFront(page, async () => {
+        await target.click({ trial: true }).catch(unclickable)
+        // Hovering over it may have changed what it says.
+        await element(tab, move.ref)
+        send()
+        await target.click()
+      })
     const kind = move?.do
     if (kind === 'press') {
       const key = parseKey(move.key)
       if (!key) throw new Refuse(NO_KEY)
-      const judged = tab.judged
-      tab.judged = null
-      const { target, frame } = await focusOf(page)
-      if (key.edits && (await holdsSecret(tab, target))) throw new Refuse(SECRET_BOX, 403)
-      if (key.activates) {
-        const unchanged =
-          judged &&
-          (!move.token || move.token === judged.token) &&
-          (await same(target, judged.target)) &&
-          (!target || (await seal(target)) === judged.signature) &&
-          (frame === page.mainFrame() || (await pageTotal(page)) === judged.outer)
-        if (!unchanged) throw new Refuse(STALE, 409)
-      }
-      send()
-      try {
-        await page.keyboard.press(key.press)
-      } catch (error) {
-        if (!/Unknown key/i.test(error.message)) throw error
-        press.sent = false
-        throw new Refuse(NO_KEY)
-      }
-      return
+      // Judged with the tab already in front, as coming forward can move the focus.
+      return inFront(page, async () => {
+        const judged = tab.judged
+        tab.judged = null
+        const { target, frame } = await focusOf(page)
+        if (key.edits && (await holdsSecret(tab, target))) throw new Refuse(SECRET_BOX, 403)
+        if (key.activates) {
+          const unchanged =
+            judged &&
+            (!move.token || move.token === judged.token) &&
+            (await same(target, judged.target)) &&
+            (!target || (await seal(target)) === judged.signature) &&
+            (frame === page.mainFrame() || (await pageTotal(page)) === judged.outer)
+          if (!unchanged) throw new Refuse(STALE, 409)
+        }
+        send()
+        try {
+          await page.keyboard.press(key.press)
+        } catch (error) {
+          if (!/Unknown key/i.test(error.message)) throw error
+          press.sent = false
+          throw new Refuse(NO_KEY)
+        }
+      })
     }
     if (!['click', 'type', 'choose', 'upload', 'download'].includes(kind)) throw new Refuse('There is no such move.')
     const { element: target, frame } = await element(tab, move.ref)
@@ -1290,18 +1351,20 @@ export function createWeb({
       }
       const cannot = 'That could not be typed into. Look again and pick a text box.'
       if (!(await target.isEditable().catch(() => false))) throw new Refuse(cannot)
-      // A box can send its form by itself once filled, so typing counts as sent too.
-      send()
-      try {
-        await target.fill(value)
-      } catch {
-        // Never the error itself: it repeats what was being typed.
-        throw new Refuse(cannot)
-      }
-      if (move.submit) {
-        stop()
-        await target.press('Enter')
-      }
+      await inFront(page, async () => {
+        // A box can send its form by itself once filled, so typing counts as sent too.
+        send()
+        try {
+          await target.fill(value)
+        } catch {
+          // Never the error itself: it repeats what was being typed.
+          throw new Refuse(cannot)
+        }
+        if (move.submit) {
+          stop()
+          await target.press('Enter')
+        }
+      })
     } else if (kind === 'choose') {
       if ((await target.evaluate((el) => el.tagName)) !== 'SELECT')
         throw new Refuse('That is not a drop-down list. Click it and pick from what appears.')
@@ -1411,7 +1474,7 @@ export function createWeb({
       return await queued(bot, signal, move?.do === 'download' ? downloadMs : callMs, async (tab) => {
         await refusedCheck(tab)
         const file = await perform(tab, move, signal, press)
-        await settle(tab)
+        await afterPress(tab)
         await refusedCheck(tab)
         // A slow shop: the old page is all there is to show, and pressing again would pay twice.
         if (press.sent && tab.loading.size) tab.notices.push(SENT)
@@ -1453,11 +1516,13 @@ export function createWeb({
           await everyFrame(page, guard)
           // A box that is gone with its page has nothing left to hide.
           for (const field of [...tab.secretFields, ...keys]) await field.evaluate(inPage, { mode: 'hide' }).catch(() => {})
-          const png = await page.screenshot({
-            type: 'png',
-            mask: page.frames().map((frame) => frame.locator('[data-rgos-hidden]')),
-            maskColor: '#000000',
-          })
+          const png = await inFront(page, () =>
+            page.screenshot({
+              type: 'png',
+              mask: page.frames().map((frame) => frame.locator('[data-rgos-hidden]')),
+              maskColor: '#000000',
+            }),
+          )
           // Something that appeared while it was taken means another one.
           if (!(await everyFrame(page, guard))) return { base64: png.toString('base64') }
         }

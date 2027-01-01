@@ -206,6 +206,18 @@ describe('in a real browser', { skip: missing }, () => {
       <form method="post" action="/charge"><button>Get invoice</button></form>
       <button disabled>Sold out</button>
       <div style="position:relative"><button>Covered</button><div style="position:absolute;inset:0;background:#fff"></div></div>`),
+    // A one-page shop: the three usual ways a press moves it on, none of them at once.
+    '/app': () => html(`<div id="app"></div><script>
+      const show = (name) => { app.innerHTML = '<h1>' + name + ' page</h1>' + views[name] }
+      const go = (name) => { history.pushState({}, '', '/app-' + name); show(name) }
+      const views = {
+        start: '<a onclick="setTimeout(go, 700, &quot;cart&quot;)" style="cursor:pointer">Cart</a>',
+        cart: '<button onclick="fetch(&quot;/slow-data&quot;).then(() => go(&quot;step&quot;))">Checkout</button>',
+        step: '<form onsubmit="event.preventDefault(); setTimeout(go, 200, &quot;last&quot;)"><input aria-label="Zip"><button>Continue</button></form>',
+        last: '<button onclick="setTimeout(() => location.assign(&quot;/done?ok=1&quot;), 600)">Finish</button>',
+      }
+      show('start')
+    </script>`),
     '/big': () => html(`<a href="/endless">Get it</a>`),
     '/popup': () => html(`<a href="/inner" target="_blank">Open card form</a>`),
     '/cookie': () => html(`<p id="o"></p><script>o.textContent = 'seen ' + document.cookie;
@@ -234,6 +246,7 @@ describe('in a real browser', { skip: missing }, () => {
         const answer = setTimeout(() => res.end(html('paid')), 5000)
         return res.once('close', () => clearTimeout(answer))
       }
+      if (url.pathname === '/slow-data') return void setTimeout(() => res.end('{}'), 1200)
       if (url.pathname === '/endless') {
         res.writeHead(200, { 'Content-Disposition': 'attachment; filename="big.bin"' })
         const chunk = Buffer.alloc(64 * 1024)
@@ -779,6 +792,24 @@ describe('in a real browser', { skip: missing }, () => {
     } finally {
       await own.close()
     }
+  })
+
+  test('the reply after a press is the page it led to, however the page gets there', async () => {
+    let page = await web.open('sam', base + '/app')
+    // Another bot's tab, opened later, is the one in front.
+    await web.open('tom', base + '/form')
+    const forward = []
+    for (const tab of shared.pages()) {
+      const real = tab.bringToFront.bind(tab)
+      tab.bringToFront = () => (forward.push(new URL(tab.url()).pathname), real())
+    }
+    for (const [part, path] of [['"Cart"', '/app-cart'], ['"Checkout"', '/app-step'], ['"Continue"', '/app-last'], ['"Finish"', '/done']]) {
+      page = await web.act('sam', { do: 'click', ref: refOf(page, part) })
+      assert.equal(new URL(page.url).pathname, path, part + '\n' + page.text)
+    }
+    assert.match(page.text, /Done\. ok=1/)
+    assert.equal(forward.length, 4, 'each press brought its tab forward first')
+    assert.ok(forward.every((from) => from !== '/form'))
   })
 
   test('about names the frame, the written words, the tag and the type', async () => {
