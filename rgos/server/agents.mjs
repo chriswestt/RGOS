@@ -24,6 +24,10 @@ const promise =
 const sending =
   /\b(?:i|i've|i have|i just|just)(?: (?:just|already|now|also|have|went ahead and))* (?:sent|messaged|answered|replied|responded|emailed|texted|dm(?:'?d|ed)|posted|published|uploaded|scheduled|queued|booked|invited|told|notified|reached out|followed up|submitted|approved|paid|launched)\b|\b(?:messages?|repl(?:y|ies)|emails?|dms?|posts?|reels?|invites?|follow-?ups?) (?:is|are|went|have gone|has gone|have been|has been) (?:out|sent|live|posted|scheduled|queued)\b/i
 const earlier = /\b(?:yesterday|earlier|previously|last (?:week|night|month|time)|ago|this morning|(?:on |since )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}|haven't|have not|didn't|did not|not|never|nothing|once|when|if|you)\b/i
+// A command that may touch the outside: a link, a network tool, or a script whose contents are not in view.
+const outside =
+  /https?:|\b(?:curl|wget|fetch|requests?|urllib|httpx?|axios|sockets?|smtp\w*|sendmail|mail|ssh|scp|sftp|ftp|rsync|nc|telnet|playwright|puppeteer|selenium|chromium|browser|webhook|gh|vercel|wrangler|composio)\b|\bgit push\b|\b(?:python3?|node|bash|sh|zsh|ruby|perl|npx|npm|pnpm|uv|make)\s+(?!-|<<)\S|(?:^|[;&|(]\s*)\.{0,2}\/\S/i
+const inside = new Set(['file_write', 'task_create', 'task_update'])
 const waiting_on_owner =
   /\b(?:once|when|after|as soon as|if|until) (?:you|it|that|they|the|i (?:get|have)|we)\b|\b(?:send|paste|share|drop|give|connect|upload|tell|pick|choose) (?:me|it|the|your|that|this|one|a|over)\b|\b[A-Z][A-Z0-9_]{5,}=|\?\s*$/i
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
@@ -130,38 +134,63 @@ export function createAgents({
   }
 
   const routineRun = (job) => !!one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId)
-  // A reply ends the turn, so a promise in it is never kept. Once per reply.
-  const sentBack = new Map()
-  function promised(job, { text, questions, appRequest }) {
-    const words = text?.trim().replace(/[’‘]/g, "'") ?? ''
-    if (job.parent || sentBack.has(job.messageId) || questions || appRequest || !words || words.length > 700) return false
-    if (!promise.test(words) || waiting_on_owner.test(words) || secretLike(words) || routineRun(job)) return false
-    if (one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", job.messageId)) return false
-    if (one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId)) return false
-    sentBack.set(job.messageId, text.trim())
-    if (sentBack.size > 500) sentBack.delete(sentBack.keys().next().value)
-    const seq = one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM agent_actions WHERE messageId=?', job.messageId).n
-    write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", job.messageId, seq, text.trim())
-    return true
-  }
-
-  // "I answered all three creators", when no step of this turn reached anyone.
-  // Scripts without a key and notes in its own files reach no one.
+  // A reply ends the turn. Two kinds of reply are not the last word: one that
+  // only promises, and one that says something went out when nothing could have.
+  // The bot is sent back once for each reply, never twice, also after a restart.
+  const secondKey = (messageId) => 'second:' + messageId
+  const second = (messageId) => parsed(one('SELECT value FROM agent_settings WHERE name=?', secondKey(messageId))?.value, null)
   const reached = new Set()
-  const doubted = new Map()
-  const claims = (job, { text, questions }) => {
-    const words = text?.replace(/[’‘]/g, "'") ?? ''
-    if (job.parent || questions || reached.has(job.messageId)) return false
-    return words.split(/(?<=[.!?\n])\s*/).some((sentence) => sending.test(sentence) && !earlier.test(sentence))
+  function reach(messageId) {
+    reached.add(messageId)
+    if (reached.size > 1000) reached.delete(reached.values().next().value)
   }
-  function unproven(job, reply) {
-    if (doubted.has(job.messageId) || !claims(job, reply)) return false
-    doubted.set(job.messageId, reply.text.trim().slice(0, 1500))
-    if (doubted.size > 500) doubted.delete(doubted.keys().next().value)
-    return true
+  const claims = (job, { text, questions }) =>
+    !job.parent &&
+    !questions &&
+    !reached.has(job.messageId) &&
+    !one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId) &&
+    (text ?? '')
+      .replace(/[’‘]/g, "'")
+      .split(/(?<=[.!?\n])\s*/)
+      .some((sentence) => sending.test(sentence) && !earlier.test(sentence))
+  const promises = (job, { text, questions, appRequest }) => {
+    const words = text?.trim().replace(/[’‘]/g, "'") ?? ''
+    return (
+      !job.parent &&
+      !questions &&
+      !appRequest &&
+      words.length <= 700 &&
+      promise.test(words) &&
+      !waiting_on_owner.test(words) &&
+      !routineRun(job) &&
+      !one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", job.messageId) &&
+      !one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId)
+    )
   }
-  const footnote = (job, reply) =>
-    doubted.has(job.messageId) && claims(job, reply) ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
+  function sendBack(job, reply) {
+    try {
+      if (isClosed() || second(job.messageId)) return false
+      const kind = claims(job, reply) ? 'claim' : promises(job, reply) ? 'promise' : ''
+      if (!kind) return false
+      // A reply with a key in it is never repeated, to the owner or to a model.
+      const text = secretLike(reply.text) ? '' : reply.text.trim().slice(0, 1500)
+      if (kind === 'promise' && (!text || say({ job }, text))) return false
+      write('INSERT OR IGNORE INTO agent_settings VALUES (?,?)', secondKey(job.messageId), JSON.stringify({ kind, text }))
+      return true
+    } catch {
+      // A check that cannot run must not hold up the answer.
+      return false
+    }
+  }
+  function footnote(job, reply) {
+    try {
+      const marked = second(job.messageId)?.kind === 'claim' && claims(job, reply)
+      write('DELETE FROM agent_settings WHERE name=?', secondKey(job.messageId))
+      return marked ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
+    } catch {
+      return ''
+    }
+  }
 
   // A short message while the bot is still working. It shows above the answer,
   // belongs to the same reply, and is kept beside its steps.
@@ -216,6 +245,8 @@ export function createAgents({
         WHERE m.botId IS NOT NULL AND r.createdAt<? AND r.status NOT IN ('working','paused'))`,
     Date.now() - 30 * 86400000,
   )
+  write(`DELETE FROM agent_settings WHERE name LIKE 'second:%' AND substr(name,8) NOT IN
+    (SELECT messageId FROM jobs WHERE state IN ('queued','active','paused'))`)
   function handover(job, thread) {
     if (job.parent) return new Set()
     const requestId = requestOf(job.runId)
@@ -458,6 +489,8 @@ export function createAgents({
         kind: 'read',
       }
     ctx.acted()
+    // From here something may be out, whatever the step reports back.
+    if (name === 'computer_run' ? args?.keys?.length || outside.test(String(args?.command)) : !inside.has(name)) reach(ctx.job.messageId)
     let result
     try {
       result = await toolbox.call(ctx, name, args)
@@ -466,11 +499,6 @@ export function createAgents({
       throw error
     }
     confirm(ctx.job, seq, result)
-    // A key, an app, a teammate or a schedule is how anything leaves this turn.
-    if (result.ok && result.outcome !== 'failed' && (name !== 'computer_run' ? !['file_write', 'task_create', 'task_update'].includes(name) : args?.keys?.length)) {
-      reached.add(ctx.job.messageId)
-      if (reached.size > 500) reached.delete(reached.values().next().value)
-    }
     return result
   }
   async function hold(ctx, name, args) {
@@ -565,6 +593,7 @@ export function createAgents({
         AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       )
       text = file.text.trim().slice(0, 7000)
+      if (secretLike(text)) text = ''
     } catch {
       if (signal.aborted) throw signal.reason
     }
@@ -614,8 +643,7 @@ export function createAgents({
     idle: () => new Set([...waiting.values()].map((entry) => entry.parent)).size,
     // A message RGOS wrote for the owner after an approval. It is not their
     // typing, so nothing in it is saved as a key.
-    promised,
-    unproven,
+    sendBack,
     footnote,
     internal: (requestId) => !!one('SELECT 1 FROM agent_grants WHERE requestId=?', requestId),
     async begin({ job, bot, thread, controller, files, asked, progress, allowed = () => true }) {
@@ -667,7 +695,8 @@ export function createAgents({
         const reachable = handover(job, thread)
         // Nobody is waiting on a schedule or behind another bot.
         const live = !job.parent && !routineRun(job)
-        const own = job.parent || thread.group ? [] : schedules.list(thread.id)
+        const own = job.parent || thread.group ? [] : schedules.list(thread.id).filter((r) => !secretLike(r.title))
+        const back = second(job.messageId)
         const ctx = {
           live,
           handover: reachable,
@@ -824,13 +853,13 @@ export function createAgents({
             live
               ? 'When this reply is sent you stop, and nothing you promise in it happens later. So do it in this turn, or set it up with routine_create, and then say that it is done. Never finish with what you will do.'
               : '',
-            doubted.has(job.messageId)
-              ? 'You were about to tell the owner this: ' +
-                JSON.stringify(doubted.get(job.messageId)) +
-                '. But no step of this turn sent, posted or booked anything: nothing used a key or a connected app. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done on an earlier day, give the date. Telling the owner something was done when it was not is the one thing you may never do.'
-              : sentBack.has(job.messageId)
+            back?.kind === 'claim'
+              ? 'You were about to tell the owner that something was sent, posted or booked' +
+                (back.text ? ': ' + JSON.stringify(back.text) : '') +
+                '. But no step of this turn could have done that: nothing used a key, a connected app or the network. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done on an earlier day, give the date. Telling the owner something was done when it was not is the one thing you may never do.'
+              : back?.kind === 'promise'
               ? 'You already sent the owner this: ' +
-                JSON.stringify(sentBack.get(job.messageId)) +
+                JSON.stringify(back.text) +
                 '. They have read it. Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what has not happened and what is missing. Writing it in a file is not sending it.'
               : live
               ? 'Your first action in this turn: unless you can answer right now from what is in front of you, without any tool and without searching the web, call update_owner before any tool, command or web search. One line that says what you are starting, in your own words, like "On it, checking Postiz now." The owner is looking at the chat and sees nothing until you do.'

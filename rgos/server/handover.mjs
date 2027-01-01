@@ -194,7 +194,8 @@ function reader(roster, members) {
     // "Make sure all the bots have that."
     if (word === 'make' && list[at + 1] === 'sure') {
       const to = recipients(list, at + 2)
-      return to && ['have', 'has', 'know', 'knows'].includes(list[to.next]) ? to : undefined
+      // "… has access without messaging her" is the opposite.
+      return to && ['have', 'has', 'know', 'knows'].includes(list[to.next]) && !list.slice(to.next).some((word) => negations.has(word)) ? to : undefined
     }
     if (!passes.has(word)) return
     // "Give Rachel the list" and "give the list to Rachel", with a short object.

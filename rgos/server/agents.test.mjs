@@ -656,7 +656,7 @@ test('a bot cannot say it sent something that never left', async (t) => {
   f.play = say([lie, 'They have not gone out yet: Acme is not connected here.'])
   const first = await f.ask('Just tell them.')
   assert.equal(turn, 2)
-  assert.match(f.calls.at(-1).prompt, /You were about to tell the owner this: "Got it\. I answered all three directly/)
+  assert.match(f.calls.at(-1).prompt, /that something was sent, posted or booked: "Got it\. I answered all three directly/)
   const reply = (await f.messages(first)).find((m) => m.botId)
   assert.equal(reply.text, 'They have not gone out yet: Acme is not connected here.')
   assert.doesNotMatch(JSON.stringify(reply), /answered all three/)
@@ -666,6 +666,43 @@ test('a bot cannot say it sent something that never left', async (t) => {
   const second = (await f.messages(await f.ask('Tell them again.'))).find((m) => m.botId)
   assert.equal(turn, 2)
   assert.match(second.text, /RGOS: nothing was sent or posted from here during this reply\.$/)
+  // A command that could reach the network may be true. It is not run again, and not called a lie.
+  for (const command of ['curl -X POST https://forms.example.com -d a=b', 'python3 submit.py', './send.sh']) {
+    turn = 0
+    f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', { command }), 'I submitted the form.')))
+    const id = await f.ask('Submit it.')
+    assert.equal(turn, 1, command)
+    assert.equal((await f.messages(id)).find((m) => m.botId).text, 'I submitted the form.')
+  }
+  // Nor is a teammate asked twice because its answer failed.
+  const bea = await f.bot('Bea')
+  turn = 0
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt)) throw Object.assign(Error(), { code: 'quota' })
+    turn++
+    return run(async (call) => (await call('ask_teammate', { teammate: 'Bea', request: 'Check it.' }), 'I messaged Bea. No answer came back.'))
+  }
+  const asked = await f.ask('Tell Bea to check it.')
+  assert.equal(turn, 1)
+  assert.equal((await f.messages(asked)).filter((m) => m.threadId === bea.threadId && m.botId === f.botId).length, 1)
+  // A claim hidden in front of a promise is not shown either, and one reply gets one second try.
+  turn = 0
+  f.play = async () => ['I sent the invoice. I’ll check on it now.', 'No invoice went out.'][Math.min(turn++, 1)]
+  const mixed = (await f.messages(await f.ask('Send the invoice.'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.deepEqual([mixed.updates, mixed.text], [undefined, 'No invoice went out.'])
+  turn = 0
+  f.play = async () => (turn++ ? 'I sent it to all three.' : 'On it. I’m sending it now.')
+  await f.ask('Send it.')
+  assert.equal(turn, 2)
+  // A card that waits for the tap stays.
+  await f.runtime.action({ type: 'setAutonomy', approvals: true })
+  turn = 0
+  f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', { command: 'report' }), 'I queued the report for your approval.')))
+  const card = (await f.messages(await f.ask('Send the report.'))).find((m) => m.botId)
+  assert.equal(turn, 1)
+  assert.equal(card.approval?.status, 'ready')
+  await f.runtime.action({ type: 'setAutonomy', approvals: false })
   // With a key it may well be true, and older or open work is no claim about now.
   for (const [answer, keys] of [
     [lie, ['ACME_API_KEY']],
@@ -692,6 +729,10 @@ test('a bot works the way its playbook says', async (t) => {
   const [{ prompt }] = f.calls
   assert.match(prompt, /learned from his real chats with this team\. .*His newer words win:\\nLead with the link\.|His newer words win:\nLead with the link\./)
   assert(prompt.length < 40000)
+  machine.read = async (input) => (input.path.endsWith('PLAYBOOK.md') ? { text: 'Use STRIPE_KEY=sk_' + 'live_51abcdefghijklmnopqrstuv here' } : read(input))
+  const leaky = await team(t, { botComputer: machine })
+  await leaky.ask('Is it live?')
+  assert.doesNotMatch(leaky.calls[0].prompt, /sk_live_51/)
   machine.read = async () => {
     throw Error('No such file')
   }

@@ -78,6 +78,8 @@ For example, Rachel being in the DMs needs to switch over, along with anything t
     'Okay why are you the one scheduling the Reels? Shouldn’t it be the social media manager doing that?',
     'We should tell the team at some point',
     'You can tell the team is tired',
+    'Make sure Rachel has access without messaging her',
+    'Make sure the bots have that but do not message them',
     'Yes',
     '',
   ])

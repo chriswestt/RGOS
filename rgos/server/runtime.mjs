@@ -732,7 +732,7 @@ export function createRuntime({
   function complete(job, result) {
     // "Got it, I'll send them now" and nothing sent: the owner sees the line, and the bot goes back to do it.
     // And "I messaged all three" when nothing left this turn is never the last word.
-    if (job.agent && (agents.promised(job, response(result.text)) || agents.unproven(job, response(result.text)))) {
+    if (job.agent && agents.sendBack(job, response(result.text))) {
       write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
       return
     }
