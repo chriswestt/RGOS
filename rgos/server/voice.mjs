@@ -72,7 +72,8 @@ function wait(promise, signal) {
   })
 }
 
-export function createVoice({ db, transcribe, computer, attachments, veil = (text) => text, secretLike = hasSecret, now = Date.now }) {
+// `names` gives the words he is likely to say that a transcriber would mishear: the team's names.
+export function createVoice({ db, transcribe, computer, attachments, veil = (text) => text, secretLike = hasSecret, names = () => '', now = Date.now }) {
   // Files being heard right now, so two bots in a group hear one once.
   const running = new Map()
   function save(id, { text = null, language = null, duration = null, failure = null }) {
@@ -104,7 +105,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
     const both = AbortSignal.any([signal, deadline.signal])
     try {
       const path = await copy(file, message, both)
-      const result = await transcribe(computer, path, { seconds: MAX_SECONDS, timeout: Math.ceil(deadline.left() / 1000), quality: 'fast' }, both)
+      const result = await transcribe(computer, path, { seconds: MAX_SECONDS, timeout: Math.ceil(deadline.left() / 1000), quality: 'fast', hint: names().slice(0, 200) || undefined }, both)
       signal.throwIfAborted()
       if (!result.ok) return save(file.id, { failure: veil(result.reason) })
       if (result.duration > MAX_SECONDS || result.next != null)

@@ -409,6 +409,7 @@ export function createRuntime({
     attachments,
     veil,
     secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
+    names: () => bots().map((bot) => bot.name).join(', '),
   })
   // Bots with tools. A piece that is not installed leaves its tools out.
   const self = {}
