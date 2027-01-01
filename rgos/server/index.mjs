@@ -125,6 +125,7 @@ server.listen(Number(port), '127.0.0.1', () => {
   const aboutHost = hostContext(computer)
   const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
   runtime = createRuntime({
+    integrations,
     browse,
     library: openLibrary(process.env.RGOS_LIBRARY_FILE),
     vaultContext: async (job, signal) =>

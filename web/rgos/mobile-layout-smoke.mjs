@@ -181,7 +181,35 @@ try {
     await check('switched')
     await page.setViewportSize({ width: h, height: w })
     await check('landscape')
+    // A long reply and a file must leave Send and the attachment reachable
+    // when Safari only shrinks the visual viewport for its keyboard.
+    await page.locator('article.theirs .msg').last().tap()
+    await page.getByRole('menuitem', { name: 'Reply', exact: true }).tap()
+    await page.getByLabel('Choose attachments').setInputFiles({
+      name: 'Example document for review.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('example'),
+    })
+    await chat.tap()
+    await chat.fill('Please review the latest attachment. '.repeat(12))
+    const checkReply = async (label, covered) => {
+      await page.evaluate((fraction) => window.testKeyboard(Math.round(innerHeight * fraction)), covered)
+      await check(label)
+      if (label === 'landscape-keyboard') {
+        const remove = button('Remove Example document for review.pdf')
+        await expect(remove).toBeInViewport({ ratio: 1 })
+      }
+      await expect(button('Remove reply')).toBeInViewport()
+      await expect(button('Send')).toBeInViewport()
+      assert(await page.locator('.send-extras').evaluate((el) => el.clientHeight >= 40), label)
+    }
+    await checkReply('landscape-keyboard', 0.5)
     await page.setViewportSize({ width: w, height: h })
+    await checkReply('portrait-keyboard', 0.46)
+    await page.evaluate(() => window.testKeyboard(0))
+    await expect(page.locator('.who strong')).toBeVisible()
+    await button('Remove reply').tap()
+    await button('Remove Example document for review.pdf').tap()
     await expect(button('Conversations')).toBeVisible()
     await button('Conversations').tap()
     await expect(button('Settings')).toBeVisible()
