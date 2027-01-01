@@ -24,12 +24,9 @@ const promise =
 const sending =
   /\b(?:i|i've|i have|i just|just)(?: (?:just|already|now|also|have|went ahead and))* (?:sent|messaged|answered|replied|responded|emailed|texted|dm(?:'?d|ed)|posted|published|uploaded|scheduled|queued|booked|invited|told|notified|reached out|followed up|submitted|approved|paid|launched)\b|\b(?:messages?|repl(?:y|ies)|emails?|dms?|posts?|reels?|invites?|follow-?ups?) (?:is|are|went|have gone|has gone|have been|has been) (?:out|sent|live|posted|scheduled|queued)\b/i
 const earlier = /\b(?:yesterday|earlier|previously|last (?:week|night|month|time)|ago|this morning|(?:on |since )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}|haven't|have not|didn't|did not|not|never|nothing|once|when|if|you)\b/i
-// A command that may touch the outside: a link, a network tool, or a script whose contents are not in view.
-const outside =
-  /https?:|\b(?:curl|wget|fetch|requests?|urllib|httpx?|axios|sockets?|smtp\w*|sendmail|mail|ssh|scp|sftp|ftp|rsync|nc|telnet|playwright|puppeteer|selenium|chromium|browser|webhook|gh|vercel|wrangler|composio)\b|\bgit push\b|\b(?:python3?|node|bash|sh|zsh|ruby|perl|npx|npm|pnpm|uv|make)\s+(?!-|<<)\S|(?:^|[;&|(]\s*)\.{0,2}\/\S/i
-const inside = new Set(['file_write', 'task_create', 'task_update'])
+const repeated = 'You already said that.'
 const waiting_on_owner =
-  /\b(?:once|when|after|as soon as|if|until) (?:you|it|that|they|the|i (?:get|have)|we)\b|\b(?:send|paste|share|drop|give|connect|upload|tell|pick|choose) (?:me|it|the|your|that|this|one|a|over)\b|\b[A-Z][A-Z0-9_]{5,}=|\?\s*$/i
+  /\b(?:once|when|after|as soon as|if|until) (?:you|it|that|they|the|i (?:get|have)|we)\b|(?:(?:^|[.!?\n,:;]\s*)(?:just |then |so |but )?|\b(?:please|you(?: to| can| could| should| need to)?) )(?:send|paste|share|drop|give|connect|upload|tell|pick|choose) (?:me|it|the|your|that|this|one|a|over)\b|\b[A-Z][A-Z0-9_]{5,}=|\?\s*$/i
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
 const clip = (value, max) => (value.length > max ? value.slice(0, max - 1) + '…' : value)
 const webTools = {
@@ -167,6 +164,8 @@ export function createAgents({
       !one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId)
     )
   }
+  // An approval is for one turn in which the key may be used. A second try is still that turn.
+  const unused = new Map()
   function sendBack(job, reply) {
     try {
       if (isClosed() || second(job.messageId)) return false
@@ -174,8 +173,12 @@ export function createAgents({
       if (!kind) return false
       // A reply with a key in it is never repeated, to the owner or to a model.
       const text = secretLike(reply.text) ? '' : reply.text.trim().slice(0, 1500)
-      if (kind === 'promise' && (!text || say({ job }, text))) return false
-      write('INSERT OR IGNORE INTO agent_settings VALUES (?,?)', secondKey(job.messageId), JSON.stringify({ kind, text }))
+      // The owner may have read the same line already. It is no reason to stop here.
+      const told = kind === 'promise' && !!text && ['', repeated].includes(say({ job }, text) ?? '')
+      write('INSERT OR IGNORE INTO agent_settings VALUES (?,?)', secondKey(job.messageId), JSON.stringify({ kind, text, told }))
+      const grant = unused.get(job.messageId)
+      if (grant)
+        write('INSERT OR IGNORE INTO agent_grants VALUES (?,?,?,?)', grant.requestId, grant.botId, grant.keys, grant.summary)
       return true
     } catch {
       // A check that cannot run must not hold up the answer.
@@ -184,9 +187,9 @@ export function createAgents({
   }
   function footnote(job, reply) {
     try {
-      const marked = second(job.messageId)?.kind === 'claim' && claims(job, reply)
+      unused.delete(job.messageId)
       write('DELETE FROM agent_settings WHERE name=?', secondKey(job.messageId))
-      return marked ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
+      return claims(job, reply) ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
     } catch {
       return ''
     }
@@ -200,7 +203,7 @@ export function createAgents({
     if (secretLike(text)) return 'Never put a key or password in a message.'
     const sent = many("SELECT summary FROM agent_actions WHERE messageId=? AND tool='update'", ctx.job.messageId)
     if (sent.length >= maxUpdates) return 'That is enough updates for one job. Finish it and answer.'
-    if (sent.some((row) => row.summary === text)) return 'You already said that.'
+    if (sent.some((row) => row.summary === text)) return repeated
     const seq = one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM agent_actions WHERE messageId=?', ctx.job.messageId).n
     write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", ctx.job.messageId, seq, text)
     notify({ type: 'progress', runId: ctx.job.runId, threadId: ctx.job.threadId })
@@ -347,6 +350,7 @@ export function createAgents({
         // Depth two: the teammate answers itself and cannot hand the work on.
         return enqueue(chat, parent.runId, botId, request, null, member.order, parent.id, 2)
       })
+      ctx.reach?.()
       notify({ type: 'message', runId: parent.runId, threadId: chat })
       // While it waits, this bot's place goes to the teammate.
       ctx.lend()
@@ -489,8 +493,6 @@ export function createAgents({
         kind: 'read',
       }
     ctx.acted()
-    // From here something may be out, whatever the step reports back.
-    if (name === 'computer_run' ? args?.keys?.length || outside.test(String(args?.command)) : !inside.has(name)) reach(ctx.job.messageId)
     let result
     try {
       result = await toolbox.call(ctx, name, args)
@@ -688,6 +690,7 @@ export function createAgents({
           )
         if (grant) write('DELETE FROM agent_grants WHERE requestId=?', grant.requestId)
         const mine = !!grant && grant.botId === job.botId
+        if (mine) unused.set(job.messageId, grant)
         const approved = mine ? names(parsed(grant.keys, [])) : []
         // A card left by an earlier try of this reply no longer matches it.
         write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", job.messageId)
@@ -714,6 +717,8 @@ export function createAgents({
           acted() {
             acted = true
           },
+          // Told by a tool at the moment something may really be out, not when it was asked for.
+          reach: () => reach(job.messageId),
           lend() {
             asks++
             if (!held) return
@@ -856,11 +861,12 @@ export function createAgents({
             back?.kind === 'claim'
               ? 'You were about to tell the owner that something was sent, posted or booked' +
                 (back.text ? ': ' + JSON.stringify(back.text) : '') +
-                '. But no step of this turn could have done that: nothing used a key, a connected app or the network. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done on an earlier day, give the date. Telling the owner something was done when it was not is the one thing you may never do.'
+                '. But no step of this turn could have done that: nothing used a key, a connected app or the network. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done before this message, say when that was. Telling the owner something was done when it was not is the one thing you may never do.'
               : back?.kind === 'promise'
-              ? 'You already sent the owner this: ' +
-                JSON.stringify(back.text) +
-                '. They have read it. Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what has not happened and what is missing. Writing it in a file is not sending it.'
+              ? (back.told
+                  ? 'You already sent the owner this: ' + JSON.stringify(back.text) + '. They have read it.'
+                  : 'You were about to stop with only a promise' + (back.text ? ': ' + JSON.stringify(back.text) : '') + '.') +
+                ' Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what has not happened and what is missing. Writing it in a file is not sending it.'
               : live
               ? 'Your first action in this turn: unless you can answer right now from what is in front of you, without any tool and without searching the web, call update_owner before any tool, command or web search. One line that says what you are starting, in your own words, like "On it, checking Postiz now." The owner is looking at the chat and sees nothing until you do.'
               : '',

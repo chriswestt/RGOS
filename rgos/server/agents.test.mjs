@@ -667,7 +667,7 @@ test('a bot cannot say it sent something that never left', async (t) => {
   assert.equal(turn, 2)
   assert.match(second.text, /RGOS: nothing was sent or posted from here during this reply\.$/)
   // A command that could reach the network may be true. It is not run again, and not called a lie.
-  for (const command of ['curl -X POST https://forms.example.com -d a=b', 'python3 submit.py', './send.sh']) {
+  for (const command of ['curl -X POST https://forms.example.com -d a=b', 'python3 -u submit.py', 'scripts/submit.sh']) {
     turn = 0
     f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', { command }), 'I submitted the form.')))
     const id = await f.ask('Submit it.')
@@ -693,12 +693,21 @@ test('a bot cannot say it sent something that never left', async (t) => {
   assert.deepEqual([mixed.updates, mixed.text], [undefined, 'No invoice went out.'])
   turn = 0
   f.play = async () => (turn++ ? 'I sent it to all three.' : 'On it. I’m sending it now.')
-  await f.ask('Send it.')
+  const kept = (await f.messages(await f.ask('Send it.'))).find((m) => m.botId)
   assert.equal(turn, 2)
+  // The second try may not turn the promise into a made-up success.
+  assert.deepEqual([kept.updates, /^I sent it to all three\.\n\nRGOS: nothing was sent/.test(kept.text)], [['On it. I’m sending it now.'], true])
+  // A promise the bot already texted is still only a promise.
+  turn = 0
+  f.play = async ({ run }) =>
+    turn++ ? 'It is not out: Acme is not connected.' : run(async (call) => (await call('update_owner', { text: 'I’ll send it now.' }), 'I’ll send it now.'))
+  const twice = (await f.messages(await f.ask('Send it now.'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.deepEqual([twice.updates, twice.text], [['I’ll send it now.'], 'It is not out: Acme is not connected.'])
   // A card that waits for the tap stays.
   await f.runtime.action({ type: 'setAutonomy', approvals: true })
   turn = 0
-  f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', { command: 'report' }), 'I queued the report for your approval.')))
+  f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', { command: 'report', keys: ['ACME_API_KEY'] }), 'I queued the report for your approval.')))
   const card = (await f.messages(await f.ask('Send the report.'))).find((m) => m.botId)
   assert.equal(turn, 1)
   assert.equal(card.approval?.status, 'ready')
@@ -824,6 +833,34 @@ test('spending waits for one tap, then the bot carries on with the key', async (
     run(async (call) => ((await call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] })).ok ? 'Paid again' : 'Refused'))
   const later = await f.ask('Pay it again.')
   assert.equal((await f.messages(later)).find((m) => m.botId).text, 'Refused')
+})
+
+test('a blocked payment is never told as paid, and a tap survives a bot that only promises', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  const pay = { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }
+  // The step was refused before it ran, so it is no ground for the claim.
+  let turn = 0
+  f.play = async ({ run }) => (turn++, run(async (call) => (await call('computer_run', pay), 'I paid the invoice.')))
+  const blocked = (await f.messages(await f.ask('Pay the invoice.'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.match(blocked.text, /^I paid the invoice\.\n\nRGOS: nothing was sent/)
+  f.play = async ({ run }) =>
+    run(async (call) => (await call('request_approval', { summary: 'Pay 40 dollars', details: 'Invoice 12.', keys: pay.keys }), 'Needs your tap.'))
+  const card = (await f.messages(await f.ask('Ask me first.'))).find((m) => m.botId)
+  assert.equal(card.approval.status, 'ready')
+  assert.equal(machine.ran.length, 0)
+  turn = 0
+  f.play = async ({ run }) => (turn++ ? run(async (call) => (await call('computer_run', pay)).ok ? 'I paid it.' : 'Locked') : 'On it. I’ll pay it now.')
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const tap = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(tap.runId)
+  assert.equal(turn, 2)
+  assert.deepEqual(machine.ran.map((r) => r.command), ['pay'])
+  assert.equal((await f.messages(tap.runId)).find((m) => m.botId).text, 'I paid it.')
+  // And it is spent after that one reply.
+  f.play = async ({ run }) => run(async (call) => ((await call('computer_run', pay)).ok ? 'Again' : 'Locked'))
+  assert.equal((await f.messages(await f.ask('Pay it again.'))).find((m) => m.botId).text, 'Locked')
 })
 
 test('a dismissed request does nothing', async (t) => {

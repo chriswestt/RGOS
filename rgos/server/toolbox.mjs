@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { describe as describeCron, parse as parseCron } from './cron.mjs'
 import { credential } from './memory.mjs'
 import { mailboxAddress } from './gmail-drafts.mjs'
+import { mayLeave } from './outside.mjs'
 
 const contentLimit = 60000
 const summaryLimit = 140
@@ -149,6 +150,7 @@ async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 120, key
       { signal: ctx.signal, approved: ctx.approved },
     )
   } catch (error) {
+    if (!error?.needsApproval && mayLeave(command, keys)) ctx.reach?.()
     if (!error?.needsApproval || ctx.signal?.aborted) throw error
     const names = error.needsApproval
     return fail(
@@ -156,6 +158,7 @@ async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 120, key
       `Needs approval to use ${short(names.join(', '), 100)}`,
     )
   }
+  if (mayLeave(command, keys)) ctx.reach?.()
   const { code, signal, stdout = '', stderr = '', truncated, timedOut } = result
   const head = [
     `exit code: ${code ?? 'none'}${signal ? ` (${signal})` : ''}`,
@@ -329,6 +332,7 @@ async function postizPost(deps, ctx, args) {
       continue
     }
     let result
+    ctx.reach?.()
     try {
       result = await deps.postiz.run(item, (id) => deps.attachments.open(id), ctx.signal)
     } catch {
@@ -412,6 +416,7 @@ async function gmailDraft(deps, ctx, { to = '', subject, body, account: from }) 
     saved = await account.save(rawMail({ to, subject, body: plain }), () => {
       ctx.signal?.throwIfAborted()
       sent = true
+      ctx.reach?.()
       return true
     })
   } catch (error) {
@@ -456,6 +461,7 @@ async function routineCreate(deps, ctx, args) {
   if (input.problem) return fail(input.problem, 'Did not create the routine')
   const { title, paused } = input
   const result = await deps.routines.create(ctx, input)
+  ctx.reach?.()
   return done(result ?? { created: true }, `Created the routine ${quoted(title)}${paused ? ', paused' : ''}`)
 }
 
@@ -788,6 +794,7 @@ const tools = [
     direct,
     async (deps, ctx, { id, paused }) => {
       const result = await deps.routines.pause(ctx, id, paused)
+      ctx.reach?.()
       return done(result ?? { id, paused }, paused ? 'Paused a routine' : 'Resumed a routine')
     },
   ),

@@ -125,7 +125,7 @@ The owner's December chats with the old team showed the difference he felt: thos
 A reply ends the turn, so two kinds are not the last word (`sendBack()` in `agents.mjs`):
 
 - **A promise.** "Got it, I'll send them now", with nothing changed and nothing needed from the owner. It shows as an update, and the turn runs once more with the order to do it.
-- **A claim that cannot be true.** "I answered all three directly", when no step used a key, an app, a teammate, a routine or a command that could touch the network. The owner does not see it. The bot is sent back to correct it, and if it insists the answer ends with "RGOS: nothing was sent or posted from here during this reply." A command that might have reached something is never doubted and never run again for this.
+- **A claim that cannot be true.** "I answered all three directly", when no step that really ran used a key, an app, a teammate, a routine or a command that could have sent something (`outside.mjs`: anything but plain file work in full view counts as "could have"). The owner does not see it. The bot is sent back to correct it, and if it insists the answer ends with "RGOS: nothing was sent or posted from here during this reply." A command that might have reached something is never doubted and never run again for this.
 
 One second try per reply, remembered in `agent_settings` as `second:<messageId>` until the reply is finished. In about 90 replayed answers the check fired once, on the one that was made up.
 
