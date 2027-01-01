@@ -169,25 +169,27 @@ function place(url) {
 // control's own frame, when it is in one. total: an order total shown near it.
 // key: the key pressed, when it is not a click.
 export function holds(control = {}) {
-  const { label, text, url, frame } = control
+  const { label, text, form, formText, url, frame } = control
   const { site, path } = place(url)
   const no = { hold: false, why: '', site }
   if (adPlace(site, path)) return no
-  // Either address may be the paying one, and either wording may say so.
+  // Either address may be the paying one, and either wording may say so: the control's
+  // own, or its form's button, by its label or by the words on screen.
   for (const at of frame ? [url, frame] : [url])
-    for (const words of text && text !== label ? [label, text] : [label]) {
-      const found = judge({ ...control, label: words, url: at }, site, [text, label])
-      if (found.hold) return found
-    }
+    for (const words of text && text !== label ? [label, text] : [label])
+      for (const submit of formText && formText !== form ? [form, formText] : [form]) {
+        const found = judge({ ...control, label: words, form: submit, url: at }, site, [text, label])
+        if (found.hold) return found
+      }
   return no
 }
 
 // A choice on a list may send its form by itself. These only say who or where.
 const detail = /\b(?:country|state|province|region|county|city|month|year|day|expir\w*|language|prefix|salutation|time ?zone)\b/i
-export function holdsChoice({ label, form, url, frame, total } = {}) {
+export function holdsChoice({ label, form, formText, url, frame, total } = {}) {
   const no = { hold: false, why: '', site: place(url).site }
   if (detail.test(String(label ?? ''))) return no
-  for (const words of [form, 'Continue']) {
+  for (const words of [form, formText, 'Continue']) {
     if (!words) continue
     const found = holds({ label: words, role: 'button', url, frame, total })
     if (found.hold) return found

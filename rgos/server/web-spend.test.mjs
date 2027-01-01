@@ -265,6 +265,13 @@ test('a page cannot call its pay button a tab, an option or a box', () => {
   assert.equal(press('Buy now', 'https://example.com/', { role: 'checkbox', tag: 'input', type: 'checkbox' }).hold, false)
 })
 
+test('the words on a form’s button count, not only its label', () => {
+  const field = { label: 'Email', role: 'textbox', tag: 'input', type: 'email', key: 'Enter', form: 'Continue', url: 'https://example.com/account' }
+  assert.equal(holds(field).hold, false)
+  assert.equal(holds({ ...field, formText: 'Pay $500 now' }).hold, true)
+  assert.equal(holdsChoice({ label: 'Plan', form: 'Continue', formText: 'Place order', url: 'https://example.com/' }).hold, true)
+})
+
 test('a choice holds only where the form or page pays', () => {
   const at = 'https://shop.example.com/checkout'
   assert.equal(holdsChoice({ label: 'Plan', form: 'Place order', url: 'https://example.com/' }).hold, true)
