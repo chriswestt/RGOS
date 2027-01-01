@@ -1089,13 +1089,6 @@ function ChatView({
     [allSkills, text, canUseSkill, comparison, replyTo, skipSkills],
   )
   const attachedSkill = !suggested ? automaticSkill : undefined
-  const upcoming = useMemo(
-    () =>
-      state.routines
-        ?.filter((r) => r.threadId === thread.id && r.frequency === 'once' && !r.paused && r.nextAt != null)
-        .sort((a, b) => a.nextAt! - b.nextAt!)[0],
-    [state.routines, thread.id],
-  )
   function scheduleDraft() {
     if (canSchedule) setScheduled({ text, suggestion: scheduleSuggestion(text) })
   }
@@ -4480,7 +4473,7 @@ function ChatView({
                 </button>
               </div>
             )}
-            {suggested ? (
+            {suggested && (
               <button
                 type="button"
                 className="schedule-hint"
@@ -4499,33 +4492,7 @@ function ChatView({
                 </span>
                 <ChevronRight size={14} />
               </button>
-            ) : upcoming &&
-              !text &&
-              !files.length &&
-              !replyTo &&
-              !comparison &&
-              !listening &&
-              !voicePrompt ? (
-              <button
-                type="button"
-                className="schedule-hint"
-                onClick={() => routines()}
-                aria-label="View scheduled messages"
-              >
-                <CalendarClock size={16} />
-                <span>
-                  Scheduled ·{' '}
-                  {new Date(upcoming.nextAt!).toLocaleString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: 'numeric',
-                    minute: '2-digit',
-                  })}{' '}
-                  · {upcoming.title}
-                </span>
-                <ChevronRight size={14} />
-              </button>
-            ) : null}
+            )}
             {state.browserEnabled && /^\/browse\s/i.test(text) && (
               <p className="reply-missing">
                 Add a public HTTPS link and your question. Skip sign-in links, private data and query strings.
