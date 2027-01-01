@@ -926,3 +926,14 @@ test('fresh wording: what is missed or wrongly flagged does not grow', () => {
   for (const words of ['no fluff', 'dont overthink it', 'not urgent', 'no problemo', 'fix the typo before you send', 'one sec heres the link', 'keep it short'])
     assert.equal(takesBack(words, mates), false, words)
 })
+
+test('plain English take-backs of a deletion, a key, a routine or a spend are heard', () => {
+  for (const words of [
+    'not gonna send that', 'were not doing that', "we're not doing this anymore", 'u better not', 'bad idea', 'this is a mistake',
+    'i already sent it', 'already did it myself', 'ill handle it myself', 'end it', 'quit', 'thats enough', 'rachel is off this',
+    'pull the post', 'keep the old key', 'the old key stays', 'keep it off', 'leave the routine off',
+  ])
+    assert.equal(takesBack(words, mates), true, words)
+  for (const words of ['not gonna lie, send it', 'bad idea to wait, send it', 'no mistake, its right', 'quit stalling and send it', 'end it with a question'])
+    assert.equal(takesBack(words, mates), false, words)
+})

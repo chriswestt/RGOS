@@ -1394,12 +1394,13 @@ export function createAgents({
     )
     // Newest first here. Every take-back is kept, however old, and the newest of the rest.
     let room = 20
-    const gone = (row) => row.status === 'stopped' || row.status === 'error'
+    // Only what he stopped himself. One whose reply failed or was declined is still his.
+    const gone = (row) => row.status === 'stopped'
     return rows
       .filter((row) => job.scope.canRead(row.runId))
       .map((row) => ({ ...row, words: ownText(row.text || spokenWords(db, row.id)) }))
       .map((row) => ({ ...row, off: !!row.words && calledBack(row.words) }))
-      // One he stopped, or that failed, orders nothing now. It is kept for what it
+      // One he stopped orders nothing now. It is kept for what it
       // took back, and for what its reply had already done.
       .filter((row) => row.words && (row.off || ((!gone(row) || acted(row)) && room-- > 0)))
       .reverse()

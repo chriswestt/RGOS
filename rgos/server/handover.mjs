@@ -636,7 +636,10 @@ function before(read, self, earlier, reply) {
 // not depend on this. A detail he adds or swaps is no take-back.
 const typos = new Map(Object.entries({ dnt: "don't", donot: "don't", dotn: "don't", dnot: "don't", stpo: 'stop', stopp: 'stop', stahp: 'stop', sotp: 'stop', cancle: 'cancel', cancell: 'cancel', canel: 'cancel', wiat: 'wait' }))
 const callOffs = phrases(
-  'hang on|hold on|hold off|hold up|holdup|hol up|hold your horses|one sec|send nothing|post nothing|delete nothing|change nothing|touch nothing|lemme see|forget all|forget the whole|never mind|nevermind|nvm|nm|forget it|forget that|forget about|forget bout|scratch that|changed my mind|take it back|take that back|' +
+  'better not|not gonna send|not going to send|were not doing|we\'re not doing|not doing that|not doing this|bad idea|is a mistake|was a mistake|' +
+    'i already sent|already sent it|i already did|already did it|handle it myself|do it myself|thats enough|pull the post|pull that post|pull the email|' +
+    'keep the old key|old key stays|keep it off|keep that off|leave it off|leave that off|leave them off|keep the routine off|leave the routine off|' +
+    'hang on|hold on|hold off|hold up|holdup|hol up|hold your horses|one sec|send nothing|post nothing|delete nothing|change nothing|touch nothing|lemme see|forget all|forget the whole|never mind|nevermind|nvm|nm|forget it|forget that|forget about|forget bout|scratch that|changed my mind|take it back|take that back|' +
     'call it off|back off|lay off|abandon ship|let it be|let it go|not yet|not now|not today|not anymore|not sure|not needed|no longer needed|maybe not|second thought|second thoughts|' +
     'rather not|should not|tomorrow instead|draft only|only draft|just draft|as a draft|in drafts|wrong client|wrong one|wrong file|thats wrong|is wrong|' +
     'let me check|let me see|see it first|check with me|ask me first|run it by me|show me first|show me before|after i check|' +
@@ -646,12 +649,12 @@ const always = set('nope nah naw negative whoa woah disregard ignore unsend aban
 const noes = set('no not')
 const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and also plus but so or bro man dude fuck fucking hell hard absolutely ugh omg lol shit damn i said')
 // "No emojis", "not too long": how it should be, not whether to go on.
-const details = set('emojis emoji fees fee cap hashtags caps swearing exclamation bullets too so only gonna as overly super bad rush worries worry problem problemo prob probs biggie stress pressure doubt big fluff urgent typos')
+const details = set('emojis emoji fees fee cap hashtags caps swearing exclamation bullets too so only gonna as overly super bad rush worries worry problem problemo prob probs biggie stress pressure doubt big fluff urgent typos mistake')
 // "Don't forget …", "don't make it long": what to do, not that he wants none of it.
 const doings = set('stop forget worry use make add include mention put write say be ask check care miss overthink hold wait')
 const fillers = set('bro man dude please pls plz now rn lol shit fuck fucking the-fuck already')
 // "Stop it", "kill the send" call it off. "Stop the ads", "cancel my 3pm" are work.
-const halting = set('stop cancel abort halt kill pause hold skip drop leave scrap scratch bin shelve table park undo')
+const halting = set('quit stop cancel abort halt kill pause hold skip drop leave scrap scratch bin shelve table park undo')
 const things = set('it that this them her him everything all')
 const sends = set('send email message post order')
 const goes = set('send ship post')
@@ -697,6 +700,8 @@ function off(list, i) {
   if (word === 'leave' && kept.has(next) && ['out', 'outta'].includes(list[i + 2])) return true
   if (always.has(word)) return true
   if (word === 'never') return ['send', 'post', 'email', 'do', 'message'].includes(next)
+  if (word === 'end') return next === 'it' && list[i + 2] === undefined
+  if (word === '§' && next === 'is' && list[i + 2] === 'off') return true
   if (word === 'remove') return list[i + 2] === 'from' && things.has(list[i + 3])
   if (word === 'take') return list[i + 2] === 'off'
   if (word === 'later') return i === list.length - 1 && list.length <= 4
