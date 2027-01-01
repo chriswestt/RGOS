@@ -8,6 +8,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { hostComputer } from '../../rgos/server/computer.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const listeners = new Set()
 let response
@@ -54,7 +55,7 @@ try {
   const menu = page.getByRole('menu')
   const dialog = page.getByRole('dialog')
   const esc = () => page.keyboard.press('Escape')
-  await button('Bot computer').click()
+  await pickChatTool(page, 'Bot computer')
   await expect(dialog).toContainText('Hetzner')
   await expect(dialog).toContainText('Harbor runs on this server')
   await expect(dialog).toContainText('Shared by 2 bots')
@@ -80,49 +81,55 @@ try {
   await expect(controls).toHaveCSS('opacity', '1')
   await expect(controls.locator('button')).toHaveCount(3)
   await button('More message options', row).click()
-  await expect(menu.getByRole('menuitem')).toHaveText(['Copy', 'Read Aloud'])
+  await expect(menu.getByRole('menuitem')).toHaveText(['Copy', 'Copy request ID', 'Read aloud'])
   await esc()
   for (const which of ['left', 'right']) {
     await bubble.click({ button: which })
     await expect(menu.getByRole('menuitem')).toHaveText([
       '👍',
-      '👎',
       '❤️',
-      '😂',
       '🎉',
+      '👎',
+      '😂',
       '',
       'Reply',
       'Copy',
-      'Read Aloud',
+      'Copy request ID',
+      'Read aloud',
     ])
     if (which === 'left') await esc()
     else await item('React 👍').click()
   }
   await expect(row.locator('.rx-strip')).toContainText('👍')
   const stream = page.locator('.stream')
-  const first = page.locator('article').first()
-  const anchor = await first.innerText()
   await stream.evaluate((e) => {
     e.scrollTop = 360
   })
   await expect(button('Jump to latest')).toBeVisible()
+  // Scrolling up brings earlier rows in above. Let that finish before marking the place.
+  await page.waitForTimeout(700)
+  // textContent, as a row far above the view may not be painted yet.
+  const first = page.locator('article').first()
+  const anchor = await first.textContent()
   const top = await stream.evaluate((e) => e.scrollTop)
   await send(
-    'Write a content script',
+    // The words stay in the chat; a card is for a page asked for, or a very long reply.
+    'Write a content script as a page',
     'Here is the complete video script. Start by filming at sunrise on the eastern pier.',
   )
-  await expect(button('New messages')).toBeVisible()
+  await expect(button('1 new message')).toBeVisible()
   await expect(page.locator('.is-page')).toHaveCount(1)
-  assert.equal(await first.innerText(), anchor)
+  assert.equal(await first.textContent(), anchor)
   assert.equal(await stream.evaluate((e) => e.scrollTop), top)
-  await button('New messages').click()
-  await send('How are things going?', 'a'.repeat(4100))
+  await button('1 new message').click()
+  await send('How are things going?', 'a'.repeat(6100))
   await expect(page.locator('.is-page')).toHaveCount(2)
   await send('Status update', 'Ready for review', other.threadId)
   const avatar = page.locator('.chat-link[aria-label="Boat"]')
-  await expect(avatar.locator('.dot')).toHaveCSS('background-color', 'rgb(39, 199, 111)')
-  await expect(avatar.locator('.avatar')).toHaveCSS('border-radius', '50%')
-  assert.ok((await avatar.locator('.avatar').boundingBox()).width <= 32)
+  await expect(avatar.locator('.dot')).toHaveCSS('background-color', 'rgb(126, 174, 248)')
+  // An unchosen avatar is the bot's character, which keeps its own outline.
+  await expect(avatar.locator('.avatar')).toHaveClass(/bot-character/)
+  assert.ok((await avatar.locator('.avatar').boundingBox()).width <= 39) // a 36px list portrait, its art drawn slightly over
   await avatar.click()
   await expect(avatar.locator('.dot')).toHaveCount(0)
   assert.deepEqual(errors, [])
