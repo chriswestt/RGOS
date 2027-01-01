@@ -147,6 +147,87 @@ test('health and file calls pass straight through', async () => {
   assert.ok(calls.every((c) => c.signal === signal))
 })
 
+// Stands in for the service's /put and /take over one file held in memory.
+function disk(start) {
+  const state = { file: start }
+  const { computer, calls } = setup((body) => {
+    if ('base64' in body) {
+      const piece = Buffer.from(body.base64, 'base64')
+      state.file = body.append ? Buffer.concat([state.file, piece]) : piece
+      return { path: body.path, bytes: piece.length }
+    }
+    const piece = state.file.subarray(body.offset, body.offset + body.length)
+    return {
+      base64: piece.toString('base64'),
+      size: state.file.length,
+      done: body.offset + piece.length >= state.file.length,
+    }
+  })
+  return { computer, calls, state }
+}
+
+test('files travel in pieces of at most 1 MiB', async () => {
+  const data = Buffer.alloc(2 * 1024 * 1024 + 3, 9)
+  data[data.length - 1] = 0
+  const { computer, calls, state } = disk(Buffer.from('old'))
+  assert.deepEqual(await computer.put({ path: 'f.bin', data }), { bytes: data.length })
+  assert.deepEqual(state.file, data)
+  assert.deepEqual(
+    calls.map((c) => [c.path, !!c.body.append]),
+    [['/put', false], ['/put', true], ['/put', true]],
+  )
+  assert.deepEqual((await computer.take({ path: 'f.bin' })).data, data)
+  assert.equal(calls.length, 6)
+  assert.deepEqual(await computer.put({ path: 'f.bin', data: Buffer.alloc(0) }), { bytes: 0 })
+  assert.deepEqual((await computer.take({ path: 'f.bin' })).data, Buffer.alloc(0))
+})
+
+test('take and put refuse oversized files with a message the owner may see', async () => {
+  const { computer, calls } = disk(Buffer.alloc(3 * 1024 * 1024))
+  await assert.rejects(computer.take({ path: 'f', max: 2 * 1024 * 1024 }), {
+    expose: true,
+    message: 'That file is too large to move. The limit is 2 MB.',
+  })
+  // Refused on the first reply, not after fetching it all.
+  assert.equal(calls.length, 1)
+  await assert.rejects(computer.put({ path: 'f', data: Buffer.alloc(100 * 1024 * 1024 + 1) }), { expose: true })
+  await assert.rejects(computer.put({ path: 'f', data: 'text' }), /Buffer/)
+  assert.equal(calls.length, 1)
+})
+
+test('a missing file and an old service are explained, and a lost connection is not exposed', async () => {
+  const failing = (status, message) =>
+    setup(() => {
+      throw Object.assign(Error(message), status && { status })
+    }).computer
+  await assert.rejects(failing(400, 'That file or folder does not exist.').take({ path: 'f' }), {
+    expose: true,
+    message: 'That file or folder does not exist.',
+  })
+  const old = failing(404, 'There is no such action.')
+  const update = { expose: true, message: 'The team computer needs its update before it can move files.' }
+  await assert.rejects(old.take({ path: 'f' }), update)
+  await assert.rejects(old.put({ path: 'f', data: Buffer.from('x') }), update)
+  await assert.rejects(failing(0, 'The computer could not be reached.').take({ path: 'f' }), (error) => !error.expose)
+})
+
+test('a file holding a saved key is not handed back', async () => {
+  const withVault = { ...vault, values: () => [{ variable: 'POSTIZ_API_KEY', value: api }] }
+  for (const form of [api, Buffer.from(api).toString('base64')]) {
+    const { computer } = setup(
+      () => ({ base64: Buffer.from('\0 ' + form).toString('base64'), size: form.length + 2, done: true }),
+      { vault: withVault },
+    )
+    await assert.rejects(computer.take({ path: 'f' }), (error) => error.expose && !leaks(error.message))
+  }
+})
+
+test('a file that changes on the way is refused', async () => {
+  let calls = 0
+  const { computer } = setup(() => ({ base64: 'YWI=', size: 4 + calls++, done: false }))
+  await assert.rejects(computer.take({ path: 'f' }), /changed while/)
+})
+
 test('bot names become folder names', () => {
   const { slug } = setup().computer
   assert.equal(slug('Finance & Legal'), 'finance-legal')
@@ -167,6 +248,8 @@ test('the default transport posts JSON over a unix socket and maps errors', asyn
       if (req.url === '/read') return res.writeHead(400).end('{"error":"That file is not text."}')
       if (req.url === '/write') return res.writeHead(500).end('oops')
       if (req.url === '/list') return res.end('not json')
+      // How a service from before /take answers.
+      if (req.url === '/take') return res.writeHead(404).end('{"error":"There is no such action."}')
       if (req.url === '/search') return res.end('"' + 'a'.repeat(2 * 1024 * 1024) + '"')
       // /health never answers, so the caller has to stop it.
     })
@@ -182,6 +265,7 @@ test('the default transport posts JSON over a unix socket and maps errors', asyn
   assert.deepEqual(JSON.parse(result.stdout), { command: 'héllo', env: { POSTIZ_API_KEY: '[POSTIZ_API_KEY]' } })
   await assert.rejects(computer.read({}), { message: 'That file is not text.' })
   await assert.rejects(computer.write({}), /error \(500\)/)
+  await assert.rejects(computer.take({ path: 'f' }), { expose: true, message: /needs its update/ })
   await assert.rejects(computer.list({}), /unreadable/)
   await assert.rejects(computer.search({}), /too large/)
   await assert.rejects(computer.health(AbortSignal.timeout(50)), { name: 'AbortError' })

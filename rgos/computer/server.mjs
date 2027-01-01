@@ -11,6 +11,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const MB = 1024 * 1024
+const CHUNK = MB
+const MAX_FILE = 100 * MB
 const HEAD = 20_000
 const TAIL = 40_000
 const TOOLS = ['rg', 'ffmpeg', 'python3', 'node', 'git', 'jq']
@@ -151,7 +153,7 @@ function integer(value, fallback, min, max, name) {
 }
 
 export function createComputer({
-  workspace, tmp = '/tmp', maxRunning = 4, rg = true, processes = dedicated && linuxProcesses,
+  workspace, tmp = '/tmp', maxRunning = 8, rg = true, processes = dedicated && linuxProcesses,
 }) {
   if (lstatSync(resolve(workspace)).isSymbolicLink()) throw Error('The workspace cannot be a symbolic link.')
   const running = new Set()
@@ -306,7 +308,7 @@ export function createComputer({
       if (typeof value !== 'string' || value.length > 8192 || value.includes('\0'))
         throw new Refuse(`The env value ${name} must be text of at most 8192 characters.`)
     }
-    const timeoutMs = integer(body.timeoutMs, 120_000, 1, 900_000, 'timeoutMs')
+    const timeoutMs = integer(body.timeoutMs, 120_000, 1, 2_400_000, 'timeoutMs')
     const deadline = performance.now() + timeoutMs
     return schedule({ exclusive, timeoutMs, signal }, async () => {
       const { path: cwd } = await confine(workspace, body.cwd || '.', [tmp])
@@ -357,7 +359,24 @@ export function createComputer({
     if (typeof content !== 'string') throw new Refuse('content must be text.')
     const bytes = Buffer.byteLength(content)
     if (bytes > MB) throw new Refuse('content is over 1 MB.')
-    const { root, path } = await confine(workspace, body.path)
+    return { path: await save(body.path, content, append), bytes }
+  }
+
+  // Binary files arrive in pieces, so one request stays small.
+  async function put(body) {
+    const { base64, append } = body
+    if (typeof base64 !== 'string') throw new Refuse('base64 must be text.')
+    // Measured before decoding, and checked strictly because Buffer skips what it cannot read.
+    const tooBig = 'The chunk is over 1 MB.'
+    if (base64.length > Math.ceil(CHUNK / 3) * 4) throw new Refuse(tooBig)
+    if (base64.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new Refuse('base64 is not valid.')
+    const data = Buffer.from(base64, 'base64')
+    if (data.length > CHUNK) throw new Refuse(tooBig)
+    return { path: await save(body.path, data, append, MAX_FILE), bytes: data.length }
+  }
+
+  async function save(input, content, append, maxSize = Infinity) {
+    const { root, path } = await confine(workspace, input)
     const info = await stat(path).catch((error) => {
       if (error.code !== 'ENOENT') throw error
     })
@@ -370,13 +389,38 @@ export function createComputer({
       throw error
     })
     try {
-      if (!(await file.stat()).isFile()) throw new Refuse('That path is not a file.')
+      const held = await file.stat()
+      if (!held.isFile()) throw new Refuse('That path is not a file.')
+      if ((append ? held.size : 0) + Buffer.byteLength(content) > maxSize)
+        throw new Refuse('That file would be over 100 MB.')
       if (!append) await file.truncate(0)
       await file.writeFile(content)
     } finally {
       await file.close()
     }
-    return { path: relative(root, path), bytes }
+    return relative(root, path)
+  }
+
+  async function take(body) {
+    const offset = integer(body.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset')
+    const length = integer(body.length, CHUNK, 1, CHUNK, 'length')
+    const { path } = await confine(workspace, body.path)
+    // Opened and checked the same way as reading.
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) throw new Refuse('That is not a file.')
+      const data = Buffer.alloc(Math.max(0, Math.min(length, info.size - offset)))
+      let got = 0
+      while (got < data.length) {
+        const { bytesRead } = await file.read(data, got, data.length - got, offset + got)
+        if (!bytesRead) break
+        got += bytesRead
+      }
+      return { base64: data.toString('base64', 0, got), size: info.size, done: offset + got >= info.size }
+    } finally {
+      await file.close()
+    }
   }
 
   async function list(body) {
@@ -499,7 +543,7 @@ export function createComputer({
     return { ok: true, workspace, tools: Object.fromEntries(TOOLS.map((tool) => [tool, found.has(`found:${tool}`)])) }
   }
 
-  const routes = { '/run': run, '/read': read, '/write': write, '/list': list, '/search': search, '/health': health }
+  const routes = { '/run': run, '/read': read, '/write': write, '/put': put, '/take': take, '/list': list, '/search': search, '/health': health }
 
   async function parse(req) {
     const chunks = []

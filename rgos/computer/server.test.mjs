@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -202,11 +202,12 @@ test('long output keeps the start and the end', async () => {
   assert.ok(reply.stdout.length < 60100)
 })
 
-test('a fifth command is told to wait', async () => {
+test('a ninth command is told to wait', async () => {
   const abort = new AbortController()
-  const held = [1, 2, 3, 4].map((n) => send('/run', { command: hang(`c${n}.pid`) }, { signal: abort.signal }))
+  const eight = [1, 2, 3, 4, 5, 6, 7, 8]
+  const held = eight.map((n) => send('/run', { command: hang(`c${n}.pid`) }, { signal: abort.signal }))
   const settled = Promise.allSettled(held)
-  const all = await Promise.all([1, 2, 3, 4].map((n) => until(() => pids(`c${n}.pid`))))
+  const all = await Promise.all(eight.map((n) => until(() => pids(`c${n}.pid`))))
   const reply = await send('/run', { command: 'true' })
   assert.equal(reply.status, 429)
   assert.equal(reply.error, 'The computer is busy. Try again shortly.')
@@ -330,6 +331,51 @@ test('write and read', async () => {
   await rm(join(workspace, 'big.txt'))
 })
 
+test('put and take move bytes in pieces', async () => {
+  const first = Buffer.alloc(1024 * 1024, 7)
+  const second = Buffer.from([0, 255, 1, 0])
+  const written = await send('/put', { path: 'bytes/deep/f.bin', base64: first.toString('base64') })
+  assert.deepEqual(written, { status: 200, path: 'bytes/deep/f.bin', bytes: first.length })
+  await send('/put', { path: 'bytes/deep/f.bin', base64: second.toString('base64'), append: true })
+  assert.deepEqual(await readFile(join(workspace, 'bytes/deep/f.bin')), Buffer.concat([first, second]))
+
+  const head = await send('/take', { path: 'bytes/deep/f.bin' })
+  assert.equal(head.size, first.length + 4)
+  assert.equal(head.done, false)
+  assert.deepEqual(Buffer.from(head.base64, 'base64'), first)
+  const tail = await send('/take', { path: 'bytes/deep/f.bin', offset: first.length, length: 5_000_000 })
+  assert.equal(tail.done, true)
+  assert.deepEqual(Buffer.from(tail.base64, 'base64'), second)
+  const part = await send('/take', { path: 'bytes/deep/f.bin', offset: first.length + 1, length: 2 })
+  assert.deepEqual([...Buffer.from(part.base64, 'base64')], [255, 1])
+  assert.equal(part.done, false)
+  const past = await send('/take', { path: 'bytes/deep/f.bin', offset: first.length * 3 })
+  assert.deepEqual([past.base64, past.done], ['', true])
+
+  await send('/put', { path: 'bytes/deep/f.bin', base64: '' })
+  assert.deepEqual(await send('/take', { path: 'bytes/deep/f.bin' }), { status: 200, base64: '', size: 0, done: true })
+})
+
+test('put and take refuse what they should', async () => {
+  const over = Buffer.alloc(1024 * 1024 + 1).toString('base64')
+  assert.match((await send('/put', { path: 'r.bin', base64: over })).error, /over 1 MB/)
+  for (const base64 of ['a', 'ab!=', 'YQ==YQ==', 5, undefined])
+    assert.equal((await send('/put', { path: 'r.bin', base64 })).status, 400, String(base64))
+  await assert.rejects(stat(join(workspace, 'r.bin')), { code: 'ENOENT' })
+
+  await writeFile(join(workspace, 'full.bin'), '')
+  await truncate(join(workspace, 'full.bin'), 100 * 1024 * 1024 - 1)
+  assert.equal((await send('/put', { path: 'full.bin', base64: 'YQ==', append: true })).status, 200)
+  const full = await send('/put', { path: 'full.bin', base64: 'YQ==', append: true })
+  assert.match(full.error, /over 100 MB/)
+  assert.equal((await stat(join(workspace, 'full.bin'))).size, 100 * 1024 * 1024)
+  await rm(join(workspace, 'full.bin'))
+
+  assert.equal((await send('/take', { path: 'bytes' })).error, 'That is not a file.')
+  assert.equal((await send('/take', { path: 'nothing.bin' })).error, 'That file or folder does not exist.')
+  assert.equal((await send('/take', { path: 'bytes/deep/f.bin', offset: -1 })).status, 400)
+})
+
 test('list honours depth and the entry cap', async () => {
   await send('/write', { path: 'tree/one/two/three/deep.txt', content: 'x' })
   const names = async (depth) => (await send('/list', { path: 'tree', depth })).entries.map((e) => e.path)
@@ -367,6 +413,8 @@ test('paths cannot leave the workspace', async () => {
     for (const [route, body] of [
       ['/read', { path }],
       ['/write', { path, content: 'bad' }],
+      ['/put', { path, base64: 'YmFk' }],
+      ['/take', { path }],
       ['/list', { path }],
       ['/search', { path, query: 'needle' }],
     ]) {

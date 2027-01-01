@@ -4,6 +4,11 @@ import { request as httpRequest } from 'node:http'
 
 const keyName = /^[A-Za-z_][A-Za-z0-9_]{0,95}$/
 const maxReply = 2 * 1024 * 1024
+const chunkSize = 1024 * 1024
+const maxFile = 100 * chunkSize
+
+const plain = (message) => Object.assign(Error(message), { expose: true })
+const megabytes = (bytes) => (bytes < chunkSize ? bytes + ' bytes' : +(bytes / chunkSize).toFixed(1) + ' MB')
 
 function post(socketPath) {
   return (path, body, signal) =>
@@ -34,7 +39,7 @@ function post(socketPath) {
               reply = JSON.parse(Buffer.concat(chunks).toString())
             } catch {}
             const ok = res.statusCode >= 200 && res.statusCode < 300
-            if (typeof reply?.error === 'string') reject(Error(reply.error))
+            if (typeof reply?.error === 'string') reject(Object.assign(Error(reply.error), { status: res.statusCode }))
             else if (!ok) reject(Error('The computer returned an error (' + res.statusCode + ').'))
             else if (!reply || typeof reply !== 'object') reject(Error('The computer sent an unreadable reply.'))
             else resolve(reply)
@@ -155,11 +160,62 @@ export function createBotComputer({ socketPath, vault, request }) {
             : value
     return hidden.length ? walk(await reply) : reply
   }
+  // Refusals from the service are plain sentences the owner may see.
+  async function move(path, body, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await send(path, body, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (error?.status === 404) throw plain('The team computer needs its update before it can move files.')
+      if (error?.status >= 400 && error.status < 500) error.expose = true
+      throw error
+    }
+  }
+
+  async function put({ path, data } = {}, signal) {
+    if (!Buffer.isBuffer(data)) throw Error('data must be a Buffer.')
+    // Refused before the first piece, so no half file is left behind.
+    if (data.length > maxFile) throw plain('That file is too large to move. The limit is ' + megabytes(maxFile) + '.')
+    let offset = 0
+    do {
+      const base64 = data.toString('base64', offset, offset + chunkSize)
+      await move('/put', { path, base64, ...(offset && { append: true }) }, signal)
+      offset += chunkSize
+    } while (offset < data.length)
+    return { bytes: data.length }
+  }
+
+  async function take({ path, max = 25 * chunkSize } = {}, signal) {
+    const pieces = []
+    let offset = 0
+    let size
+    for (;;) {
+      const reply = await move('/take', { path, offset, length: chunkSize }, signal)
+      size ??= reply.size
+      if (size > max) throw plain('That file is too large to move. The limit is ' + megabytes(max) + '.')
+      const piece = Buffer.from(reply.base64, 'base64')
+      pieces.push(piece)
+      offset += piece.length
+      // A file being rewritten would otherwise come back stitched from two versions.
+      if (reply.size !== size || offset > size || (!piece.length && !reply.done))
+        throw plain('That file changed while it was being moved. Try again.')
+      if (reply.done) break
+    }
+    const data = Buffer.concat(pieces)
+    // Replacing bytes would corrupt the file, so one that holds a saved key stays where it is.
+    if (everything().some(({ form }) => data.includes(form)))
+      throw plain('That file holds a saved Vault key, so it cannot be moved.')
+    return { data }
+  }
+
   return {
     health: (signal) => send('/health', {}, signal),
     run,
     read: (input, signal) => clean(send('/read', input, signal)),
     write: (input, signal) => send('/write', input, signal),
+    put,
+    take,
     list: (input, signal) => clean(send('/list', input, signal)),
     search: (input, signal) => clean(send('/search', input, signal)),
     slug,

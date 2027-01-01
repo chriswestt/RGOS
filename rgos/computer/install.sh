@@ -25,7 +25,7 @@ unit=rgos-computer.service
 socket_unit=rgos-computer.socket
 socket=/run/rgos-computer/exec.sock
 node=/opt/rgos/node/bin/node
-packages=(curl ripgrep jq ffmpeg python3-venv python3-pip sqlite3 unzip zip)
+packages=(curl ripgrep jq ffmpeg python3-venv python3-pip sqlite3 unzip zip poppler-utils)
 
 check_folder() {
   [[ ! -L $1 && ( ! -e $1 || -d $1 ) ]] || fail "$1 must be a real folder, not a file or link."
