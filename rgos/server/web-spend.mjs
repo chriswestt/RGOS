@@ -247,10 +247,6 @@ export function paymentPage(url, frame) {
     return !signingIn.test(path) && paidPage(host, path)
   })
 }
-// Words that may only lead on to the step that pays.
-const leading = /^(?:buy(?: it)? now\b|(?:buy|pay|check ?out) with\b|(?:secure |express )?check ?out\b)/
-export const leadsOn = (...words) => words.some((each) => leading.test(plain(each)))
-
 function buyingPage(host, path) {
   if (pastPages.test(path) || signingIn.test(path)) return false
   return buyingHost.test(host) || path.split(/[^a-z]+/).some((part) => buyingPart.test(part))

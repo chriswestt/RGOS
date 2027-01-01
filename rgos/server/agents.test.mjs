@@ -2918,6 +2918,9 @@ async function browserService() {
       }
       s.seen.push(move.do + ' ' + (move.ref ?? move.key))
       s.moves.push({ bot, ...move, secret: move.secret !== undefined, ...(value !== undefined && { value }) })
+      // Where the press leads, and what that page says.
+      if (s.lands?.[move.ref]) s.url = s.lands[move.ref]
+      if (s.result) return page(s.result)
       // A careless page repeats what was typed.
       return page('You typed ' + (value && move.secret !== undefined ? '[the saved value]' : value))
     },
@@ -3521,41 +3524,60 @@ test('a choice that pays uses the tap up like a press', async (t) => {
   assert.equal(web.moves.length, 1)
 })
 
-test('a press that only leads on keeps the tap when the card showed a total', async (t) => {
-  const at = (label, path, total = '') => ({ label, role: 'button', url: 'https://shop.example.com/' + path, total })
-  const total = 'Total: $32.39'
-  const now = at('Buy Now', 'item/cable', total)
-  const one = await tapped(t, now, [now, at('Place order', 'order/review', total), at('Place order', 'order/review', total)])
-  assert.deepEqual(one.ran, [true, true, false])
-  // The same button does not go twice on one tap.
-  assert.deepEqual((await tapped(t, now, [now, now])).ran, [true, false])
-  // A press that shows no total is still only covered if it is the one on the card.
-  assert.deepEqual((await tapped(t, at('Place order', 'x', total), [at('Pay with PayPal', 'item/cable')])).ran, [false])
-  const onward = await tapped(t, at('Place order', 'x', total), [at('Buy it now', 'item/cable', total), at('Place order', 'x', total)])
-  assert.deepEqual(onward.ran, [true, true])
-  // No total on the card yet: the button that shows it asks once more.
-  const unseen = await tapped(t, at('Buy Now', 'item/cable'), [at('Buy Now', 'item/cable'), at('Place order', 'order/review', total)])
-  assert.deepEqual(unseen.ran, [true, false])
-  assert.equal(unseen.next.summary, 'Pay $32.39 on shop.example.com?')
-  // On a payment page even these words are the payment.
-  const pay = at('Pay with PayPal', 'payment', total)
-  assert.deepEqual((await tapped(t, pay, [pay, at('Place order', 'x', total)])).ran, [true, false])
+const amazon = (label, path, total = 'Total: $45.10') => ({ label, role: 'button', tag: 'button', form: '', url: 'https://www.amazon.com' + path, total })
+
+// One tap on the first button, then each of these in the next turn, every one landing where told.
+async function afterTap(t, buttons, { lands = [], result = '' } = {}) {
+  const web = await browserService()
+  web.url = buttons[0].url
+  web.about = { n0: buttons[0] }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('n0'))), 'Card.')
+  const runId = await f.ask('buy it')
+  const card = (await f.messages(runId)).find((m) => m.botId)
+  web.about = Object.fromEntries(buttons.map((about, i) => ['n' + i, about]))
+  web.lands = Object.fromEntries(lands.map((url, i) => ['n' + i, url]))
+  web.result = result
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => each(call, buttons.map((_, i) => click('n' + i))))), 'Done.')
+  await f.runtime.action({ type: 'approveRequest', messageId: card.approval && card.id })
+  const approved = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(approved.runId)
+  return { got, paid: web.moves.length, next: (await f.messages(approved.runId)).find((m) => m.botId).approval }
+}
+
+test('no second charge on one tap, however the first one answers', async (t) => {
+  const buy = amazon('Buy now', '/dp/B0')
+  const slow = 'The press was sent, but the page has not answered yet. Look again before pressing anything.'
+  for (const [name, buttons, how] of [
+    ['unrecognised done page', [buy, amazon('Buy again', '/dp/B0')], { result: 'Success! Your item ships today.' }],
+    ['same item, second address', [buy, amazon('Buy now', '/gp/product/B0')], { result: 'Success!' }],
+    ['slow charge', [buy, amazon('Buy now', '/dp/B0/ref=2')], { result: slow }],
+    ['slow charge that moved to checkout', [buy, amazon('Place order', '/checkout')], { result: slow, lands: ['https://www.amazon.com/checkout'] }],
+    ['pay with, to a done page', [amazon('Pay with Visa 4242', '/checkout/review'), amazon('Place order', '/checkout/review')], { result: 'Success!' }],
+    ['recognised done page', [buy, amazon('Buy again', '/dp/B0')], { result: 'Thank you for your order' }],
+    ['stays put', [buy, amazon('Place order', '/checkout')], {}],
+    ['account page', [buy, amazon('Place order', '/checkout')], { lands: ['https://www.amazon.com/your-account/orders'] }],
+    ['success address', [buy, amazon('Place order', '/checkout')], { lands: ['https://www.amazon.com/checkout/success'] }],
+    ['another site', [buy, amazon('Place order', '/checkout')], { lands: ['https://other.example/checkout'] }],
+  ]) {
+    const { got, paid, next } = await afterTap(t, buttons, how)
+    assert.equal(paid, 1, name)
+    assert.match(got[1].text, /nothing was pressed/i, name)
+    assert(next, name)
+    if (how.result === slow) assert.match(got[0].text, /The press was sent.*Look again before pressing anything/, name)
+  }
 })
 
-test('a lead-on that lands on a confirmation uses the tap up', async (t) => {
-  const web = await browserService()
-  web.about = { e1: { label: 'Buy Now', role: 'button', url: 'https://shop.example.com/item', total: 'Total: $9.00' } }
-  const f = await team(t, { botBrowser: web.botBrowser })
-  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
-  const runId = await f.ask('buy it')
-  let got
-  f.play = async ({ run }) => {
-    web.url = 'https://shop.example.com/thank-you'
-    web.about.e2 = { label: 'Place order', role: 'button', url: 'https://shop.example.com/x', total: 'Total: $9.00' }
-    got = await run((call) => each(call, [click('e1'), click('e2')]))
-    return 'Done.'
-  }
-  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
-  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
-  assert.deepEqual(got.map((answer) => !/nothing was pressed/i.test(answer.text)), [true, false])
+test('a press that has plainly only moved on keeps the tap for the step that pays', async (t) => {
+  const lands = ['https://www.amazon.com/checkout']
+  const one = await afterTap(t, [amazon('Buy Now', '/dp/B0'), amazon('Place order', '/checkout'), amazon('Place order', '/checkout/review')], { lands })
+  assert.equal(one.paid, 2)
+  assert.match(one.got[2].text, /nothing was pressed/i)
+  // Through another checkout step it is still one tap, and still one payment.
+  const two = await afterTap(t, [amazon('Pay with Visa 4242', '/checkout/review'), amazon('Place order', '/checkout/payment')], {
+    lands: ['https://www.amazon.com/checkout/payment'],
+  })
+  assert.equal(two.paid, 2)
+  assert.equal(two.next, undefined)
 })

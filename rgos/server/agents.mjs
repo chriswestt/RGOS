@@ -11,7 +11,7 @@ import { shownText, spokenWords } from './voice.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox, siteOf } from './toolbox.mjs'
-import { holds, holdsChoice, leadsOn, parseKey, paymentPage, readSum, shownSum } from './web-spend.mjs'
+import { holds, holdsChoice, parseKey, readSum, shownSum } from './web-spend.mjs'
 import { openBridge } from './agent-bridge.mjs'
 
 // Only these clients can call tools. The others keep answering with text.
@@ -577,9 +577,37 @@ export function createAgents({
   // sent together cannot take each other's.
   const stepKey = (at) => String(at?.ref ?? (at?.key === undefined ? '' : (parseKey(at.key)?.key ?? at.key)))
   // A page that says the order is in.
-  const ordered = /\b(?:thank(?:s| you) for (?:your )?(?:order|purchase|payment)|order (?:has been |was )?(?:placed|confirmed|received|complete[d]?)|order (?:confirmation|number)|payment (?:successful|received|complete[d]?|confirmed)|purchase (?:complete[d]?|successful)|your order is (?:confirmed|on its way)|receipt)\b/i
-  const confirmed = (page) =>
-    ordered.test(`${page?.title ?? ''}\n${page?.text ?? ''}`) || /(?:thank|confirm(?:ed|ation)|success|complete|receipt)/i.test(URL.parse(String(page?.url))?.pathname ?? '')
+  const ordered = /\b(?:success(?:ful(?:ly)?)?|thank(?:s| you) for (?:your )?(?:order|purchase|payment)|order (?:has been |was )?(?:placed|confirmed|received|complete[d]?)|order (?:confirmation|number)|payment (?:successful|received|complete[d]?|confirmed)|purchase (?:complete[d]?|successful)|your order is (?:confirmed|on its way)|receipt)\b/i
+  // Where a page is, without what follows "?".
+  const addressOf = (url) => {
+    const at = URL.parse(String(url))
+    return at ? at.hostname.replace(/^www\./, '') + at.pathname.replace(/\/$/, '') + at.hash.split('?')[0] : ''
+  }
+  // A cart, a checkout, an order review or a payment page, and none that comes after.
+  function onTheWay(at) {
+    const words = (at.pathname + at.hash.split('?')[0]).toLowerCase().split(/[^a-z]+/)
+    const any = (...list) => list.some((word) => words.includes(word))
+    if (any('account', 'profile', 'history', 'settings', 'success', 'thank', 'thanks', 'thankyou', 'complete', 'completed', 'confirmation', 'confirmed', 'receipt', 'status', 'done'))
+      return false
+    return (
+      /^(?:checkout|cart|pay|payment|payments)\./i.test(at.hostname) ||
+      any('cart', 'basket', 'bag', 'checkout', 'checkouts', 'pay', 'payment', 'payments') ||
+      (any('order', 'orders') && any('review'))
+    )
+  }
+  // The one case a tap outlasts a press: it has plainly only moved the purchase on.
+  function movedOn(after, { site, onward }) {
+    const at = URL.parse(String(after?.url))
+    const said = `${after?.title ?? ''}\n${after?.text ?? ''}`
+    return (
+      !!at &&
+      at.hostname.replace(/^www\./, '') === site &&
+      addressOf(after.url) !== onward.from &&
+      onTheWay(at) &&
+      !/the press was sent/i.test(said) &&
+      !ordered.test(said)
+    )
+  }
   // Makes a press. An approved one is used up before it is made, so a restart or
   // a page that closes itself cannot pay twice. It is given back only when the
   // service marks the refusal as one from before anything was sent to the page.
@@ -604,10 +632,10 @@ export function createAgents({
     }
     try {
       const page = await step(token === undefined ? move : { ...move, token })
-      // A press that only led on keeps the tap, for another button than itself.
-      if (using?.onward && !confirmed(page)) {
+      // Kept for the step that pays, and then for another button than this one.
+      if (using && movedOn(page, using)) {
         const { onward, ...press } = using
-        giveBack({ ...press, led: [...(press.led ?? []), onward] })
+        giveBack({ ...press, led: [...(press.led ?? []), onward.here] })
       }
       return page
     } catch (error) {
@@ -723,10 +751,8 @@ export function createAgents({
       // One press that pays, or one choice that does: taken now, and given back
       // only if the page is never touched.
       ctx.press = undefined
-      // With a total on the card, a press that only leads on does not use the tap
-      // up. It does when a total shows with it or the page takes payment.
-      const final = paymentPage(page.url, page.frame) || (clean(sum) && !leadsOn(button, words))
-      ;(ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), clean(ok.sum) && !final ? { ...ok, onward: here } : ok)
+      // Where it is pressed from, to see afterwards where it led.
+      ;(ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), { ...ok, onward: { here, from: addressOf(page.url) } })
       return judged()
     }
     // The one he had approved, then called off. Pressing again asks him anew.
