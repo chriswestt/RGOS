@@ -53,7 +53,9 @@ function cut(text) {
 
 // `from`, `seconds` and `timeout` are all in seconds.
 // `quality` is 'fast' or 'best' (the default). `hint` is names and terms the speaker may use.
-export async function transcribe(computer, path, { language, from, seconds, timeout = maxSeconds, quality, hint } = {}, signal) {
+// `wait` is how many seconds to wait for another transcription of the same quality to end.
+// `cache: false` hears the file afresh and leaves nothing beside it.
+export async function transcribe(computer, path, { language, from, seconds, timeout = maxSeconds, quality, hint, wait, cache } = {}, signal) {
   signal?.throwIfAborted()
   if (!computer?.run) return failed(notSetUp)
   // Relative paths mean the workspace, as they do for the file tools.
@@ -63,7 +65,7 @@ export async function transcribe(computer, path, { language, from, seconds, time
     result = await computer.run(
       {
         command,
-        stdin: JSON.stringify({ path: file, language, from_seconds: from, seconds, quality, hint }),
+        stdin: JSON.stringify({ path: file, language, from_seconds: from, seconds, quality, hint, wait_seconds: wait, cache }),
         timeoutMs: Math.min(Math.max(Math.round(timeout) || maxSeconds, 1), maxSeconds) * 1000,
       },
       { signal },

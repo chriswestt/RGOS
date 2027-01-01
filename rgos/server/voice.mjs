@@ -72,6 +72,12 @@ function wait(promise, signal) {
   })
 }
 
+// How a voice note is heard: the fast model, in English, waiting its turn behind another note
+// for most of the time left, and afresh, so nothing a bot left beside the file can pass as his words.
+const voiceNote = (left, names) => {
+  const timeout = Math.ceil(left / 1000)
+  return { seconds: MAX_SECONDS, timeout, quality: 'fast', language: 'en', cache: false, wait: Math.max(0, timeout - 60), hint: names.slice(0, 200) || undefined }
+}
 // `names` gives the words he is likely to say that a transcriber would mishear: the team's names.
 export function createVoice({ db, transcribe, computer, attachments, veil = (text) => text, secretLike = hasSecret, names = () => '', now = Date.now }) {
   // Files being heard right now, so two bots in a group hear one once.
@@ -105,7 +111,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
     const both = AbortSignal.any([signal, deadline.signal])
     try {
       const path = await copy(file, message, both)
-      const result = await transcribe(computer, path, { seconds: MAX_SECONDS, timeout: Math.ceil(deadline.left() / 1000), quality: 'fast', hint: names().slice(0, 200) || undefined }, both)
+      const result = await transcribe(computer, path, voiceNote(deadline.left(), names()), both)
       signal.throwIfAborted()
       if (!result.ok) return save(file.id, { failure: veil(result.reason) })
       if (result.duration > MAX_SECONDS || result.next != null)
