@@ -9,6 +9,7 @@ import { hasPrivateKey } from './secret-text.mjs'
 import { mailboxAddress } from './gmail-drafts.mjs'
 import { mayLeave } from './outside.mjs'
 import { reads, spends } from './app-spend.mjs'
+import { veiler } from './veil.mjs'
 
 const contentLimit = 60000
 const summaryLimit = 140
@@ -389,12 +390,10 @@ async function appAct(deps, ctx, { app, action, input, account }) {
   const reply = await deps.integrations.action(
     { action: 'execute', ...appCall(app, action, account), arguments: input },
     ctx.reader,
-    // Called as the request leaves, so a real send is never called unsent.
-    () => {
-      ctx.signal?.throwIfAborted()
-      if (!reads(app, action)) ctx.reach?.()
-    },
+    () => ctx.signal?.throwIfAborted(),
   )
+  // Only a send that went through, or may have, backs up "I sent it".
+  if (!reads(app, action) && (reply.successful === true || reply.unknown)) ctx.reach?.()
   const name = short(app, 40)
   if (reply.choices)
     return accountChoices(
@@ -1165,6 +1164,7 @@ const tools = [
 ]
 
 export function createToolbox(deps) {
+  const veil = veiler(deps.vault)
   const table = new Map(tools.map((entry) => [entry.name, entry]))
   // A dependency that cannot even say whether it is ready counts as absent.
   const ready = (entry, ctx) => {
@@ -1238,10 +1238,11 @@ export function createToolbox(deps) {
   async function call(ctx, name, args) {
     const entry = table.get(name)
     const kind = entry?.kind ?? 'read'
+    // Whatever a tool brings back, a saved key in it shows as its name.
     const shape = ({ ok, content, summary, outcome }) => ({
       ok,
       ...(outcome && { outcome }),
-      content: clip(typeof content === 'string' ? content : (JSON.stringify(content) ?? ''), contentLimit),
+      content: clip(veil(typeof content === 'string' ? content : (JSON.stringify(content) ?? '')), contentLimit),
       summary: summary.length > summaryLimit ? summary.slice(0, summaryLimit - 1) + '…' : summary,
       kind,
     })

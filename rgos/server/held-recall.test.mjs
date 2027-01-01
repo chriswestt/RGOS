@@ -89,7 +89,7 @@ async function fixture(t) {
       const asked = recent.flatMap((m, i) => (m.text.includes('BUCKTAIL-LANTERN') ? [i] : []))
       if (expect === 'unfinished') {
         assert.ok(asked.length)
-        for (const i of asked) assert.match(recent[i + 1].text, /\(did not finish\)$/)
+        for (const i of asked) assert.match(recent[i + 1].text, /\((?:did not finish|stopped by the owner)\)$/)
         assert.ok(!JSON.stringify(section('Earlier same-chat owner messages')).includes('BUCKTAIL-LANTERN'))
       } else assert.equal(prompt.includes('BUCKTAIL-LANTERN'), expect)
     },

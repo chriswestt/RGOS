@@ -81,8 +81,9 @@ for (const state of ['error', 'paused', 'stopped']) {
       const shown = JSON.parse(recent.prompt.split('Recent messages: ')[1].split('\n')[0])
       assert.equal(shown[0].text, 'Aerostat decision marker5701')
       const replies = shown.slice(1)
-      assert.ok(replies.some((m) => m.text === 'Partial conclusion (did not finish)'))
-      assert.ok(replies.every((m) => m.text.endsWith('(did not finish)')))
+      // A run the owner stopped is marked as his choice, any other as not finished.
+      assert.ok(replies.some((m) => /^Partial conclusion \((?:did not finish|stopped by the owner)\)$/.test(m.text)))
+      assert.ok(replies.every((m) => /\((?:did not finish|stopped by the owner)\)$/.test(m.text)))
       assert.doesNotMatch(recent.prompt, /Late answer/)
       await age()
       open()

@@ -221,6 +221,10 @@ export function createQuestions(db, check) {
   const clear = db.prepare('DELETE FROM question_turns WHERE messageId=? AND remind=1')
   const forget = db.prepare('DELETE FROM question_turns WHERE runId=?')
   const remind = db.prepare('UPDATE question_turns SET remind=1 WHERE runId=?')
+  const working = db.prepare(`SELECT t.runId FROM question_turns t JOIN runs r ON r.id=t.runId
+    WHERE t.messageId=? AND t.runId<>? AND r.status='working'`)
+  // Replies that were running when the owner answered their card with a tap.
+  const halted = new Set()
   return {
     // Pin the exact card before this owner turn can be queued. Never let a
     // later question, a routine or an imported reference answer it instead.
@@ -279,6 +283,33 @@ export function createQuestions(db, check) {
       } else remind.run(job.runId)
       record({ runId: card.runId })
     },
+    // His typed reply is about to start real work, so it has answered the card and a
+    // later tap is refused. If he tapped first, that answer wins and this reply must not act.
+    close(job, record) {
+      if (halted.has(job.runId)) return false
+      const card = job.pendingQuestion
+      if (!card || card.direct) return true
+      const by = find.get(card.id)?.answeredBy
+      if (by) return by === job.runId
+      mark.run(job.runId, card.id)
+      clear.run(card.id)
+      record({ runId: card.runId })
+      return true
+    },
+    // The bot has moved on and is doing real work, so a card it asked earlier in
+    // this chat is over. A tap on it later would run that request a second time.
+    supersede(job, record) {
+      const row = latest.get(job.threadId, job.botId)
+      if (!row || row.runId === job.runId) return
+      try {
+        if (!mark.run(job.runId, row.messageId).changes) return
+      } catch {
+        // This reply already answered another card. One is enough.
+        return
+      }
+      clear.run(row.messageId)
+      record({ runId: row.runId })
+    },
     save(messageId, items) {
       save.run(messageId, JSON.stringify(items))
     },
@@ -309,6 +340,9 @@ export function createQuestions(db, check) {
       })
       if (!prior) {
         check(event.type !== 'duplicate', 'Request ID already used.')
+        // A reply he typed while this card was open may still be running. The tap is
+        // the answer now, so that reply must not also act on the request.
+        for (const { runId } of working.all(p.messageId, event.runId)) halted.add(runId)
         mark.run(event.runId, p.messageId)
         clear.run(p.messageId)
         record({ runId: row.runId })

@@ -179,7 +179,7 @@ export function keyLines(text) {
   const found = findSecrets(text)
   // A value that would be cut short at a ; or & is not saved this way.
   const cut = lines.some(([, value]) =>
-    found.some((s) => value.startsWith(s.value) && /^[;&|"'`()]/.test(value.slice(s.value.length))),
+    found.some((s) => value.startsWith(s.value) && /^(?:[;&|"'`()]|[ \t]+\S)/.test(value.slice(s.value.length))),
   )
   return !cut && found.length >= 2 && found.every((s) => s.named)
 }

@@ -480,7 +480,7 @@ test('an exchange that broke off keeps the request and shows it was not finished
       ['Owner', 'Please error the Osprey report'],
       ['Ada', '(did not finish)'],
       ['Owner', 'Please stopped the Osprey report'],
-      ['Ada', 'Stopped. (did not finish)'],
+      ['Ada', 'Stopped. (stopped by the owner)'],
       ['Owner', 'Please paused the Osprey report'],
       ['Ada', '(did not finish)'],
     ],
@@ -507,6 +507,7 @@ test('a reply carries the steps the bot took and what it said on the way, withou
   add('computer_run', 'act', 'Last step')
   const [row] = recent(undefined, (text) => text.includes('vault-value-123'))
   assert.deepEqual(row.did, [
+    '(1 earlier steps not shown)',
     'Step 1',
     'Step 2',
     'Step 3',
@@ -516,7 +517,8 @@ test('a reply carries the steps the bot took and what it said on the way, withou
     'Drafted the mail (not confirmed)',
     'Last step',
   ])
-  assert.equal(row.did.length, 8)
+  // Eight steps and the line that says one more came before them.
+  assert.equal(row.did.length, 9)
 })
 
 test('older recall finds what a bot said, even when it finished after the first lookup', (t) => {
@@ -533,4 +535,23 @@ test('older recall finds what a bot said, even when it finished after the first 
         [reply, 'Ada', 'Kestrel should be teal.'],
       ],
     )
+})
+
+test('recent messages stay whole in a long chat, and a stopped request is marked as over', (t) => {
+  const { put, recent } = window(t)
+  // A hundred exchanges of about 2,000 characters: the window must not shrink each to a stub.
+  for (let i = 0; i < 200; i++) put((i === 180 ? 'The code is KESTREL-77. ' : 'Note ' + i + '. ') + 'word '.repeat(390))
+  const rows = recent()
+  assert.ok(JSON.stringify(rows).length <= 80000)
+  assert.ok(rows.length >= 30 && rows.length < 200)
+  assert.ok(rows.every((row) => !row.clipped && row.text.length > 1900))
+  assert.ok(rows.some((row) => row.text.startsWith('The code is KESTREL-77.')))
+  // A message cut short says so, so recall may still bring it whole.
+  put('Long paste. ' + 'x'.repeat(40000))
+  assert.equal(recent().at(-1).clipped, true)
+  const halted = put('Send the June invoice to Acme now', { run: 'stopped' })
+  put('Stopped.', { bot: 'bot', status: 'stopped', same: halted })
+  const [asked, answer] = recent().slice(-2)
+  assert.match(asked.note, /He stopped this request himself\. Do not carry it out/)
+  assert.equal(answer.text, 'Stopped. (stopped by the owner)')
 })

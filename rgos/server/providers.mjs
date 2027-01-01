@@ -416,8 +416,10 @@ function invoke(
     acp = false,
     inspect,
     partial = false,
-    timeout = probe ? 10000 : turnMs,
-    idle = probe ? undefined : idleMs,
+    // A tool turn passes its own long limits. A plain answer that takes over five
+    // minutes, or streams nothing for three, is stuck.
+    timeout = probe ? 10000 : 5 * 60 * 1000,
+    idle = probe || !partial ? undefined : 3 * 60 * 1000,
     busy,
     acted,
     limit = partial ? 16_000_000 : 2_000_000,

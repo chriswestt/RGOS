@@ -137,7 +137,8 @@ const RECENT = 200
 const BUDGET = 80000
 const EACH = 12000
 const NEWEST = 30000
-const FLOOR = 200
+// Room every message in the window gets before long ones get more.
+const WHOLE = 2000
 const TRAILS = 16000
 const STEPS = 8
 
@@ -164,7 +165,7 @@ function fit(text, cap, room) {
   return out
 }
 
-// Share the room evenly: short messages stay whole and only long ones are cut.
+// Share the room evenly between a few messages, the shorter one first.
 function pour(items, room) {
   const waiting = [...items].sort((a, b) => a.size - a.give - (b.size - b.give))
   waiting.forEach((item, i) => {
@@ -216,10 +217,11 @@ function transcriptSearch(db) {
       CROSS JOIN runs r ON r.id=m.runId
       WHERE owner_terms MATCH ? AND r.rowid<(SELECT rowid FROM runs WHERE id=?)
         AND m.threadId=? AND m.id NOT IN (SELECT value FROM json_each(?))
-        AND m.runId NOT IN (SELECT runId FROM effective_exclusions) AND ${eligibleRun}
+        AND m.runId NOT IN (SELECT value FROM json_each(?)) AND ${eligibleRun}
       ORDER BY f.rowid ${direction} LIMIT ?`)
   // createPermissions installs the effective_exclusions view after startup.
-  let newest, oldest
+  // It is costly to work out, and one lookup runs dozens of queries: read it once.
+  let newest, oldest, excluded
   return (thread, before, { groups, codes }, included) => {
     const high = end.get().last
     const prior = indexed.get(thread)
@@ -234,9 +236,11 @@ function transcriptSearch(db) {
     oldest ??= find('ASC')
     const prefix = 'room:"' + Buffer.from(thread).toString('hex') + '" AND body:'
     const skip = JSON.stringify([...included].filter(Boolean))
+    excluded ??= db.prepare('SELECT runId FROM effective_exclusions')
+    const hidden = JSON.stringify(excluded.all().map((row) => row.runId))
     const ids = new Set()
     function add(stmt, pattern, limit) {
-      for (const row of stmt.iterate(prefix + pattern, before, thread, skip, limit)) ids.add(row.id)
+      for (const row of stmt.iterate(prefix + pattern, before, thread, skip, hidden, limit)) ids.add(row.id)
     }
     // Match the same whole words and inflections as matchTerms. Only
     // Unicode letters and numbers enter these quoted search literals.
@@ -469,12 +473,14 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     if (!botSteps && table.get('agent_actions'))
       botSteps = db.prepare(`SELECT summary,tool,ok FROM agent_actions
         WHERE messageId=? AND (kind='act' OR tool='update') ORDER BY seq`)
-    return (botSteps?.all(messageId) ?? [])
-      .filter(({ summary }) => !hasSecret(summary) && !containsSecret?.(summary))
+    const all = (botSteps?.all(messageId) ?? []).filter(({ summary }) => !hasSecret(summary) && !containsSecret?.(summary))
+    const lines = all
       .slice(-STEPS)
       .map(({ summary, tool, ok }) =>
         tool === 'update' || ok === 1 ? summary : summary + (ok ? ' (not confirmed)' : ' (failed)'),
       )
+    // Never let a short list pass for the whole of what was done.
+    return all.length > STEPS ? [`(${all.length - STEPS} earlier steps not shown)`, ...lines] : lines
   }
 
   // Exchanges that broke off stay in view: he should never have to repeat
@@ -516,23 +522,35 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
           .iterate(job.threadId, start),
       )
 
-    // Every message first gets a short place, newest first. Then the steps,
-    // then the newest two messages, then everything else shares what is left.
-    let remaining = BUDGET - 2
+    // Newest first. Every message gets room for an ordinary message whole, until
+    // the room runs out: older ones are then left to recall, so a long chat never
+    // shrinks each message to a stub. What is left goes to long messages.
+    const reserve = Math.min(TRAILS, 6000)
+    let remaining = BUDGET - 2 - reserve
     const items = []
     for (const [i, row] of rows.entries()) {
       const record = { id: row.id, at: new Date(row.createdAt).toISOString(), from: speaker(row.botId) }
-      // A part that did answer is still not the request done.
+      // He pressed Stop: that request is over unless he asks again. Anything else that broke off was not completed.
+      const halted = row.run === 'stopped'
+      if (halted && !row.botId) record.note = 'He stopped this request himself. Do not carry it out or finish it unless he asks again now.'
       const broke = row.botId && (row.status !== 'done' || row.run !== 'done')
-      const full = broke ? (row.text + ' (did not finish)').trim() : row.text
+      const full = broke ? (row.text + (halted ? ' (stopped by the owner)' : ' (did not finish)')).trim() : row.text
       const cap = i < 2 ? NEWEST : EACH
       const size = quoted(clip(full, cap))
-      const give = Math.min(size, FLOOR)
+      const give = Math.min(size, WHOLE)
       const cost = JSON.stringify({ ...record, text: '' }).length + 1 + give
       if (cost > remaining) break
       remaining -= cost
       items.push({ record, botId: row.botId, full, cap, size, give })
     }
+    // The newest two share first, then the others, newest first.
+    remaining = pour(items.slice(0, 2), remaining)
+    for (const item of items.slice(2)) {
+      const more = Math.min(item.size - item.give, remaining)
+      item.give += more
+      remaining -= more
+    }
+    remaining += reserve
     let trails = Math.min(remaining, TRAILS)
     for (const item of items) {
       if (!item.botId) continue
@@ -541,15 +559,15 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       while (did.length && cost() > trails) did.shift()
       if (!did.length) continue
       trails -= cost()
-      remaining -= cost()
       item.did = did
     }
-    pour(items.slice(2), pour(items.slice(0, 2), remaining))
     return items
-      .map(({ record, full, cap, size, give, did }) => ({
+      .map(({ record, full, cap, give, did }) => ({
         ...record,
-        text: fit(full, cap, Math.min(size, give)),
+        text: fit(full, cap, give),
         ...(did && { did }),
+        // Part of it is missing here, so recall may still bring the rest.
+        ...(give < quoted(full) && { clipped: true }),
       }))
       .reverse()
   }

@@ -15,6 +15,7 @@ import { createWorkRuns } from './work-runs.mjs'
 import { createQuestions, normalizeQuestions, questionGuide } from './questions.mjs'
 import { createMemoryImport } from './memory-import.mjs'
 import { askedIn, hasSecret } from './secret-text.mjs'
+import { veiler } from './veil.mjs'
 import { createMemory, credential } from './memory.mjs'
 import { createRoutines } from './routines.mjs'
 import { createChatAvatar } from './chat-avatar.mjs'
@@ -174,6 +175,7 @@ export function createRuntime({
 }) {
   const db = new DatabaseSync(path)
   const one = (sql, ...args) => db.prepare(sql).get(...args)
+  const veil = veiler(vault)
   const many = (sql, ...args) => db.prepare(sql).all(...args)
   const write = (sql, ...args) => db.prepare(sql).run(...args)
   const active = new Map()
@@ -395,6 +397,13 @@ export function createRuntime({
     browse,
     attachments,
     mac: computerLink,
+    // A reply that starts to act has answered its question card.
+    onAct(job) {
+      if (!questions.close(job, transcript.record)) return false
+      if (!job.parent && !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId))
+        questions.supersede(job, transcript.record)
+      return true
+    },
     secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
     // A teammate asked in the middle of a turn stops when that turn is gone.
     cancel(jobId) {
@@ -543,13 +552,21 @@ export function createRuntime({
     }
     const contextual = [quoted?.id, originalQuote?.id, pendingSource?.id, pending?.id, pending?.ownerId]
     // Delegation grants the assignment only, never access to the source chat.
-    const history = job.parent ? [] : memory.recent(job, allowed, containsSecret).filter((m) => !contextual.includes(m.id))
-    const evidence = job.parent ? [] : memory.older(
+    // A key saved after it was written in the chat still shows as its name.
+    // The Vault is read once for the whole prompt.
+    const secrets = (vault?.values?.() ?? []).toSorted((a, b) => b.value.length - a.value.length)
+    const holds = (text) => secrets.some(({ value }) => value.length >= 6 && text.includes(value))
+    const shown = (list) =>
+      list.map(({ clipped, ...m }) => ({ ...m, ...(m.text && { text: veil(m.text, secrets) }), ...(m.did && { did: m.did.map((line) => veil(line, secrets)) }) }))
+    const window = job.parent ? [] : memory.recent(job, allowed, holds).filter((m) => !contextual.includes(m.id))
+    const history = shown(window)
+    const evidence = job.parent ? [] : shown(memory.older(
       job,
       recall.matches,
-      new Set([...history.map((m) => m.id), ...contextual]),
+      // A message that is only partly in view can still be found whole.
+      new Set([...window.filter((m) => !m.clipped).map((m) => m.id), ...contextual]),
       allowed,
-    )
+    ))
     job.sources = {
       recent: history.map((m) => m.id),
       earlier: evidence.map((m) => m.id),
@@ -966,7 +983,7 @@ export function createRuntime({
     if (!able.length) throw Object.assign(Error(), { code: 'computer_model' })
     const [provider] = allowances.preflight(able, versions, signal).candidates
     const quoted = authorizedQuote(job)
-    const history = memory.recent(job, memory.canRecall(job), containsSecret).filter((m) => m.id !== quoted?.id)
+    const history = memory.recent(job, memory.canRecall(job), containsSecret).map(({ clipped, ...m }) => ({ ...m, ...(m.text && { text: veil(m.text) }) })).filter((m) => m.id !== quoted?.id)
     job.evidence = []
     job.missed = []
     job.sources = { recent: history.map((m) => m.id), earlier: [], referenced: quoted ? [quoted.id] : [] }

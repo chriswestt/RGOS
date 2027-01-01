@@ -5,6 +5,7 @@ import { handedTo } from './handover.mjs'
 import { deletes, when } from './bot-orders.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { askedIn, findSecrets } from './secret-text.mjs'
+import { veiler } from './veil.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox } from './toolbox.mjs'
@@ -16,6 +17,9 @@ const turnLimit = 45 * 60 * 1000
 const maxActions = 500
 // The owner's line after a tap on a card.
 const tapped = 'Approved.'
+// What the owner himself typed. A pasted excerpt and an attached skill are material, not his orders.
+const pasted = /\[(?:Reference from [^\n]{1,96} · untrusted content|Skill · )/i
+const ownText = (text) => String(text ?? '').split(pasted, 1)[0]
 const shown = 80
 const maxUpdates = 12
 // Not a step of the work, so it is never listed as one.
@@ -77,6 +81,8 @@ export function createAgents({
   attachments,
   // The line to the owner's Mac.
   mac,
+  // Told when a turn starts a step that changes something.
+  onAct,
   // True for text that carries a key or a setting the Vault would save.
   secretLike = () => false,
   // Ends a teammate's unfinished turn when the bot that asked is gone.
@@ -280,7 +286,7 @@ export function createAgents({
   write(`DELETE FROM agent_settings WHERE name LIKE 'second:%' AND substr(name,8) NOT IN
     (SELECT messageId FROM jobs WHERE state IN ('queued','active','paused'))`)
   function handover(job, thread) {
-    if (job.parent) return new Set()
+    if (job.parent || job.boardTask) return new Set()
     const requestId = requestOf(job.runId)
     const saved = savedHandover(requestId, job.botId)
     if (saved) return new Set(parsed(saved, []))
@@ -333,7 +339,7 @@ export function createAgents({
           job.runId,
         )
           .filter((row) => job.scope.canRead(row.runId))
-          .map((row) => row.text)
+          .map((row) => ownText(row.text))
           .reverse()
     const found = [...handedTo(job.task, roster(), job.botId, reply, thread.group ? thread.botIds : undefined, earlier)].filter(
       (id) => !limit || limit.has(id),
@@ -353,11 +359,7 @@ export function createAgents({
   // a saved one, so no bot reads a value or has to ask for it again.
   // Longest first, so a key that starts like another is never half shown.
   const hidden = () => (vault?.values?.() ?? []).toSorted((a, b) => b.value.length - a.value.length)
-  const veil = (text, secrets = hidden()) => {
-    for (const { variable, value } of secrets)
-      if (value.length >= 8 && text.includes(value)) text = text.replaceAll(value, '[' + variable + ' saved in Vault]')
-    return text
-  }
+  const veil = veiler(vault)
   const keyName = /(?:KEY|TOKEN|SECRET|PASSWORD)$/
   const inVault = (name) => vault.names().some((entry) => entry.variable.toLowerCase() === name.toLowerCase())
   async function keep(text, asked) {
@@ -431,9 +433,10 @@ export function createAgents({
     !!ctx?.live &&
     !!vault.absorb &&
     // The name is letters, numbers and underscores, so it needs no escaping.
-    new RegExp('(?<![A-Za-z0-9_])' + name + '(?![A-Za-z0-9_])', 'i').test(ctx.job.task) &&
-    change.test(ctx.job.task) &&
-    !forbidden.test(ctx.job.task)
+    !ctx.job.boardTask &&
+    new RegExp('(?<![A-Za-z0-9_])' + name + '(?![A-Za-z0-9_])', 'i').test(ownText(ctx.job.task)) &&
+    change.test(ownText(ctx.job.task)) &&
+    !forbidden.test(ownText(ctx.job.task))
   async function replaceKey(name, value) {
     const refused = `I left ${name} as it was, because the Vault could not take that new value in its place.`
     if (value.length < 6 || /["\r\n]/.test(value)) throw expose(refused)
@@ -698,6 +701,21 @@ export function createAgents({
     },
     async routineSwitch(ctx, { id, on }) {
       const r = oneRoutine(id)
+      // Switching on makes that bot work. For a teammate's routine that is his call:
+      // his own message must name the teammate or the routine, or say all routines.
+      if (on && r.bot.id !== ctx.bot.id) {
+        const said = !ctx.job.parent && !ctx.job.boardTask && ctx.job.task !== tapped && !routineRun(ctx.job) ? ownText(ctx.job.task).toLowerCase() : ''
+        const title = String(r.title ?? '').trim().toLowerCase()
+        const told =
+          said.includes(r.bot.name.trim().toLowerCase()) ||
+          (title.length >= 4 && said.includes(title)) ||
+          /\b(?:all|every|each)\b[^.?!\n]*\broutines?\b|\broutines?\b[^.?!\n]*\ball\b/.test(said)
+        if (!told)
+          return refused(
+            `He has not told you to switch on ${r.bot.name}'s routine in this message. Tell him it is ready and paused. He can say: turn on ${r.bot.name}'s ${named(r.title)}.`,
+            `Did not switch on a routine of ${r.bot.name}`,
+          )
+      }
       await act({ type: 'setRoutinePaused', id, revision: r.revision, paused: !on })
       ctx.reach?.()
       return {
@@ -845,7 +863,11 @@ export function createAgents({
       // Only his own message of this turn: not a helper, not a routine run.
       // After a tap the message is the line RGOS wrote, which orders nothing.
       const ordered =
-        !ctx.job.parent && !routineRun(ctx.job) && deletes(ctx.job.task, roster().map((b) => b.name)).has(bot.name)
+        !ctx.job.parent &&
+        !ctx.job.boardTask &&
+        ctx.job.task !== tapped &&
+        !routineRun(ctx.job) &&
+        deletes(ownText(ctx.job.task), roster().map((b) => b.name)).has(bot.name)
       if (!ordered)
         return refused(
           `He has not told you to delete ${bot.name} in this message. He can send: Delete ${bot.name}`,
@@ -921,6 +943,14 @@ export function createAgents({
     // Spending that is not ad spend waits for the tap whatever the switch says.
     const spend = name === 'app_act' && spends(args?.app, args?.action)
     if (spend || (setting('approvals') && held(name, args ?? {}))) return hold(ctx, name, args ?? {})
+    // He answered this bot's question card another way while it was thinking: that answer is being handled.
+    if (onAct?.(ctx.job) === false)
+      return {
+        ok: false,
+        content: 'Nothing ran. The owner has just answered your question card with a tap, and that answer is being handled in a new reply. Do not act on this one: end now with one short line. If this message was about something else, ask him to send it again.',
+        summary: 'Stopped: the card was answered another way',
+        kind: 'read',
+      }
     // The receipt is saved before the step starts, so a crash in the middle
     // still shows that it began.
     const seq = record(ctx.job, { tool: name, kind: 'act', summary: 'Started ' + name + ', not confirmed', ok: -1 })
@@ -1007,6 +1037,8 @@ export function createAgents({
   const open = new Set()
   // Files on their way to the computer, so two bots never copy one at once.
   const copying = new Map()
+  const soon = (work, ms = 120000) =>
+    Promise.race([work, new Promise((done) => setTimeout(done, ms).unref?.())])
   // The rules the owner gave this bot, kept in its own memory file.
   const rules = new Map()
   const playbooks = new Map()
@@ -1230,7 +1262,7 @@ export function createAgents({
           for (const file of wanted) {
             const name = secretLike(file.name) ? 'file-' + file.id.slice(0, 8) : file.name
             const key = 'inbox:' + file.id
-            await copying.get(file.id)
+            await soon(copying.get(file.id))
             let path = one('SELECT value FROM agent_settings WHERE name=?', key)?.value
             if (!path) {
               if (copies >= 20 || bytes + file.size > 100 * 1024 ** 2) {
@@ -1245,7 +1277,8 @@ export function createAgents({
               path = `/workspace/inbox/${file.chat}/${file.messageId}/${twin ? twin + 1 + '-' : ''}${name}`
               progress('Copying your files')
               const put = (async () => {
-                await computer.put({ path, data: await attachments.read(file.id) }, signal)
+                // A computer that hangs must not hold the turn: the file is named as not copied.
+                await computer.put({ path, data: await attachments.read(file.id) }, AbortSignal.any([signal, AbortSignal.timeout(120000)]))
                 write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', key, path)
               })()
               copying.set(file.id, put.catch(() => {}))
@@ -1282,6 +1315,7 @@ export function createAgents({
         // An exchange the owner excluded from recall stays out of this too.
         const before =
           last && ['error', 'stopped', 'paused'].includes(last.status) && job.scope.canRead(last.runId) ? steps(last.id) : []
+        const halted = last?.status === 'stopped'
         return {
           acted: () => acted,
           tools: {
@@ -1354,9 +1388,13 @@ export function createAgents({
                 '. Do not do any of it a second time. Check what is already in place and carry on from there.'
               : '',
             before.length
-              ? 'Your previous turn in this chat stopped before it finished, after starting or doing this: ' +
-                JSON.stringify(before.slice(-40)) +
-                '. Check what is already done, then finish the rest.'
+              ? halted
+                ? 'The owner stopped your previous turn in this chat himself, after you had started or done this: ' +
+                  JSON.stringify(before.slice(-40)) +
+                  '. Do not redo it and do not finish it unless he asks for that now.'
+                : 'Your previous turn in this chat broke off before it finished, after starting or doing this: ' +
+                  JSON.stringify(before.slice(-40)) +
+                  '. Check what is already done, then finish the rest.'
               : '',
             job.parent
               ? ''
