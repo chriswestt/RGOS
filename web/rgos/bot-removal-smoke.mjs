@@ -42,9 +42,9 @@ try {
   const review = page.getByRole('button', { name: 'Delete Helper', exact: true })
   await expect(review).toBeVisible()
   await review.click()
-  await expect(page.getByText('Deleted Helper from the roster.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('log', { name: 'Messages' }).getByText('Deleted Helper from the roster.', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByText('Deleted Helper from the roster.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('log', { name: 'Messages' }).getByText('Deleted Helper from the roster.', { exact: true })).toBeVisible()
   await expect(page.locator('.roster').getByRole('button', { name: 'Helper', exact: true })).toHaveCount(0)
   console.log('PASS chat deletion · review, confirm, roster refresh and reload')
 } finally {
