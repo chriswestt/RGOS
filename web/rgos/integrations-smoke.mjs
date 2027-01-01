@@ -19,6 +19,7 @@ let linked
 let busy = false
 let accountState = 'ok'
 const checked = []
+const searches = []
 const account = (status) => ({ id: 'ca_private', user_id: owner, status, token: 'hidden-provider-value' })
 function app(slug, name, extra) {
   return {
@@ -37,6 +38,7 @@ const configured = createIntegrations({
     assert.equal(options.headers['x-api-key'], key)
     assert.equal(options.redirect, 'error')
     calls.push(pathname)
+    if (searchParams.get('search')) searches.push(searchParams.get('search'))
     if (url.startsWith(accountsUrl)) {
       const slug = searchParams.get('toolkit_slugs')
       checked.push(slug)
@@ -151,7 +153,7 @@ try {
       })
   }
   await page.goto(url + '/?connect=apps')
-  await button(/Apps via Composio/).tap()
+  await button('View all, Recommended for you').tap()
   await expect(search).toBeVisible()
   await expect(dialog.locator('input[type="password"]')).toHaveCount(0)
   await expect(button(/^Gmail/)).toBeVisible()
@@ -256,11 +258,19 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 })
   await capture('connected')
   await button('Connect apps').click()
-  const count = calls.length
+  // The gallery asks which accounts are connected. Typing there must send no words.
+  let sent = searches.length
   await dialog.getByRole('searchbox', { name: 'Search apps' }).fill('Google Docs')
-  await button(/^Google Docs/).click()
+  await button(/ Google Docs$/).click()
   await expect(button('Check connection')).toBeVisible()
-  await button('Composio apps').click()
+  // An app opened from the gallery goes back to it. The directory keeps the words.
+  await button('Connect apps').click()
+  assert.equal(searches.length, sent)
+  await button('Search all apps for “Google Docs”').click()
+  await expect(button('Refresh apps')).toBeEnabled()
+  await button('Directory').click()
+  await expect(button('Refresh apps')).toBeEnabled()
+  sent = searches.length
   await expect(button('Directory')).toHaveAttribute('aria-pressed', 'true')
   await expect(search).toHaveValue('Google Docs')
   await expect(button(/^Google Docs/)).toBeVisible()
@@ -274,8 +284,8 @@ try {
   await expect(dialog.locator('.ca-row')).toHaveCount(40)
   await expect(button('Directory')).toHaveAttribute('aria-pressed', 'true')
   await button('Connect apps').click()
-  assert.equal(calls.length, count)
-  await button(/Search Composio for/).click()
+  assert.equal(searches.length, sent)
+  await button('Search all apps for “Google Docs”').click()
   await expect(button(/^Google Docs/)).toBeVisible()
   await expect(dialog.locator('.ca-row')).toHaveCount(1)
   assert.doesNotMatch(
@@ -295,7 +305,7 @@ try {
   await cold.getByRole('button', { name: 'Connect apps', exact: true }).click()
   await cold.getByRole('button', { name: 'Reload RGOS' }).click()
   await cold.getByRole('button', { name: 'Connect apps', exact: true }).click()
-  await expect(cold.getByRole('button', { name: /Apps via Composio/ })).toBeVisible()
+  await expect(cold.getByRole('button', { name: 'View all, Recommended for you' })).toBeVisible()
   assert.deepEqual(errors, [])
   assert.equal(calls.filter((path) => path.endsWith('/session')).length, 1)
   assert.ok(!calls.some((path) => path.endsWith('/proxy_execute')))
