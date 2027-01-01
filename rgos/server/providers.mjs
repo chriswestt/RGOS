@@ -498,7 +498,9 @@ function invoke(
           // Names only, never content: enough to see later what ended the turn.
           const label = (value) => String(value ?? '-').replace(/[^\w./-]/g, '').slice(0, 40)
           const part = event.item ?? event.message?.content?.find?.((c) => c?.type === 'tool_use') ?? {}
-          console.error('RGOS ended a turn on', label(profile.id), label(event.type), label(event.subtype), label(part.type), label(part.server), label(part.tool ?? part.name), label(event.message?.stop_reason))
+          const body = event.message?.content
+          const kinds = Array.isArray(body) ? [...new Set(body.map((c) => c?.type))].join('.') : typeof body
+          console.error('RGOS ended a turn on', label(profile.id), label(event.type), label(event.subtype), label(part.type), label(part.server), label(part.tool ?? part.name), label(event.message?.stop_reason), label(kinds), label(event.event?.type))
           return stop(failure('denied'))
         }
         if (!partial || event.type !== 'stream_event') events.push(event)
@@ -848,13 +850,20 @@ function claudeAgentInspector(write, allowed, onTool) {
     }
     if (event.type === 'user') {
       const content = event.message?.content
-      const answered =
-        event.parent_tool_use_id === null &&
-        Array.isArray(content) &&
-        content.length > 0 &&
-        content.every((part) => part?.type === 'tool_result' && calls.has(part.tool_use_id))
-      if (answered) for (const part of content) running.delete(part.tool_use_id)
-      return answered
+      if (event.parent_tool_use_id !== null) return false
+      // Plain text here is the client's own note to the model: on a long turn it
+      // shrinks what it remembers and writes itself a summary. That holds no call
+      // and no result, so it is no reason to end the turn.
+      if (typeof content === 'string') return true
+      if (!Array.isArray(content) || !content.length) return false
+      const results = content.filter((part) => part?.type === 'tool_result')
+      if (
+        !results.every((part) => calls.has(part.tool_use_id)) ||
+        !content.every((part) => part?.type === 'tool_result' || (part?.type === 'text' && typeof part.text === 'string'))
+      )
+        return false
+      for (const part of results) running.delete(part.tool_use_id)
+      return true
     }
     // A newer client may report something else. A plain notice, which holds no
     // call, result or answer, is no reason to end the turn.

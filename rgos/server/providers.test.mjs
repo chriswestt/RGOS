@@ -225,7 +225,18 @@ function claudeAgent(input) {
   if (mode==='agent-unknown-call') return send('something_new',{message:{content:[{type:'tool_use',id:'t9',name:'Bash',input:{}}]}})
   beat('t1','mcp__rgos__spike_echo')
   send('something_new',{note:'a later client'})
+  const note=(rest={})=>send('user',{parent_tool_use_id:null,isSynthetic:true,
+    message:{role:'user',content:[{type:'text',text:'This session is being continued from a previous conversation.'}]},...rest})
+  if (mode==='agent-note-subagent') return note({parent_tool_use_id:'t1'})
+  if (mode==='agent-note-call') return note({message:{content:[{type:'text',text:'x'},{type:'tool_use',id:'t9',name:'Bash',input:{}}]}})
+  if (mode==='agent-note-orphan') return note({message:{content:[{type:'text',text:'x'},{type:'tool_result',tool_use_id:'nope',content:'x'}]}})
   answer('t1')
+  // Measured on 2.1.358 when a long turn is compacted: two status notices, a boundary, then the summary as a user event.
+  send('system',{subtype:'status',status:'compacting',compact_output_chars:0})
+  send('system',{subtype:'status',status:null,compact_result:'success'})
+  send('system',{subtype:'compact_boundary',compact_metadata:{trigger:'auto',pre_tokens:42819,post_tokens:7651}})
+  note()
+  send('user',{parent_tool_use_id:null,isSynthetic:true,message:{role:'user',content:'Continue from where you left off.'}})
   use(0,'t2','WebSearch')
   answer('t2')
   event('content_block_start',{index:0,content_block:{type:'text',text:''}})
@@ -728,7 +739,7 @@ test('Claude agent mode allows the listed tools through a private MCP config', a
 test('Claude agent mode denies anything outside the allow-list', async (t) => {
   const f = await setup(t)
   f.enable()
-  for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent', 'beat-orphan', 'beat-name', 'beat-parent', 'unknown-tool', 'unknown-call']) {
+  for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent', 'beat-orphan', 'beat-name', 'beat-parent', 'unknown-tool', 'unknown-call', 'note-subagent', 'note-call', 'note-orphan']) {
     await f.mode('claude', 'agent-' + mode)
     await assert.rejects(
       runWithFallback(['claude'], 'check', { tools: { web: true, mcp: bridge() } }),
