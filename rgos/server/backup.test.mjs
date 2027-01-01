@@ -287,7 +287,7 @@ test('unfinished big uploads are not packed, and their table is gone after a res
   db.prepare('INSERT INTO uploads VALUES (?,?,?)').run(half, 4, 9000)
   db.close()
   writeFileSync(join(f.data, 'attachments', half), 'half')
-  mkdirSync(join(f.data, 'uploads'))
+  mkdirSync(join(f.data, 'uploads'), { recursive: true })
   writeFileSync(join(f.data, 'uploads', half), 'half')
   const file = join(f.directory, 'test.age')
   const stats = await runBackup({ action: 'create', data: f.data, file, password })
