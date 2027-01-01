@@ -12,6 +12,7 @@ import type { PageSession } from '../page-model'
 const every = 3 * 60_000
 const quiet = 3_000 // since any tap, key or scroll
 const midSentence = 15_000 // since the last key while the composer has text
+const inBox = 30 * 60_000 // since anything at all while the cursor is in a box: speech arrives at the end
 const autoAfter = 15_000 // give the owner time to use the button in the foreground
 const pickerLimit = 10 * 60_000 // for a file picker that never reports back
 const pickerReturn = 20_000 // a chosen photo can still be on its way
@@ -51,6 +52,9 @@ let asked = 0 // when the owner pressed the button
 let running: Version | undefined
 let lastInput = 0
 let lastKey = 0
+// Modifier keys that are down. Push-to-talk holds one for as long as he speaks.
+const modifiers = new Set(['Control', 'Alt', 'Meta', 'Shift', 'Fn'])
+const held = new Set<string>()
 let composing = false
 let picking = 0 // a file may still arrive until then
 let pickingEnds = 0
@@ -147,11 +151,26 @@ function blocker() {
   const safe = window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   return safe ? '' : 'Finish what’s open first'
 }
+/** The cursor is in a box of the window he is using. */
+function writing() {
+  const el = document.activeElement
+  if (!document.hasFocus() || !(el instanceof HTMLElement)) return false
+  if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
+  return (
+    el instanceof HTMLInputElement &&
+    !['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].includes(el.type)
+  )
+}
 function active() {
   const now = Date.now()
   if (now - lastInput < quiet) return true
   const typed = document.querySelector<HTMLTextAreaElement>('.composer textarea')?.value
-  return (!!typed && now - lastKey < midSentence) || getSelection()?.isCollapsed === false
+  if ((!!typed && now - lastKey < midSentence) || getSelection()?.isCollapsed === false) return true
+  // Dictation types nothing while he speaks: the words arrive all at once when he stops.
+  // A reload in between would take the box away from under them. So a cursor in a box,
+  // or a dictation key held down, counts as writing, until the window has been left
+  // alone for a long while.
+  return (held.size > 0 || writing()) && now - lastInput < inBox
 }
 const busy = (away: boolean) => !!guard?.().replying || (!away && active()) || !!blocker()
 
@@ -452,7 +471,13 @@ function returnTo() {
     clearTimeout(limit)
     clearTimeout(settle)
     for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
-      removeEventListener(name, stop, true)
+      removeEventListener(name, taken, true)
+  }
+  // The reader has taken over. A modifier key alone is not that: a dictation key may
+  // still be down, and the words it brings need the box to have the cursor again.
+  const taken = (event: Event) => {
+    if (event instanceof KeyboardEvent && modifiers.has(event.key)) return
+    stop()
   }
   const restore = () => {
     if (!focused) {
@@ -501,7 +526,7 @@ function returnTo() {
   const limit = window.setTimeout(stop, 15_000)
   observer.observe(document.getElementById('root')!, { childList: true, subtree: true })
   for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
-    addEventListener(name, stop, { capture: true, passive: true })
+    addEventListener(name, taken, { capture: true, passive: true })
 }
 
 /** Call once at start-up, before the app draws. Production builds only. */
@@ -515,6 +540,14 @@ export function startAutoUpdate() {
   }
   for (const name of ['pointerdown', 'wheel', 'touchmove', 'keydown'])
     addEventListener(name, used, { capture: true, passive: true })
+  // The cursor arriving in a box counts too: the app puts it there when a chat opens,
+  // and he may start speaking without a click.
+  addEventListener('focusin', used, { capture: true, passive: true })
+  // A key let go in another window never reports here, so leaving forgets them all.
+  addEventListener('keydown', (event) => void (modifiers.has(event.key) && held.add(event.key)), { capture: true, passive: true })
+  addEventListener('keyup', (event) => void held.delete(event.key), { capture: true, passive: true })
+  addEventListener('blur', () => held.clear())
+  document.addEventListener('visibilitychange', () => held.clear())
   const typed = (event: Event) => {
     lastInput = lastKey = Date.now()
     if (event.target instanceof Element && !event.target.closest('.composer textarea')) touched.add(event.target)
