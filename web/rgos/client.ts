@@ -110,6 +110,8 @@ export type Message = {
       note?: string
     }[]
   }
+  updates?: string[]
+  updateTimes?: (number | null)[]
   actions?: { tool: string; kind: 'read' | 'act'; summary: string; ok: boolean }[]
   actionTotals?: { count: number; failed: number }
   formerBotName?: string

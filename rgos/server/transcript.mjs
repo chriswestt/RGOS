@@ -113,15 +113,15 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
     const finished = new Map(
       many(
         `SELECT j.messageId,MAX(a.ended) AS at FROM jobs j
-         JOIN task_attempts a ON a.jobId=j.id AND a.outcome='ok'
-         WHERE j.state='done' ${ids ? 'AND j.runId IN (SELECT value FROM json_each(?))' : ''}
+         JOIN task_attempts a ON a.jobId=j.id AND a.ended IS NOT NULL
+         WHERE j.state IN ('done','error','stopped') ${ids ? 'AND j.runId IN (SELECT value FROM json_each(?))' : ''}
          GROUP BY j.messageId`,
         ...params,
       ).map(({ messageId, at }) => [messageId, at]),
     )
     for (const message of messages) {
       const at = finished.get(message.id)
-      if (message.status === 'done' && at > message.createdAt) message.answeredAt = at
+      if (['done', 'error', 'stopped'].includes(message.status) && at > message.createdAt) message.answeredAt = at
     }
     const messageIds = ids && messages.map((m) => m.id)
     const files = attachments?.byMessage(messageIds)
