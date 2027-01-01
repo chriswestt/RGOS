@@ -184,6 +184,11 @@ try {
       if (u.pathname.startsWith('/api/attachments/')) requests.push(u.pathname.split('/').at(-1))
       return route.continue()
     })
+    // The app fetches every chat's latest pictures ahead of time. Data Saver turns
+    // that off, so that what is counted here is what the gallery itself asks for.
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, 'connection', { value: { saveData: true } }),
+    )
     await page.addInitScript(() =>
       localStorage.setItem('rgos.preferences.v1', JSON.stringify({ theme: 'system' })),
     )
