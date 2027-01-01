@@ -647,3 +647,23 @@ test('a take-back is told from a detail he adds or swaps', () => {
   ])
     assert.equal(takesBack(words), false, words)
 })
+
+test('in a plain order, what the teammate is told or asked to do is not a wait on him', () => {
+  for (const [text, expected] of [
+    ['tell EVA to text me after my call', 'EVA'],
+    ['ask Rachel to let me know once I can review it', 'Rachel'],
+    ['tell EVA to ping me when she needs my approval', 'EVA'],
+    ["ask Rachel to tell the client I'll say yes after my review", 'Rachel'],
+    ['ask Sales if they got my ok', 'Sales'],
+    ["tell Rachel if I don't answer to use her judgment", 'Rachel'],
+    ['ask Rachel if she told me about the approval when I was out', 'Rachel'],
+    ['tell Rachel that after my call I want the numbers', 'Rachel'],
+    ['tell Rachel when I get back we go over the review', 'Rachel'],
+  ])
+    assert.deepEqual(who(text), [expected], text)
+  for (const text of [
+    'ask Rachel about it after my green light', 'ask Rachel once I approve', 'tell EVA when I give the ok', 'ask Rachel about it only with my ok',
+    'message Sales after I confirm', 'ask Rachel to post it, after my green light', 'ask Rachel when I give the word we post',
+  ])
+    assert.deepEqual(who(text), [], text)
+})

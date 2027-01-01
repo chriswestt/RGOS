@@ -132,8 +132,25 @@ function onHisSignal(list) {
     return (signal && clause.some((word) => first.has(word))) || clause.some((_, j) => take(clause, j, fromHim) || take(clause, j, saySo))
   })
 }
+// "Only with my ok" waits with no waiting word.
+const onlyWith = phrases('only with my ok|only with my okay|only with my approval|only with my permission|only with my go-ahead|only with my blessing|only with my sign-off')
 // "Ask Bea if I should …" is the question itself.
 const wonders = (list) => list[0] === 'if' && ['i', 'we'].includes(list[1]) && ['should', 'can', 'could', 'need'].includes(list[2])
+// In a plain order, "to …", "that …", "if she …" and his own plans are what the
+// teammate gets. Returns where that ends, so a wait after a comma still counts.
+function message(list, tells) {
+  const [word, next] = list
+  const theirs = ['she', 'he', 'they'].includes(next)
+  const his =
+    tells &&
+    (["i", "i'm", "i'll"].includes(word) ||
+      // "Tell Bea when I get back we go over it" goes on. "Tell Bea when I give the ok" waits.
+      (word === 'when' && next === 'i' && list.slice(3).some((later) => later === 'we')))
+  const told = word === 'to' || word === 'that' || (word === 'not' && next === 'to') || (word === 'if' && (theirs || next === 'i' || next === 'we')) || (word === 'when' && theirs)
+  if (!told && !his) return 0
+  const comma = list.indexOf(',')
+  return comma < 0 ? list.length : comma + 1
+}
 function held(content) {
   let end = content.length
   while (end && idle.has(content[end - 1])) end--
@@ -711,8 +728,9 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
       orders.set(n - from, mine)
       for (const id of mine.ids) found.add(id)
       const offset = rest ? at : 0
-      placed.set(n, { asked: heard[n].list.slice(mine.from, mine.next).includes('ask'), next: offset + mine.next, tells: heard[n].list.slice(mine.from, mine.next).some((word) => telling.has(word)) })
-      if (rest || mine.late || short !== sentence.list) newer = again ? n : (newer ?? n)
+      const late = !!(rest || mine.late || short !== sentence.list)
+      placed.set(n, { late, asked: heard[n].list.slice(mine.from, mine.next).includes('ask'), next: offset + mine.next, tells: heard[n].list.slice(mine.from, mine.next).some((word) => telling.has(word)) })
+      if (late) newer = again ? n : (newer ?? n)
     }
     // A heading, a draft or a story makes text of all that follows it.
     if (sentence.heading || (!mine && (take(sentence.list, 0, looks) || sentence.list.some((word) => papers.has(word))))) break
@@ -728,7 +746,11 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
     const order = placed.get(n)
     if (order) {
       const rest = sentence.list.slice(order.next)
-      return onHisSignal(rest.slice(order.asked && wonders(rest) ? 1 : 0))
+      const told = message(rest, order.tells)
+      // Inside "to …" it is the teammate's rule.
+      if (rest.slice(told).some((_, i, own) => take(own, i, onlyWith))) return true
+      const skip = order.late ? 0 : told
+      return onHisSignal(rest.slice(skip || (order.asked && wonders(rest) ? 1 : 0)))
     }
     const opening = sentence.list[0] === 'only' ? 1 : 0
     return n > Math.min(...placed.keys()) && take(sentence.list, opening, waiting) > 0 && onHisSignal(sentence.list)
