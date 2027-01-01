@@ -431,3 +431,58 @@ test('a correction after an order takes it back, and a correction is not an orde
   ])
     assert.deepEqual(who(text), expected, text)
 })
+
+test('his order said again, a swap of teammates, and "before" for the bot\'s own steps', () => {
+  for (const [text, expected] of [
+    ['bro I said ask Rachel', ['Rachel']],
+    ['no I said ask rachel', ['Rachel']],
+    ['I told you to ask Rachel', ['Rachel']],
+    ['like I said, ask Rachel', ['Rachel']],
+    ['I literally just said tell EVA', ['EVA']],
+    ['I already told you, message Sales', ['Sales']],
+    ["no don't ask Rachel, tell EVA", ['EVA']],
+    ['not Rachel, ask Sales', ['Sales']],
+    ["don't bother Rachel with it, just ask EVA", ['EVA']],
+    ["ask Rachel. don't ask Rachel, tell EVA", ['EVA']],
+    ["tell Sales. don't ask Rachel, tell EVA", ['EVA', 'Sales']],
+    ['wait ask Rachel before you post anything', ['Rachel']],
+    ['ask Rachel before you send it', ['Rachel']],
+    ['check with EVA before posting', ['EVA']],
+  ]) {
+    assert.deepEqual(who(text), expected, text)
+    if (!text.includes('. ')) assert.deepEqual(who(text, offerEva), expected, text + ' / offer')
+  }
+  const after = (text, reply = '') => [...handedTo(text, roster, 'CTO', reply, undefined, ['give it to the media buyer'])]
+  for (const text of ['I said ask him', 'bro I told you to ask him']) {
+    assert.deepEqual(after(text), ['Media Buyer'], text)
+    assert.deepEqual(after(text, offerEva), ['Media Buyer'], text + ' / offer')
+  }
+  for (const text of [
+    'he said ask Rachel',
+    'Rachel said ask Sales',
+    'she told me to ask EVA',
+    "I said don't ask Rachel",
+    'I never said ask Rachel',
+    'did I say ask Rachel?',
+    'I said I would ask Rachel',
+    'I said maybe ask Rachel',
+    'I asked Rachel',
+    'I told Rachel to ask Sales',
+    'I told you not to ask Rachel',
+    "don't ask Rachel, never mind",
+    "don't ask Rachel, tell EVA only if I approve",
+    "don't bother the team, just ask EVA",
+    'not Rachel',
+    'ask Rachel only after I give the green light',
+    'ask Rachel once I confirm',
+    'before you ask Rachel, show me',
+    "don't ask Rachel before I say so",
+    'ask Rachel after I approve',
+    'ask Rachel before I post it',
+    'ask Rachel before you post, but only once I say so',
+    'ask Rachel before you post, check with me',
+  ]) {
+    assert.deepEqual(who(text), [], text)
+    assert.deepEqual(who(text, offerEva), [], text + ' / offer')
+  }
+})

@@ -57,10 +57,13 @@ const corrects = set('no nope nah actually wait only just instead sorry correcti
 const redirects = phrases("no wait|no|nope|nah|wait|actually|actualy|hold on|hang on|scratch that|never mind|nevermind|nvm|forget that|forget it|instead|fuck that|fuck no|on second thought|i changed my mind|changed my mind")
 const swearing = set('fuck wtf shit ugh lol')
 // These keep whoever the last order named: "tell Bea to post. wait, tell her to hold it".
-const soft = new Set(['no wait', 'wait', 'actually', 'actualy', 'hold on', 'hang on'])
+const soft = new Set(['said', 'no wait', 'wait', 'actually', 'actualy', 'hold on', 'hang on'])
 // After an order, these take it back.
 const retracts = phrases("no no|no don't|no i'll|no i will|wait no|wait actually|wait i'll|actually no|actually nah|actually don't|actually i'll|actually i will|actually let me|actually wait|nah|nope|jk|just kidding")
 const filler = set('bro man dude please pls fuck lol , no nah jk')
+const asides = set('with about for on it this that yet')
+// "Ask Bea before you post" orders the bot's own steps. "Before I …" waits for him.
+const times = set('morning evening meeting anything everything thing')
 const doubts = set("not no don't never without wait hold draft review before until unless only keep but actually first cancel stop if instead except can i'll see")
 
 // Lower case words and marks. Quoted text is somebody's words, not an order.
@@ -100,18 +103,42 @@ function sentences(list) {
 const starts = (list, at, phrase) => phrase.every((word, i) => list[at + i] === word)
 const take = (list, at, options) => options.find((phrase) => starts(list, at, phrase))?.length ?? 0
 const drop = (list) => list.some((_, i) => take(list, i, drops))
-// The corrections a sentence opens with, and where the words after them begin.
-function opens(list) {
+// "I said ask Bea", "like I told you, message Bea": his own order, said again.
+function repeats(list, at) {
+  let i = at + (['like', 'as'].includes(list[at]) ? 1 : 0)
+  if (list[i++] !== 'i') return 0
+  while (['literally', 'just', 'already', 'fucking', 'fuckin'].includes(list[i])) i++
+  if (list[i] === 'said') i++
+  else if (list[i] === 'told' && ['you', 'u', 'ya'].includes(list[i + 1])) i += 2
+  else return 0
+  return i + (list[i] === 'to' ? 1 : 0) - at
+}
+// The corrections a sentence opens with, who it turns down on the way, and where
+// the words after all that begin.
+function opens(list, read) {
   const said = []
+  const refused = []
   let at = 0
   while (at < list.length) {
+    const no = read.refusal(list, at)
+    if (no) {
+      refused.push(...no.ids)
+      at = no.next
+      continue
+    }
+    const again = repeats(list, at)
+    if (again) {
+      said.push('said')
+      at += again
+      continue
+    }
     const word = take(list, at, redirects)
     if (word) said.push(list.slice(at, at + word).join(' '))
     const step = word || take(list, at, leads) || (list[at] === ',' || swearing.has(list[at]) ? 1 : 0)
     if (!step) break
     at += step
   }
-  return { said, at }
+  return { said, refused, at }
 }
 // "…, actually no", "… wait no", "…, no, I'll do it". "Tell Bea to wait" and "no rush" are not.
 function takenBack(list, from) {
@@ -181,6 +208,16 @@ function reader(roster, members) {
     if (members && found.crowd && list[found.next] === 'in' && /^(?:chat|group|room|thread)$/.test(list[found.next + 2])) found.next += 3
     return found
   }
+  // "Don't ask Bea, …" and "not Bea, …": one teammate turned down before an order.
+  function refusal(list, at) {
+    const verb = list[at] === "don't" && contacts.has(list[at + 1])
+    if (!verb && list[at] !== 'not') return
+    const to = recipients(list, at + (verb ? 2 : 1))
+    if (!to || to.crowd || to.they) return
+    let i = to.next
+    while (asides.has(list[i])) i++
+    return list[i] === ',' ? { ids: to.ids, next: i + 1 } : undefined
+  }
   // "Message Sales and tell them to switch", "give it to the CEO and see what is
   // missing" go on with the order. "Sales and Marketing" does not.
   const carries = (list, at) => (says.has(list[at]) && pronouns.has(list[at + 1])) || ['have', 'let', 'get'].includes(list[at]) && pronouns.has(list[at + 1]) || ['see', 'make', 'check', 'find'].includes(list[at])
@@ -190,6 +227,10 @@ function reader(roster, members) {
     if (next === 'first' || next === 'frist') {
       const then = list[to.next + 1]
       return then === undefined || follows.has(then) || ['and', 'before', 'thing'].includes(then) ? to : undefined
+    }
+    if (next === 'before') {
+      const then = list[to.next + 1]
+      return then === 'you' || (then?.endsWith('ing') && !times.has(then)) ? to : undefined
     }
     const on = next === 'and' && carries(list, to.next + 1)
     return to && (next === undefined || follows.has(next) || on) ? to : undefined
@@ -321,7 +362,7 @@ function reader(roster, members) {
     found.delete(self)
     return found
   }
-  return { given, order, recipients, resolve, without, person, named }
+  return { given, order, recipients, refusal, resolve, without, person, named }
 }
 
 // Who "him" is when this message and the last offer name nobody: the one
@@ -381,31 +422,36 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
   let found = new Set()
   // Where his last correction starts over, and the corrections that stood alone just before.
   let from = 0
-  let first = all[0]
+  const heard = [...all]
   let pending = []
   for (const [n, sentence] of all.entries()) {
-    const { said, at } = opens(sentence.list)
+    const { said, refused, at } = opens(sentence.list, read)
     const corrections = [...pending, ...said]
     pending = at === sentence.list.length ? corrections : []
     const to = !pending.length && read.order(sentence.list, at, sentence.question)
     // "Ask Bea instead" turns down what came before, the same as "no, ask Bea".
     const instead = to && sentence.list[to.next] === 'instead'
-    const again = to && (corrections.length || instead) ? { list: sentence.list.slice(at), question: sentence.question } : undefined
+    const rest = to && (corrections.length || instead || refused.length) ? { list: sentence.list.slice(at), question: sentence.question } : undefined
+    const again = rest && (corrections.length || instead)
     // "Tell her" means whoever was just handed work, offered or last named, never a guess.
     let people = found.size ? found : offered.size ? offered : n === 0 && direct(sentence.list) ? antecedent : nothing
     if (again) {
       // "Him" is not someone he has just turned down.
       const turned = instead || corrections.some((word) => !soft.has(word))
-      const declined = (instead || corrections.some((word) => !word.startsWith('actual'))) && [...antecedent].some((id) => offered.has(id))
-      people = found.size ? (turned ? nothing : found) : direct(again.list) && !declined ? antecedent : nothing
+      const declined = (instead || corrections.some((word) => word !== 'said' && !word.startsWith('actual'))) && [...antecedent].some((id) => offered.has(id))
+      people = found.size ? (turned ? nothing : found) : direct(rest.list) && !declined ? antecedent : nothing
       // What came before is dropped: an offer, an earlier sentence.
       offered = nothing
       found = new Set()
       orders.clear()
       from = n
     }
-    if (n === from) first = again ?? sentence
-    const mine = read.given(again ?? sentence, people)
+    if (rest) {
+      heard[n] = rest
+      for (const id of refused) found.delete(id)
+    }
+    const mine = read.given(heard[n], people)
+    if (mine) for (const id of refused) mine.ids.delete(id)
     if (mine) {
       orders.set(n - from, mine)
       for (const id of mine.ids) found.add(id)
@@ -413,7 +459,7 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
     // A heading, a draft or a story makes text of all that follows it.
     if (sentence.heading || (!mine && (take(sentence.list, 0, looks) || sentence.list.some((word) => papers.has(word))))) break
   }
-  found = read.without(found, all.length ? [first, ...all.slice(from + 1)] : all, orders)
+  found = read.without(found, heard.slice(from), orders)
   found.delete(self)
   if (!found.size && !orders.size && offered.size) found = agreed(read, all, offered, self)
   found.delete(self)
