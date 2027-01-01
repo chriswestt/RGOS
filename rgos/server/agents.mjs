@@ -476,7 +476,8 @@ export function createAgents({
       const reference = /^\[([A-Za-z0-9_]{1,96}) saved in Vault\]$/.exec(value)?.[1]
       const saved = vault.values()
       const real = reference ? saved.find((entry) => entry.variable === reference)?.value : value
-      const old = saved.find((entry) => entry.variable.toLowerCase() === name.toLowerCase())
+      // A login is never a key to replace.
+      const old = saved.find((entry) => !entry.login && entry.variable.toLowerCase() === name.toLowerCase())
       if (old && real !== undefined && old.value !== real && mayReplace(ctx, old.variable))
         return replaceKey(old.variable, real)
       const known = reference ?? saved.find((entry) => entry.value === value)?.variable

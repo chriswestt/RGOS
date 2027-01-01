@@ -29,7 +29,8 @@ const variableAsked = /^[A-Za-z_][A-Za-z0-9_]{1,79}$/
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const cue = /\b(?:key|token|secret|credential|password|api)s?\b/i
 const example = /^(?:\$|<|\{|\[|your[_-]|my[_-]|x{3,}|\.{3}|\*+|placeholder|example$)/i
-const placeholder = /\[[A-Za-z0-9_]{1,96} saved in Vault\]/g
+// A login's name may have spaces: [Amazon login saved in Vault].
+const placeholder = /\[[^\[\]\r\n]{1,96} saved in Vault\]/g
 const privateKey = /-----BEGIN [^-]*PRIVATE KEY-----/
 // "The password is wrong" describes one. "My password is hello" gives it away.
 const describes =
