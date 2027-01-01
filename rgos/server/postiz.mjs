@@ -1,9 +1,13 @@
 // The owner's Postiz account, cloud or self-hosted. The key stays in Vault
 // and goes to the one saved address.
-import { readFile } from 'node:fs/promises'
+import { openAsBlob } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { GIB, MIB } from './attachment-size.mjs'
 
 const cloud = 'https://api.postiz.com'
 const day = 86400000
+// Bigger files than this are not handed to Postiz.
+const mediaMax = GIB
 const issue = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
 const clean = (value, max) =>
   typeof value === 'string'
@@ -116,7 +120,7 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
         files.length
           ? 'Files the owner attached to this message, by number: ' +
             JSON.stringify(files.map((f, i) => ({ number: i + 1, name: f.name, type: f.type })))
-          : 'No files are attached to this message. The owner can attach an image or video up to 25 MB here, or give a public link.',
+          : `No files are attached to this message. The owner can attach an image or video up to ${mediaMax / GIB} GB here, or give a public link.`,
       ].join('\n'),
     }
   }
@@ -188,10 +192,16 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
       for (const file of item.files) {
         signal?.throwIfAborted()
         const { path, name, type } = open(file.id)
+        const { size } = await stat(path)
+        if (size > mediaMax)
+          throw issue(`${name} is over ${mediaMax / GIB} GB, too big for Postiz. Send a smaller copy or a public link.`)
         const form = new FormData()
-        form.append('file', new Blob([await readFile(path, { signal })], { type }), name)
+        // Read from disk as it is sent, never whole in memory.
+        form.append('file', await openAsBlob(path, { type }), name)
         signal?.throwIfAborted()
-        media.push(await call(link, 'POST', '/upload', { form, signal, timeout: 180000 }))
+        // A big file gets a second more for each megabyte.
+        const timeout = 180000 + Math.ceil(size / MIB) * 1000
+        media.push(await call(link, 'POST', '/upload', { form, signal, timeout }))
       }
       for (const url of item.mediaUrls) {
         signal?.throwIfAborted()

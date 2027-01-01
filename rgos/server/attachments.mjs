@@ -8,17 +8,25 @@ import {
   fstatSync,
   readSync,
   closeSync,
+  createReadStream,
+  statSync,
 } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { validateVisionPng } from './vision.mjs'
+import { ALL_MAX, BIG_FILE, FILE_MAX, FREE_MIN, GIB, MESSAGE_MAX, MIB, PART, SMALL_FILE } from './attachment-size.mjs'
+import { createUploads } from './uploads.mjs'
 
-const limit = 25 * 1024 ** 2
+// What a row says once its file has been deleted. The name and size stay.
+export const DELETED_TYPE = 'application/x-rgos-deleted'
 const lifetime = 24 * 60 * 60 * 1000
 const identifier = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const issue = (status, message) => Object.assign(Error(message), { expose: true, status })
 const missing = () => issue(404, 'File unavailable. Choose the file again.')
+const deleted = () => issue(410, 'That file was deleted.')
+const full = () => issue(507, 'The server is nearly full. Delete some big files first.')
+const shown = (file) => (file.type === DELETED_TYPE ? { ...file, deleted: true } : file)
 
 function fileName(req) {
   const raw = req.headers['x-rgos-name']
@@ -79,7 +87,7 @@ export function byteRange(range, size) {
   if (start <= end) return { start, end }
 }
 
-export function createAttachments({ directory, storage, now = Date.now }) {
+export function createAttachments({ directory, storage, now = Date.now, idle }) {
   const root = join(directory, 'attachments')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const info = lstatSync(root)
@@ -87,7 +95,44 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     throw Error('RGOS requires a private attachments directory owned by this user.')
   let db,
     timer,
-    reserved = 0
+      reserved = 0
+  const uploads = createUploads({
+    directory,
+    files: root,
+    now,
+    lifetime,
+    idle,
+    issue,
+    plainName,
+    contentType,
+    room,
+    stillRoom,
+    discard,
+  })
+
+  const stored = () =>
+    db
+      .prepare('SELECT COALESCE(SUM(size),0) AS bytes FROM attachments WHERE type IS NOT ?')
+      .get(DELETED_TYPE).bytes
+  // A big file must leave the disk its free space and stay within what all
+  // attachments may take. What is already on its way counts as taken.
+  function room(size) {
+    const { state, freeBytes } = storage.status()
+    const waiting = uploads.waiting()
+    if (
+      state === 'critical' ||
+      freeBytes == null ||
+      freeBytes - reserved - waiting.left - size < FREE_MIN ||
+      stored() + waiting.declared + reserved + size > ALL_MAX
+    )
+      throw full()
+  }
+  // Asked again as the bytes arrive, since other things fill the disk too.
+  function stillRoom(next, size) {
+    const { state, freeBytes } = storage.status()
+    if (state === 'critical' || freeBytes == null || freeBytes - next < FREE_MIN || stored() + size > ALL_MAX)
+      throw full()
+  }
 
   // A pending row exists before the first byte goes to disk. The message
   // transaction claims completed uploads atomically, including on retries.
@@ -109,6 +154,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       )
       .all(now() - lifetime, Number(startup))
     for (const { id } of stale) discard(id)
+    uploads.sweep(startup)
   }
   function init(database) {
     db = database
@@ -118,6 +164,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       CREATE INDEX IF NOT EXISTS pending_files ON attachments(createdAt) WHERE messageId IS NULL;
       CREATE TABLE IF NOT EXISTS studio_overlays (
         id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE);`)
+    uploads.init(database)
     sweep(true)
     clearInterval(timer)
     timer = setInterval(
@@ -144,8 +191,8 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     )
       throw issue(400, 'Send the file as raw bytes.')
     const hint = header.split(';')[0].trim().toLowerCase()
-    const expected = Number(req.headers['content-length'] ?? limit)
-    if (expected > limit) throw issue(413, 'Choose a file up to 25 MiB.')
+    const expected = Number(req.headers['content-length'] ?? SMALL_FILE)
+    if (expected > SMALL_FILE) throw issue(413, 'Choose a file up to 25 MiB.')
     const { state, freeBytes } = storage.status()
     if (state === 'critical' || freeBytes == null || freeBytes - reserved - expected < 1024 ** 3)
       throw issue(507, 'RGOS needs at least 1 GiB of free space after uploading.')
@@ -159,7 +206,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     try {
       file = await open(join(root, id), 'wx', 0o600)
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-        if (size + chunk.length > limit) throw issue(413, 'Choose a file up to 25 MiB.')
+        if (size + chunk.length > SMALL_FILE) throw issue(413, 'Choose a file up to 25 MiB.')
         if (size < head.length) chunk.copy(head, size)
         size += chunk.length
         await file.writeFile(chunk)
@@ -192,8 +239,8 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     ids.forEach((id, i) => {
       if (!claim.run(messageId, i, id, now() - lifetime).changes) throw missing()
     })
-    if (list(messageId).reduce((sum, file) => sum + file.size, 0) > 250 * 1024 ** 2)
-      throw issue(400, 'Choose files totaling up to 250 MB.')
+    if (list(messageId).reduce((sum, file) => sum + file.size, 0) > MESSAGE_MAX)
+      throw issue(400, `Choose files totaling up to ${MESSAGE_MAX / GIB} GB.`)
   }
   // Render jobs can consume only explicitly staged PNGs, never a chat file
   // or an unsubmitted draft. Open the descriptor before passing it to FFmpeg.
@@ -284,7 +331,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
   async function add(messageId, label, data) {
     const name = plainName(label)
     if (!data.length) throw issue(400, 'That file is empty.')
-    if (data.length > limit) throw issue(413, 'Choose a file up to 25 MiB.')
+    if (data.length > SMALL_FILE) throw issue(413, 'Choose a file up to 25 MiB.')
     const { state, freeBytes } = storage.status()
     if (state === 'critical' || freeBytes == null || freeBytes - reserved - data.length < 1024 ** 3)
       throw issue(507, 'RGOS needs at least 1 GiB of free space after saving a file.')
@@ -311,6 +358,127 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       reserved -= data.length
     }
   }
+  // A file of any size from elsewhere on the server, written as it arrives.
+  async function addStream({ messageId, label, name = label, size, source }) {
+    name = plainName(name)
+    if (!Number.isSafeInteger(size) || size < 1) throw issue(400, 'That file is empty.')
+    if (size > FILE_MAX) throw issue(413, `Choose a file up to ${FILE_MAX / GIB} GB.`)
+    const taken = list(messageId).reduce((sum, file) => sum + (file.deleted ? 0 : file.size), 0)
+    if (taken + size > MESSAGE_MAX)
+      throw issue(413, `One message carries up to ${MESSAGE_MAX / GIB} GB. Send the rest in another reply.`)
+    const big = size > SMALL_FILE
+    if (big) room(size)
+    else {
+      const { state, freeBytes } = storage.status()
+      if (state === 'critical' || freeBytes == null || freeBytes - reserved - size < GIB) throw full()
+    }
+    const id = randomUUID()
+    const head = Buffer.alloc(4096)
+    let written = 0,
+      checked = 0,
+      file,
+      saving = false
+    db.prepare('INSERT INTO attachments(id,name,createdAt) VALUES (?,?,?)').run(id, name, now())
+    reserved += size
+    try {
+      file = await open(join(root, id), 'wx', 0o600)
+      for await (const chunk of source) {
+        if (written + chunk.length > size) throw issue(400, 'The file grew while it was being saved. Try again.')
+        if (big && written >= checked) {
+          stillRoom(Math.min(PART, size - written), size)
+          checked += PART
+        }
+        if (written < head.length) head.set(chunk.subarray(0, head.length - written), written)
+        saving = true
+        await file.writeFile(chunk)
+        saving = false
+        written += chunk.length
+      }
+      if (written !== size) throw issue(400, 'The file is incomplete. Try again.')
+      saving = true
+      await file.sync()
+      await file.close()
+      const type = contentType(head.subarray(0, size), '')
+      db.prepare(
+        `UPDATE attachments SET type=?,size=?,messageId=?,
+        position=(SELECT COALESCE(MAX(position)+1,0) FROM attachments WHERE messageId=?) WHERE id=?`,
+      ).run(type, size, messageId, messageId, id)
+      return { id, name, type, size }
+    } catch (error) {
+      await file?.close().catch(() => {})
+      discard(id)
+      // The caller's own failure, a stop included, goes back to it unchanged.
+      if (error.expose || (file && !saving)) throw error
+      throw issue(507, 'Could not save the file. Check RGOS storage.')
+    } finally {
+      reserved -= size
+    }
+  }
+
+  // A sent file, by id, for server code. Its bytes only ever come as a stream.
+  function sent(id) {
+    const row =
+      identifier.test(id) &&
+      db
+        .prepare(
+          'SELECT name,type,size FROM attachments WHERE id=? AND size IS NOT NULL AND messageId IS NOT NULL',
+        )
+        .get(id)
+    if (!row) throw missing()
+    if (row.type === DELETED_TYPE) throw deleted()
+    return row
+  }
+  function openFile(id) {
+    const { name, type, size } = sent(id)
+    const path = join(root, id)
+    function check(stat) {
+      if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077 || stat.size !== size)
+        throw missing()
+    }
+    try {
+      check(statSync(path))
+    } catch {
+      throw missing()
+    }
+    return {
+      id,
+      name,
+      type,
+      size,
+      stream({ start = 0, end = size - 1 } = {}) {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= size)
+          throw RangeError('Choose a range inside the file.')
+        const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        try {
+          check(fstatSync(fd))
+        } catch (error) {
+          closeSync(fd)
+          throw error
+        }
+        return createReadStream(path, { fd, start, end })
+      },
+    }
+  }
+
+  // Delete a sent file's bytes. The row stays, so the chat still shows what was there.
+  function remove(id) {
+    const row =
+      identifier.test(id) &&
+      db.prepare('SELECT id,name,type,size,messageId FROM attachments WHERE id=?').get(id)
+    if (!row || row.size === null) throw missing()
+    if (row.messageId === null) {
+      discard(id)
+      return {}
+    }
+    try {
+      unlinkSync(join(root, id))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw issue(507, 'Could not delete the file. Check RGOS storage.')
+    }
+    db.prepare('UPDATE attachments SET type=? WHERE id=?').run(DELETED_TYPE, id)
+    return { ...row, type: DELETED_TYPE, deleted: true }
+  }
+
   // A new try at a reply starts without the files of the last one.
   function drop(messageId) {
     for (const { id } of list(messageId)) {
@@ -323,12 +491,18 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     return db
       .prepare(
         `SELECT a.id,a.name,a.type,a.size,a.messageId FROM attachments a JOIN messages m ON m.id=a.messageId
-        WHERE m.threadId=? AND m.botId IS NULL AND a.size IS NOT NULL ORDER BY m.rowid DESC,a.position LIMIT ?`,
+        WHERE m.threadId=? AND m.botId IS NULL AND a.size IS NOT NULL AND a.type IS NOT ?
+        ORDER BY m.rowid DESC,a.position LIMIT ?`,
       )
-      .all(threadId, most)
+      .all(threadId, DELETED_TYPE, most)
   }
   // The bytes of a sent file, for the copy on the bots' computer.
   async function read(id) {
+    if (sent(id).size > BIG_FILE)
+      throw issue(
+        413,
+        `That file is over ${BIG_FILE / MIB} MB, too big to open whole. Ask for a shorter or smaller copy.`,
+      )
     const file = await open(source(id).path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       return await file.readFile()
@@ -341,6 +515,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     return db
       .prepare('SELECT id,name,type,size FROM attachments WHERE messageId=? ORDER BY position')
       .all(messageId)
+      .map(shown)
   }
   // For a connector the owner approved. The path never leaves the worker.
   function source(id) {
@@ -348,6 +523,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       identifier.test(id) &&
       db.prepare('SELECT name,type FROM attachments WHERE id=? AND size IS NOT NULL AND messageId IS NOT NULL').get(id)
     if (!row) throw missing()
+    if (row.type === DELETED_TYPE) throw deleted()
     return { ...row, path: join(root, id) }
   }
   function byMessage(messageIds) {
@@ -357,7 +533,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       ORDER BY messageId,position`)
     for (const { messageId, ...file } of files.iterate(...(messageIds ? [JSON.stringify(messageIds)] : []))) {
       if (!result.has(messageId)) result.set(messageId, [])
-      result.get(messageId).push(file)
+      result.get(messageId).push(shown(file))
     }
     return result
   }
@@ -371,6 +547,7 @@ export function createAttachments({ directory, storage, now = Date.now }) {
       )
       .get(id, now() - lifetime)
     if (!row) throw missing()
+    if (row.type === DELETED_TYPE) throw deleted()
     const { name, type, size } = row
     const file = await open(join(root, id), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
@@ -405,6 +582,10 @@ export function createAttachments({ directory, storage, now = Date.now }) {
     init,
     bind,
     add,
+    addStream,
+    open: openFile,
+    remove,
+    uploads,
     drop,
     list,
     listFor,

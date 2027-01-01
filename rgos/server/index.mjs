@@ -45,6 +45,9 @@ if (!existsSync(join(dist, 'index.html'))) throw Error('Run npm run build in rgo
 const data = process.env.RGOS_DATA_DIR || join(homedir(), '.rgos', 'data')
 const listeners = new Set()
 const server = createServer()
+// A part of a big file over a slow link can take longer than Node's five
+// minutes. A connection that goes silent is dropped by the upload itself.
+server.requestTimeout = 30 * 60 * 1000
 let subscriptions, runtime, work, push, phone, storage, attachments, scheduler, computerLink
 
 function onChange(event) {
