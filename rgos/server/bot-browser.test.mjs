@@ -166,3 +166,12 @@ test('a stop before the call sends nothing', async () => {
   await assert.rejects(make().act('a', { do: 'click', ref: 'e1' }, {}, gone))
   assert.deepEqual(calls, [])
 })
+
+test('the token about gives goes back with the press', async () => {
+  replies['/about'] = () => ({ label: 'Send', role: 'button', tag: 'button', form: '', url: 'https://a.example/', total: '', token: 'abc-1' })
+  const browser = make()
+  const { token } = await browser.about('a', { key: 'Enter' })
+  assert.equal(token, 'abc-1')
+  await browser.act('a', { do: 'press', key: 'Enter', token })
+  assert.deepEqual(calls.at(-1)[1].move, { do: 'press', key: 'Enter', token: 'abc-1' })
+})

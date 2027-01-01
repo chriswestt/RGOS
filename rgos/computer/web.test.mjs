@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createBotBrowser } from '../server/bot-browser.mjs'
-import { addressGate, createWeb, createWebServer, findKeys, publicAddress } from './web.mjs'
+import { addressGate, createWeb, createWebServer, findKeys, parseKey, publicAddress } from './web.mjs'
 
 // The real browser, from the packages the web app already has. Without one, those tests are skipped.
 let chromium
@@ -46,6 +46,25 @@ test('addresses on this server or a private network are refused', async () => {
     'https://user:pw@shop.example.com/', 'javascript:alert(1)', 'nonsense',
   ])
     assert.equal(await allowed(url), false, url)
+})
+
+test('only plain keys are pressed, whatever a chord is called', () => {
+  for (const [raw, press] of [
+    ['a', 'a'], ['+', '+'], ['Shift+A', 'Shift+A'], ['ShiftLeft++', 'Shift++'], ['\n', 'Enter'], ['\r', 'Enter'], [' ', 'Space'],
+    ['enter', 'Enter'], ['NumpadEnter', 'NumpadEnter'], ['Tab', 'Tab'], ['shiftright+tab', 'Shift+Tab'], ['Escape', 'Escape'],
+    ['Backspace', 'Backspace'], ['Delete', 'Delete'], ['space', 'Space'], ['ArrowDown', 'ArrowDown'], ['pageup', 'PageUp'],
+    ['Home', 'Home'], ['End', 'End'], ['F5', 'F5'],
+  ])
+    assert.equal(parseKey(raw)?.press, press, JSON.stringify(raw))
+  const refused = ['Shift+\n', 'Control+\r', 'Shift+Enter', 'Shift+Space', 'Shift+ ', 'Insert', 'Shift+Insert', 'Shift+Delete',
+    'ContextMenu', 'F1', 'F12', 'Copy', 'Paste', 'Cut', 'KeyC', 'Digit1', 'ControlLeft', 'MetaLeft', 'Shift', 'abc', 'a b',
+    'Enter Enter', 'Tab+Tab', 'Shift+Shift+a', '', 'constructor', 'return', '\t']
+  for (const mod of ['Control', 'ControlLeft', 'ControlRight', 'Meta', 'MetaLeft', 'MetaRight', 'Alt', 'AltLeft', 'AltRight',
+    'ControlOrMeta'])
+    for (const name of [mod, mod.toLowerCase(), mod.toUpperCase()])
+      for (const key of ['a', 'c', 'x', 'v', 'Insert', 'Enter', '\n'])
+        refused.push(`${name}+${key}`, `${name}+Shift+${key}`, `Shift+${name}+${key}`)
+  for (const raw of refused) assert.equal(parseKey(raw), undefined, JSON.stringify(raw))
 })
 
 test('long jumbles count as keys, ids and slugs do not', () => {
@@ -116,6 +135,12 @@ describe('in a real browser', { skip: missing }, () => {
     '/aria': () => html(`<button aria-label="Continue">Pay $500 now</button>
       <form><input aria-label="Note"><button role="option" aria-label="Next">Place order</button></form>
       <input type="submit" value="Buy it" aria-label="Go">`),
+    '/swap': () => html(`<button id="b" aria-label="Continue" onclick="o.textContent = 'CLICKED ' + this.innerText">Next</button>
+      <form><input aria-label="Coupon" id="c"><button id="s" aria-label="Apply">Apply</button></form><p id="t">Total: $10.00</p>
+      <iframe src="/mail-button" width="300" height="60"></iframe><p id="o"></p>`),
+    '/mail-button': () => html(`<button>Inside</button>`),
+    '/focus': () => html(`<button autofocus onclick="o.textContent = 'FIRST'">First</button>
+      <button id="two" onclick="o.textContent = 'SECOND'">Second</button><input aria-label="Box"><p id="o"></p>`),
     '/big': () => html(`<a href="/endless">Get it</a>`),
     '/popup': () => html(`<a href="/inner" target="_blank">Open card form</a>`),
     '/cookie': () => html(`<p id="o"></p><script>o.textContent = 'seen ' + document.cookie;
@@ -172,7 +197,7 @@ describe('in a real browser', { skip: missing }, () => {
     await once(thirdSite, 'listening')
     third = `http://127.0.0.1:${thirdSite.address().port}`
     folder = await mkdtemp(join(tmpdir(), 'wb-'))
-    web = make()
+    web = make({ chromium: watched })
   })
 
   after(async () => {
@@ -184,6 +209,15 @@ describe('in a real browser', { skip: missing }, () => {
     await rm(folder, { recursive: true, force: true })
   })
 
+  let shared // the context of `web`, to change a page the way its own scripts would
+  const tweak = async (script) => {
+    const page = shared.pages().findLast((one) => one.url().startsWith(base))
+    await page.evaluate(script)
+  }
+  const watched = {
+    launch: (options) => chromium.launch(options),
+    launchPersistentContext: async (...args) => (shared = await chromium.launchPersistentContext(...args)),
+  }
   let profiles = 0
   let endlessStopped = 0
   const make = (options) => {
@@ -535,8 +569,63 @@ describe('in a real browser', { skip: missing }, () => {
     const echo = await web.open('sam', base + '/echo')
     const after = await type('sam', echo, '"Password"', 'login', value)
     for (const part of ['Copy of it']) await assert.rejects(web.key('sam', { ref: refOf(after, part) }), /cannot be saved/)
-    for (const key of ['Control+c', 'Meta+v', 'Control+Shift+V', 'Shift+Insert'])
-      await assert.rejects(web.act('sam', { do: 'press', key }), /Copy and paste are off/)
+  })
+
+  test('a login password cannot be copied, pasted, added to or nibbled at', async () => {
+    let page = await web.open('sam', base + '/show')
+    page = await type('sam', page, '"Password"', 'login')
+    page = await web.act('sam', { do: 'click', ref: refOf(page, 'Show password') })
+    page = await web.act('sam', { do: 'click', ref: refOf(page, 'textbox "Password"') })
+    for (const key of ['MetaLeft+a', 'MetaLeft+c', 'ControlLeft+c', 'ControlRight+x', 'metaright+v', 'Shift+\n', 'Control+\r'])
+      await assert.rejects(web.act('sam', { do: 'press', key }), /That key is not available/, JSON.stringify(key))
+    for (const key of ['z', 'Backspace', 'Delete', ' '])
+      await assert.rejects(web.act('sam', { do: 'press', key }), /holds a saved value/, JSON.stringify(key))
+    // Focused on the secret box, nothing plain goes anywhere; nor into the box itself.
+    await assert.rejects(web.act('sam', { do: 'type', ref: refOf(page, '"API key"'), value: 'x' }), /holds a saved value/)
+    await web.act('sam', { do: 'press', key: 'Tab' })
+    page = await web.look('sam')
+    await assert.rejects(web.act('sam', { do: 'type', ref: refOf(page, '"Password"'), value: 'x' }), /holds a saved value/)
+    await web.act('sam', { do: 'type', ref: refOf(page, '"API key"'), value: 'ordinary words' })
+  })
+
+  test('a control relabelled after it was listed is not pressed', async () => {
+    for (const [change, ...controls] of [
+      ["b.textContent = 'Pay $500'", '"Continue"'],
+      ["s.textContent = 'Pay $500'", '"Coupon"', '"Apply"'],
+      ["s.setAttribute('aria-label', 'Buy')", '"Coupon"', '"Apply"'],
+      ["t.textContent = 'Total: $900.00'", '"Continue"', '"Coupon"', '"Inside"'],
+      ["history.pushState(0, '', '#checkout')", '"Continue"'],
+    ]) {
+      const page = await web.open('sam', base + '/swap')
+      await tweak(change)
+      for (const control of controls)
+        await assert.rejects(web.act('sam', { do: 'click', ref: refOf(page, control) }), /The page changed/, change + control)
+      assert.doesNotMatch((await web.look('sam')).text, /CLICKED/)
+    }
+  })
+
+  test('a key presses only the element it was judged for', async () => {
+    const pressed = async () => (await web.look('sam')).text.match(/FIRST|SECOND/)?.[0]
+    await web.open('sam', base + '/focus')
+    // Never judged at all.
+    await assert.rejects(web.act('sam', { do: 'press', key: 'Enter' }), /The page changed/)
+    let judged = await web.about('sam', { key: 'Enter' })
+    assert.equal(judged.label, 'First')
+    assert.match(judged.token, /^[0-9a-f-]{36}$/)
+    await tweak('two.focus()')
+    await assert.rejects(web.act('sam', { do: 'press', key: 'Enter' }), /The page changed/)
+    judged = await web.about('sam', { key: ' ' })
+    await tweak("two.textContent = 'Pay $500'")
+    await assert.rejects(web.act('sam', { do: 'press', key: 'Space' }), /The page changed/)
+    const old = await web.about('sam', { key: 'Enter' })
+    await web.about('sam', { key: 'Enter' })
+    await assert.rejects(web.act('sam', { do: 'press', key: 'Enter', token: old.token }), /The page changed/)
+    assert.equal(await pressed(), undefined)
+    const { token } = await web.about('sam', { key: 'Enter' })
+    await web.act('sam', { do: 'press', key: '\n', token })
+    assert.equal(await pressed(), 'SECOND')
+    // One judgement, one press.
+    await assert.rejects(web.act('sam', { do: 'press', key: 'Enter', token }), /The page changed/)
   })
 
   test('about names the frame, the written words, the tag and the type', async () => {

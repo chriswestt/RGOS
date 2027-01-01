@@ -89,6 +89,8 @@ export function createBotBrowser({
     const out = { role: reply.role, tag: reply.tag, ...(reply.type && { type: reply.type }) }
     for (const part of ['label', 'form', 'url', 'total']) out[part] = veil(reply[part])
     for (const part of ['text', 'formText', 'frame']) if (reply[part]) out[part] = veil(reply[part])
+    // Opaque: the press it was asked about may carry it.
+    if (reply.token) out.token = reply.token
     return out
   }
 
@@ -144,7 +146,7 @@ export function createBotBrowser({
     const sent = {
       click: { do: 'click', ref },
       type: { do: 'type', ref, value: String(move.text ?? ''), submit: !!move.submit },
-      press: { do: 'press', key: move.key },
+      press: { do: 'press', key: move.key, ...(move.token && { token: move.token }) },
       choose: { do: 'choose', ref, option: move.option },
     }[move.do]
     if (!sent) throw plain('There is no such move. Use click, type, press, choose, upload or download.')

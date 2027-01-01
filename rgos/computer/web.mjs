@@ -1,6 +1,7 @@
 // The bots' browser: one Chromium that stays signed in, served on a unix socket by its own unix
 // user. Bot commands run as another user, so they can neither read the profile nor connect here.
 // Node built-ins and a pinned playwright-core.
+import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { createServer } from 'node:http'
@@ -25,6 +26,7 @@ const CANCELLED = 'The request was cancelled.'
 const NOT_ITS_PAGE = 'A saved value can only be typed into a secure (https) page or frame of its own site, and this is not one.'
 const LOGIN_BOX = "A saved login's password can only go into a password box."
 const ENV_BOX = 'A saved value can only go into a text box or a password box.'
+const SECRET_BOX = 'That box holds a saved value, so nothing can be added to it or changed.'
 const NOT_A_KEY = 'That box holds a password or a saved value, not a new key. It cannot be saved.'
 
 class Refuse extends Error {
@@ -323,9 +325,53 @@ function inPage(first, second) {
     return worth(text) ? text : ''
   }
 
+  const formOf = (node) => node?.form ?? node?.closest('form') ?? null
+  const submitOf = (form) =>
+    form &&
+    Array.from(form.getRootNode().querySelectorAll('button,input[type=submit],input[type=image]')).find(
+      (button) => formOf(button) === form && !button.disabled && (button.tagName === 'INPUT' || button.type === 'submit'),
+    )
+  const money = /(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP|CHF|CAD|AUD)\b|(?:USD|EUR|GBP|CHF|CAD|AUD)\s?\d[\d,.]*)/
+  const totalWords = /\b(total|amount due|due today|due now|you pay|you'll pay|to pay)\b/i
+  const totals = new Map() // each element is read once, however many items sit inside it
+  const totalIn = (node) => {
+    if (totals.has(node)) return totals.get(node)
+    const found = totalLine(node)
+    totals.set(node, found)
+    return found
+  }
+  const totalLine = (node) => {
+    const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
+    for (let at = lines.length - 1; at >= 0; at--) {
+      if (!totalWords.test(lines[at])) continue
+      if (money.test(lines[at])) return lines[at].slice(0, 120)
+      if (money.test(lines[at + 1] ?? '')) return (lines[at] + ' ' + lines[at + 1]).slice(0, 120)
+    }
+    return ''
+  }
+  const totalNear = (node) => {
+    let total = ''
+    for (let at = node; at && !total; at = parentOf(at)) total = totalIn(at)
+    return total
+  }
+
+  // What is written on it, which a page may name differently.
+  const written = (node) => {
+    if (!node || ['TEXTAREA', 'SELECT'].includes(node.tagName)) return ''
+    if (node.tagName === 'INPUT') return isButtonInput(node) ? clean(node.value) : ''
+    return clean(node.innerText)
+  }
+
+  // Everything a press is judged by. Any of it changing makes the ref old.
   const signature = (el) => {
+    const at = el.ownerDocument.location.href
+    if (el === document.body || el === document.documentElement) return JSON.stringify([at, totalNear(el)])
     const { role, name } = describe(el)
-    return JSON.stringify([role, name, holding(el)])
+    const pressed = el.closest('button,a[href],[role=button],summary,label,[onclick]') ?? el
+    const submit = submitOf(formOf(pressed))
+    return JSON.stringify([
+      role, name, holding(el), written(pressed), submit ? nameOf(submit) : '', written(submit), at, totalNear(pressed),
+    ])
   }
 
   if (options.mode === 'collect') {
@@ -364,6 +410,14 @@ function inPage(first, second) {
   }
 
   if (options.mode === 'remember') return void (target[SECRET] = true)
+
+  // Whether typing here would change, or add to, a saved value.
+  if (options.mode === 'secretBox') {
+    const box = target.tagName === 'LABEL' ? target.control : target
+    if (!box || !(box.tagName === 'INPUT' || box.tagName === 'TEXTAREA' || box.isContentEditable)) return false
+    const value = String(box.tagName === 'INPUT' || box.tagName === 'TEXTAREA' ? box.value : box.textContent)
+    return (!!box[SECRET] && value !== '') || options.typed.some((secret) => secret.length >= 4 && value.includes(secret))
+  }
 
   // Blurred, and marked so the screenshot also paints over it.
   const blur = (el) => {
@@ -428,38 +482,13 @@ function inPage(first, second) {
   // 'about': what a click on this element, or this key, would press.
   let el = target
   if (!el || el === document.body || el === document.documentElement) el = null
-  const formOf = (node) => node?.form ?? node?.closest('form') ?? null
-  const submitOf = (form) =>
-    form &&
-    Array.from(form.getRootNode().querySelectorAll('button,input[type=submit],input[type=image]')).find(
-      (button) => formOf(button) === form && !button.disabled && (button.tagName === 'INPUT' || button.type === 'submit'),
-    )
   let pressed = el?.closest('button,a[href],[role=button],input,select,textarea,summary,label,[onclick]') ?? el
   if (options.key === 'enter' && pressed?.tagName === 'INPUT' && !isButtonInput(pressed) && type(pressed) !== 'file')
     pressed = submitOf(formOf(pressed)) ?? pressed
   const form = formOf(pressed)
   const submit = submitOf(form)
 
-  const money = /(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP|CHF|CAD|AUD)\b|(?:USD|EUR|GBP|CHF|CAD|AUD)\s?\d[\d,.]*)/
-  const totalWords = /\b(total|amount due|due today|due now|you pay|you'll pay|to pay)\b/i
-  const totalIn = (node) => {
-    const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
-    for (let at = lines.length - 1; at >= 0; at--) {
-      if (!totalWords.test(lines[at])) continue
-      if (money.test(lines[at])) return lines[at].slice(0, 120)
-      if (money.test(lines[at + 1] ?? '')) return (lines[at] + ' ' + lines[at + 1]).slice(0, 120)
-    }
-    return ''
-  }
-  let total = ''
-  for (let node = pressed ?? document.body; node && !total; node = parentOf(node)) total = totalIn(node)
-
-  // What is written on it, which a page may name differently.
-  const written = (node) => {
-    if (!node || ['TEXTAREA', 'SELECT'].includes(node.tagName)) return ''
-    if (node.tagName === 'INPUT') return isButtonInput(node) ? clean(node.value) : ''
-    return clean(node.innerText)
-  }
+  const total = totalNear(pressed ?? document.body)
 
   return {
     label: pressed ? nameOf(pressed) : '',
@@ -470,6 +499,37 @@ function inPage(first, second) {
     form: submit ? nameOf(submit) : '',
     formText: written(submit),
     total,
+  }
+}
+
+// ---- Keys that may be pressed ----
+
+// An allow list: a chord this does not know is refused, whatever it would have done.
+const NAMED = Object.fromEntries(
+  ['Enter', 'NumpadEnter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft',
+    'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'F5'].map((name) => [name.toLowerCase(), name]),
+)
+Object.assign(NAMED, { '\n': 'Enter', '\r': 'Enter', ' ': 'Space' })
+const MODIFIER = /^(shift|control|meta|alt|controlormeta)(left|right)?$/i
+const NO_KEY = 'That key is not available. Use look and click instead.'
+
+// { press, activates, edits } for an allowed key, or nothing.
+export function parseKey(raw) {
+  const text = String(raw ?? '')
+  // The last part is the key, which may itself be "+".
+  const cut = text.length < 2 ? -1 : text.endsWith('++') ? text.length - 2 : text.lastIndexOf('+')
+  const key = text.slice(cut + 1)
+  const held = cut < 0 ? [] : text.slice(0, cut).split('+')
+  if (!held.every((name) => MODIFIER.exec(name)?.[1].toLowerCase() === 'shift') || held.length > 1) return
+  const named = Object.hasOwn(NAMED, key.toLowerCase()) ? NAMED[key.toLowerCase()] : undefined
+  if (named && held.length && named !== 'Tab') return
+  if (!named && !/^[^\p{C}\p{Z}]$/u.test(key)) return
+  const press = named ?? key
+  return {
+    press: held.length ? 'Shift+' + press : press,
+    // These can press the control that has the focus, so it must be the one that was judged.
+    activates: ['Enter', 'NumpadEnter', 'Space'].includes(press),
+    edits: !named || ['Space', 'Backspace', 'Delete'].includes(press),
   }
 }
 
@@ -647,6 +707,7 @@ export function createWeb({
     clearTimeout(tab.idle)
     tab.pages = []
     tab.secretFields = []
+    tab.judged = null
     tab.snapshot = null
     tab.refused = false
     tab.judging = []
@@ -826,9 +887,11 @@ export function createWeb({
     // A link or button that nothing names is no use to a bot, so it takes no line.
     const named = (row) => row.item && (!!row.name || !['link', 'button'].includes(row.role))
     const listed = rows.filter((row) => named(row) || findKeys(hide(row.holds)).length).slice(0, ITEM_ALL)
+    // A control in a frame is judged by the total on the page around it too.
+    const outer = listed.some((row) => row.frame !== page.mainFrame()) ? await pageTotal(page) : ''
     for (const row of listed) {
       row.ref = 'e' + ++tab.counter
-      refs.set(row.ref, { element: row.element, frame: row.frame, signature: row.signature })
+      refs.set(row.ref, { element: row.element, frame: row.frame, signature: row.signature, outer })
       const held = hide(row.holds)
       for (const [start, end] of findKeys(held)) {
         const key = held.slice(start, end)
@@ -884,10 +947,28 @@ export function createWeb({
     const entry = !tab.snapshot?.stale && tab.snapshot?.refs.get(name)
     if (!entry) throw new Refuse(STALE, 409)
     // Gone, or relabelled since it was listed: what would be pressed is no longer what was named.
-    const now = await entry.element.evaluate(inPage, { mode: 'signature', typed: [...typed] }).catch(() => null)
-    if (now !== entry.signature) throw new Refuse(STALE, 409)
+    if ((await seal(entry.element)) !== entry.signature) throw new Refuse(STALE, 409)
+    if (entry.frame !== current(tab).mainFrame() && (await pageTotal(current(tab))) !== entry.outer)
+      throw new Refuse(STALE, 409)
     return entry
   }
+
+  const seal = (element) => element.evaluate(inPage, { mode: 'signature', typed: [...typed] }).catch(() => null)
+  const pageTotal = async (page) => (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
+
+  // The element with the focus, followed down through frames.
+  async function focusOf(page) {
+    let frame = page.mainFrame()
+    for (let depth = 0; ; depth++) {
+      const target = (await frame.evaluateHandle(inPage, { mode: 'focused' })).asElement()
+      const inner = depth < 5 && (await target?.contentFrame())
+      if (!inner) return { target, frame }
+      frame = inner
+    }
+  }
+
+  const same = async (one, other) =>
+    !one || !other ? one === other : one.evaluate((a, b) => a === b, other).catch(() => false)
 
   const call = (bot, signal, work) => queued(bot, signal, callMs, work)
 
@@ -961,21 +1042,23 @@ export function createWeb({
   function about(bot, { ref, key } = {}, signal) {
     return call(bot, signal, async (tab) => {
       const page = opened(tab)
-      const pressing = key === undefined ? undefined : /enter$/i.test(String(key)) ? 'enter' : 'other'
+      const pressing = key === undefined ? undefined : /enter$|^[\r\n]$/i.test(String(key)) ? 'enter' : 'other'
       let target = null
       let frame = page.mainFrame()
       if (ref !== undefined) ({ element: target, frame } = await element(tab, ref))
-      else if (pressing) {
-        // Follow the focus down through frames.
-        for (let depth = 0; depth < 5; depth++) {
-          const focused = (await frame.evaluateHandle(inPage, { mode: 'focused' })).asElement()
-          const inner = await focused?.contentFrame()
-          target = focused
-          if (!inner) break
-          frame = inner
-          target = null
+      else if (pressing) ({ target, frame } = await focusOf(page))
+      else throw new Refuse('Name a ref or a key.')
+      // A key is later pressed only on this very element, looking as it does now.
+      let token
+      if (pressing) {
+        token = randomUUID()
+        tab.judged = {
+          token,
+          target,
+          signature: target && (await seal(target)),
+          outer: frame === page.mainFrame() ? '' : await pageTotal(page),
         }
-      } else throw new Refuse('Name a ref or a key.')
+      }
       const found = target
         ? await target.evaluate(inPage, { mode: 'about', key: pressing })
         : await frame.evaluate(inPage, { mode: 'about' })
@@ -997,6 +1080,7 @@ export function createWeb({
         url: address(page.url()),
         ...(frame !== page.mainFrame() && { frame: address(frame.url()).slice(0, 500) }),
         total: say(found.total),
+        ...(token && { token }),
       }
     })
   }
@@ -1008,15 +1092,26 @@ export function createWeb({
     }
     const kind = move?.do
     if (kind === 'press') {
-      const key = String(move.key ?? '')
+      const key = parseKey(move.key)
+      if (!key) throw new Refuse(NO_KEY)
+      const judged = tab.judged
+      tab.judged = null
+      const { target, frame } = await focusOf(page)
+      if (key.edits && (await holdsSecret(tab, target))) throw new Refuse(SECRET_BOX, 403)
+      if (key.activates) {
+        const unchanged =
+          judged &&
+          (!move.token || move.token === judged.token) &&
+          (await same(target, judged.target)) &&
+          (!target || (await seal(target)) === judged.signature) &&
+          (frame === page.mainFrame() || (await pageTotal(page)) === judged.outer)
+        if (!unchanged) throw new Refuse(STALE, 409)
+      }
       stop()
-      // A shown password could otherwise be copied out of its box and pasted into a message.
-      if (/(^|\+)(control|meta|controlormeta)\+(.*\+)?(c|x|v|insert|key[cxv])$|(^|\+)shift\+(insert|delete)$/i.test(key))
-        throw new Refuse('Copy and paste are off in this browser. Type what you need.')
       try {
-        await page.keyboard.press(key === ' ' ? 'Space' : key)
+        await page.keyboard.press(key.press)
       } catch (error) {
-        if (/Unknown key/i.test(error.message)) throw new Refuse('There is no key by that name. Use Enter, Tab, Escape, ArrowDown and the like.')
+        if (/Unknown key/i.test(error.message)) throw new Refuse(NO_KEY)
         throw error
       }
       return
@@ -1028,6 +1123,8 @@ export function createWeb({
       await target.click().catch(unclickable)
     } else if (kind === 'type') {
       const value = String(move.value ?? '')
+      if (!move.secret && ((await holdsSecret(tab, target)) || (await holdsSecret(tab, (await focusOf(page)).target))))
+        throw new Refuse(SECRET_BOX, 403)
       if (move.secret) {
         if (!value) throw new Refuse('That saved value is empty.')
         // Looked at again now, on the very box about to be typed into.
@@ -1078,6 +1175,16 @@ export function createWeb({
         await found.setFiles(file)
       }
     } else return download(tab, target)
+  }
+
+  // A box a saved value went into, or one that now shows such a value.
+  async function holdsSecret(tab, element) {
+    if (!element) return false
+    if (await element.evaluate(inPage, { mode: 'secretBox', typed: [...typed] })) return true
+    // The page can drop the mark, so the boxes are remembered here as well.
+    for (const field of tab.secretFields)
+      if (await same(element, field)) return element.evaluate((el) => !!el.value).catch(() => false)
+    return false
   }
 
   function unclickable(error) {
