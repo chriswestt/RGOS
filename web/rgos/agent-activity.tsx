@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, PencilLine, Search, TriangleAlert } from 'lu
 import type { Message } from './client'
 import './agent-activity.css'
 
-// What a bot did to reach its reply. One quiet line until the owner asks.
+// Task activity is the only place that shows the tool log.
 export function ActionTrail({
   actions,
   totals,
@@ -19,8 +19,8 @@ export function ActionTrail({
     <div className="action-trail">
       <button type="button" aria-expanded={open} aria-controls={list} onClick={() => show(!open)}>
         <span>
-          Did {count} {count === 1 ? 'thing' : 'things'}
-          {failed > 0 && ' · ' + failed + ' did not work'}
+          {count} {count === 1 ? 'step' : 'steps'}
+          {failed > 0 && ' · ' + failed + ' failed'}
         </span>
         {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
       </button>

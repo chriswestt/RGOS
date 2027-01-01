@@ -1,6 +1,5 @@
-/* A fixed width, so opening the list never reflows the reply above it. */
-.action-trail {
-  width: 360px;
+.task-stage .action-trail {
+  width: 100%;
   max-width: 100%;
   margin-top: 6px;
   color: var(--muted);

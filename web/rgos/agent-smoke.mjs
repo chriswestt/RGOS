@@ -85,6 +85,13 @@ let finish
 const server = createApp({
   runtime: {
     snapshot: async () => structuredClone(data),
+    taskDetails(id) {
+      if (id !== work.runId) return
+      return {
+        id, status: 'done', threadId: thread.id, owner: data.messages[0].id, targets: [], versions: [],
+        stages: [{ id: work.id, messageId: work.id, threadId: thread.id, botId: bot.id, state: 'done', attempts: [] }],
+      }
+    },
     async action(payload) {
       posted.push(payload)
       if (payload.type === 'approveRequest') {
@@ -168,25 +175,32 @@ try {
   await page.locator('#roster-chat-' + thread.id).click()
   await expect(mine).toContainText('Do the work')
 
-  const trail = page.getByRole('button', { name: 'Did 6 things · 1 did not work', exact: true })
-  const list = page.locator('.action-trail ol')
-  await expect(trail).toHaveAttribute('aria-expanded', 'false')
-  await expect(list).toBeHidden()
+  const answer = mine.locator('article.theirs').filter({ hasText: 'Done.' }).first()
+  const activity = page.getByRole('dialog', { name: 'Task activity', exact: true })
+  const trail = activity.locator('.action-trail > button')
+  const list = activity.locator('.action-trail ol')
+  async function openActivity() {
+    await expect(mine.locator('.action-trail')).toHaveCount(0)
+    await expect(mine).not.toContainText('did not work')
+    await answer.getByRole('button', { name: 'Message actions', exact: true }).press('Enter')
+    await page.getByRole('menuitem', { name: 'Task activity', exact: true }).click()
+    await expect(trail).toHaveAttribute('aria-expanded', 'false')
+    await expect(list).toBeHidden()
+  }
   // What the bot wrote while it worked comes first, each in its own bubble.
-  const said = page.locator('.turn', { has: trail }).locator('.work-update .bubble')
+  const said = page.locator('.turn', { has: answer }).locator('.work-update .bubble')
   // One is there while the bot is still typing, too.
   await expect(page.locator('.turn', { has: page.locator('.live-task') }).locator('.work-update')).toHaveText('On it, reading the news sites now.')
   await expect(said).toHaveText(work.updates)
   const top = async (l) => (await l.boundingBox()).y
-  assert.ok((await top(said.first())) < (await top(said.last())) && (await top(said.last())) < (await top(trail)))
+  assert.ok((await top(said.first())) < (await top(said.last())) && (await top(said.last())) < (await top(answer)))
   if (process.env.RGOS_SCREENSHOTS) await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/updates.png', animations: 'disabled' })
-  const bubble = page.locator('.bubble', { has: trail })
-  const before = await bubble.boundingBox()
+  await openActivity()
+  await expect(trail).toHaveText('6 steps · 1 failed')
   await trail.click()
   await expect(trail).toHaveAttribute('aria-expanded', 'true')
   await expect(list.locator('li')).toHaveText(summaries)
   await expect(list.getByRole('img', { name: 'Did not work' })).toHaveCount(1)
-  assert.equal((await bubble.boundingBox()).width, before.width)
   await trail.click()
   await expect(list).toBeHidden()
   await trail.focus()
@@ -195,6 +209,8 @@ try {
   await page.keyboard.press('Space')
   await expect(list).toBeHidden()
 
+  await page.keyboard.press('Escape')
+  await expect(activity).toHaveCount(0)
   const typing = page.locator('.live-task')
   await expect(typing.locator('.avatar + .task-pulse i')).toHaveCount(3)
   await expect(typing.locator(':scope > *')).toHaveCount(2)
@@ -213,7 +229,7 @@ try {
   await expect(card.getByRole('button', { name: 'Dismiss', exact: true })).toBeVisible()
 
   await page.setViewportSize({ width: 375, height: 720 })
-  await trail.click()
+  await expect(mine.locator('.action-trail')).toHaveCount(0)
   const fits = () =>
     page.evaluate(() =>
       [document.documentElement, ...document.querySelectorAll('.transcript,.action-trail,.approval-card')].every(
@@ -238,10 +254,17 @@ try {
   }))
   work.actionTotals = { count: 90, failed: 3 }
   notify()
-  await expect(page.getByRole('button', { name: 'Did 90 things · 3 did not work' })).toBeVisible()
+  await openActivity()
+  await expect(trail).toHaveText('90 steps · 3 failed')
+  await trail.click()
+  await expect.poll(fits).toBe(true)
   await expect(list.locator('li').first()).toHaveText('Earlier steps are not shown.')
   await expect(list.locator('li').last()).toHaveText('Read note 90')
   await expect(list.getByRole('img', { name: 'Did not work' })).toHaveCount(0)
+
+  await page.keyboard.press('Escape')
+  await expect(activity).toHaveCount(0)
+  await expect(mine.locator('.action-trail')).toHaveCount(0)
 
   // Older requests can omit the keys or store them in a different shape.
   for (const [status, keys, line] of [
