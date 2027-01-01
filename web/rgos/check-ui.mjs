@@ -3,7 +3,7 @@
 // A phone opens the chat's tools from the header button. On a wider screen they
 // open from the chat's name.
 export async function openChatTools(page, press = 'click') {
-  const name = page.locator('.who')
+  const name = page.locator('.who-toggle')
   await name.waitFor()
   const button = page.getByRole('button', { name: 'Chat tools', exact: true }).first()
   if (await button.isVisible()) await button[press]()
