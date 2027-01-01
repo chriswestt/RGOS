@@ -1,17 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Tooltip } from '@base-ui/react/tooltip'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import {
+  ArrowDown,
+  ArrowUp,
+  Bell,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   Clock3,
   Copy,
   Eye,
   EyeOff,
   FolderInput,
   FolderPlus,
+  FolderPlusCorner,
   Folders,
   Mail,
+  MoreHorizontal,
   Pause,
   Pencil,
   Pin,
@@ -20,12 +25,16 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Message, Snapshot, Thread } from './client'
-import { initials, Portrait } from './marks'
+import { botColor, initials, Portrait } from './marks'
 import { Panel } from './panels'
 import { taskIndex } from './task-index'
-import { SectionsDialog, useSections, type SectionDialog } from './sections'
+import { SectionsDialog, shift, useSections, type SectionDialog } from './sections'
 import { plainText } from './writing-tools'
 import { clearThreadUnread, markThreadUnread, useChatPress } from './roster-support'
+import { TileCards } from './brand/hover-label'
+import { CopyIdIcon, PinIcon, UnreadIcon, WindowsIcon } from './brand/menu-icons'
+import { markThreadRead } from './unread'
+import { HoldChat, type HeldChat } from './brand/hold-chat'
 import './roster.css'
 import './roster-actions.css'
 
@@ -34,6 +43,7 @@ export { clearThreadUnread, markThreadUnread, useRosterUnread } from './roster-s
 // Store only IDs on this device. Visibility is a presentation preference and
 // never changes membership, notifications, permission checks or running work.
 const key = 'rgos.roster.v1'
+declare const __BRANDED__: boolean
 type Placement = 'pinned' | 'hidden'
 type Stored = Placement | 'hidden-pinned'
 function readRoster(): Record<string, Stored> {
@@ -81,7 +91,7 @@ export function useRoster(threads: Thread[], expanded: boolean) {
   const pinned = threads.filter((t) => placement[t.id] === 'pinned')
   pinned.sort((a, b) => pins.indexOf(a.id) - pins.indexOf(b.id))
   const regular = threads.filter((t) => !placement[t.id])
-  if (!expanded) regular.sort((a, b) => Number(b.group) - Number(a.group))
+  if (!__BRANDED__ && !expanded) regular.sort((a, b) => Number(b.group) - Number(a.group))
   const hidden = threads.filter((t) => placement[t.id] === 'hidden')
   const membership = new Map<string, Thread[]>()
   const groups = sections.map((section) => ({ section, chats: [] as Thread[] }))
@@ -96,32 +106,70 @@ export function useRoster(threads: Thread[], expanded: boolean) {
 }
 type Roster = ReturnType<typeof useRoster>
 
-function useOngoing({ runs, messages }: Snapshot) {
+function useOngoing({ runs, messages, threads }: Snapshot) {
   return useMemo(() => {
     const index = taskIndex(runs, messages)
+    // A question or a sign-in page there waits for the owner.
+    const asking = new Set(threads.filter((t) => t.approvals?.length || t.signIns?.length).map((t) => t.id))
     return (id: string) => {
       const group = index.get(id)
       const queued = group?.working.filter((item) => item.run.queued).length ?? 0
       const running = (group?.working.length ?? 0) > queued
       const count = group?.paused.length ?? 0
       const waiting = count ? count + (count === 1 ? ' paused task' : ' paused tasks') : ''
-      const description = [running && 'Working', queued && queued + ' queued', waiting]
+      const asks = asking.has(id)
+      const description = [asks && 'Needs you', running && 'Working', queued && queued + ' queued', waiting]
         .filter(Boolean)
         .join(' · ')
-      return { running, queued, waiting, description }
+      return { asks, running, queued, waiting, description }
     }
-  }, [runs, messages])
+  }, [runs, messages, threads])
 }
 
+// The phone list can narrow to chats that are waiting for the owner.
+export type RosterFilter = 'all' | 'unread' | 'attention'
+const quiet = { runs: [], messages: [], threads: [] } as unknown as Snapshot
+export function useRosterFilter(
+  state: Snapshot,
+  roster: Roster,
+  unread: ReadonlySet<string>,
+  last: Map<string, Message>,
+  phone: boolean,
+) {
+  const [choice, choose] = useState<RosterFilter>('all')
+  const ongoing = useOngoing(phone ? state : quiet)
+  const value = phone ? choice : 'all'
+  const matches = {
+    all: roster.list,
+    unread: phone ? roster.list.filter((t) => unread.has(t.id)) : [],
+    attention: phone
+      ? roster.list.filter((t) => {
+          const { asks, waiting, description } = ongoing(t.id)
+          return asks || !!waiting || (!description && last.get(t.id)?.status === 'error')
+        })
+      : [],
+  }
+  return {
+    value,
+    choose,
+    counts: { unread: matches.unread.length, attention: matches.attention.length },
+    chats: value === 'all' ? undefined : matches[value],
+  }
+}
+
+const time = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' })
+const date = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' })
 function Preview({
   message,
   thread,
   status,
   running,
+  asks,
 }: {
   message?: Message
   thread: Thread
   status: string
+  asks: boolean
   running: boolean
 }) {
   // Bound Markdown parsing to the visible excerpt. The chat, search and
@@ -130,57 +178,93 @@ function Preview({
   const preview = useMemo(() => (text ? plainText(text).replace(/\s+/g, ' ').trim() : ''), [text])
   const fallback =
     message?.attachments?.[0]?.name || (thread.group ? thread.botIds.length + ' bots' : 'New conversation')
+  if (asks) return <small><b className="asks-you">Needs you</b>{preview && ' · ' + preview}</small>
   return <small>{running ? 'Working…' : (status ? status + ' · ' : '') + (preview || fallback)}</small>
 }
+function PlainPins({ className, children }: { className: string; preview?: unknown; children: ReactNode }) {
+  return (
+    <div className={className} role="group" aria-label="Pinned chats">
+      {children}
+    </div>
+  )
+}
+const Pins = __BRANDED__ ? TileCards : PlainPins
+// While a bot works, its character turns into three dots that pulse in a row.
+function Working({ color, size }: { color: string; size: number }) {
+  if (!__BRANDED__) return <i aria-label="Working" className="busy-ring" />
+  return (
+    <i aria-label="Working" className="busy-dots" style={{ color, fontSize: size }}>
+      <b />
+      <b />
+      <b />
+    </i>
+  )
+}
+const nobody = { name: 'You' }
 export function RosterList({
   state,
   roster,
   current,
   last,
   unread,
-  unsent,
   select,
   editBot,
   deleteBot,
   openHidden,
   expanded,
+  phone = false,
+  only,
+  showAll,
 }: {
   state: Snapshot
   roster: Roster
   current?: string
   last: Map<string, Message>
   unread: ReadonlySet<string>
-  unsent: ReadonlySet<string>
   select: (id: string) => void
   editBot: (id: string) => void
   deleteBot: (bot: { id: string; name: string }) => void
   openHidden: () => void
   expanded: boolean
+  phone?: boolean
+  only?: Thread[]
+  showAll?: () => void
 }) {
-  const [peek] = useState(() => Tooltip.createHandle<Thread>())
   const [menu] = useState(() => Menu.createHandle<Thread>())
-  const { hidden, placement, change, pinned: pins, groups, rest, sections, update } = roster
+  const { list, hidden, placement, change, pinned: pins, groups, rest, sections, update } = roster
+  const [sectionMenu] = useState(() => Menu.createHandle<string>())
   const [dialog, open] = useState<SectionDialog>()
+  const desk = __BRANDED__ && !phone
+  // The phone shows only the bots of a group.
+  const owner = desk ? (state.owner ?? nobody) : undefined
+  const roomy = __BRANDED__ && expanded
   const [warning, warn] = useState('')
   const [showHidden, disclose] = useState(false)
   const [copyFallback, setCopyFallback] = useState('')
   const [copied, confirmCopy] = useState(0)
   const returnTo = useRef('')
-  const chatMenu = useRef<HTMLDivElement>(null)
-  const keyboardMenu = useRef(false)
-  const press = useChatPress((button, keyboard = false) => {
-    keyboardMenu.current = keyboard
-    peek.close()
+  // On a phone a held chat lifts out of the list. A mouse keeps the menu.
+  const [held, hold] = useState<HeldChat>()
+  const holds = __BRANDED__ && phone
+  const press = useChatPress((button) => {
     returnTo.current = button.id
+    const thread = state.threads.find((t) => 'roster-chat-' + t.id === button.id)
+    if (holds && !mouse.current && thread)
+      return hold({ thread, row: button.parentElement!, keys: typed.current })
     menu.open(button.dataset.trigger!)
-  })
+  }, holds ? 400 : undefined)
+  const sectionHold = useChatPress((button) => sectionMenu.open(button.dataset.trigger!), undefined, __BRANDED__)
   const ongoing = useOngoing(state)
+  const today = new Date().toDateString()
   const hiddenUnread = hidden.filter((t) => unread.has(t.id)).length
   const hiddenPaused = hidden.some((t) => ongoing(t.id).waiting)
+  const hiddenAsks = hidden.some((t) => ongoing(t.id).asks)
   const hiddenCurrent = hidden.some((t) => t.id === current)
+  const hiddenTitle = __BRANDED__ && phone ? 'Hidden chats' : 'Hidden Bots'
   const hiddenDescription = [
     hidden.length + (hidden.length === 1 ? ' chat' : ' chats'),
     hiddenUnread && hiddenUnread + ' unread',
+    hiddenAsks && 'Needs you',
     hiddenPaused && 'Paused tasks',
     hiddenCurrent && 'Current chat',
   ]
@@ -199,6 +283,21 @@ export function RosterList({
       setCopyFallback(id)
     }
   }
+  function preview(id: string) {
+    const t = pins.find((chat) => chat.id === id)
+    if (!t) return
+    const m = last.get(id)
+    const text =
+      plainText(m?.text.slice(0, 768) ?? '').replace(/\s+/g, ' ').trim() ||
+      m?.attachments?.[0]?.name ||
+      (t.group ? t.botIds.length + ' bots' : 'New conversation')
+    return { icon: <Portrait thread={t} bots={state.bots} size={16} owner={owner} />, name: t.title, text }
+  }
+  // A right click opens the menu at the pointer. Touch and keys use the row.
+  const mouse = useRef(false)
+  const typed = useRef(false)
+  const [spot, setSpot] = useState<{ x: number; y: number }>()
+  const windows = __BRANDED__ && !phone
   function visit(id: string) {
     clearThreadUnread(id)
     select(id)
@@ -212,6 +311,31 @@ export function RosterList({
       document.getElementById('roster-hidden')
     )
   }
+  // After the menu, focus goes back to the row itself. The row may have moved,
+  // so wait for it, and only show a focus ring to someone using the keyboard.
+  function settleFocus(id: string, target: string) {
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (active && active !== document.body && !active.closest('[role="menu"]')) return
+      if (document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]')) return
+      const el = (target && document.getElementById(target)) || restore(id)
+      if (!el) return
+      if (!typed.current) {
+        const loud = () => {
+          delete el.dataset.quiet
+          el.removeEventListener('blur', loud)
+          el.removeEventListener('keydown', loud)
+        }
+        el.dataset.quiet = ''
+        el.addEventListener('blur', loud, { once: true })
+        el.addEventListener('keydown', loud, { once: true })
+      }
+      el.focus({ preventScroll: !typed.current })
+    })
+  }
+  async function reorder(id: string, offset: number) {
+    warn(await update(shift(id, offset)))
+  }
   function reveal(id: string) {
     change(id)
     if (hidden.length === 1) disclose(false)
@@ -219,11 +343,9 @@ export function RosterList({
   }
   function row(t: Thread, i: number, rows: Thread[]) {
     const m = last.get(t.id)
-    const { running, queued, waiting, description: activity } = ongoing(t.id)
-    const paused = !running && !queued && !!waiting
-    // A message that never left matters more than the state of earlier work.
-    const stuck = unsent.has(t.id)
-    const failed = stuck || (!activity && m?.status === 'error')
+    const { asks, running, queued, waiting, description: activity } = ongoing(t.id)
+    const paused = !asks && !running && !queued && !!waiting
+    const failed = !activity && m?.status === 'error'
     const pinned = placement[t.id] === 'pinned'
     const concealed = placement[t.id] === 'hidden'
     const previous = rows[i - 1]
@@ -232,21 +354,21 @@ export function RosterList({
       !groups.length &&
       previous &&
       !pinned &&
-      (placement[previous.id] === 'pinned' || (!expanded && previous.group !== t.group))
-    const status = stuck ? 'Message not sent' : failed ? 'Failed' : activity
+      (placement[previous.id] === 'pinned' || (!__BRANDED__ && !expanded && previous.group !== t.group))
+    const status = failed ? 'Failed' : activity
     const description = [concealed && 'Hidden', pinned && 'Pinned', status, unread.has(t.id) && 'Unread']
       .filter(Boolean)
       .join(' · ')
     const trigger = 'chat-actions-' + t.id
+    const size = !expanded ? (__BRANDED__ ? 36 : 30) : !roomy || phone ? 32 : pinned ? 64 : 36
+    const working = running && !asks
+    const bot = !t.group && state.bots.find((b) => b.id === t.botIds[0])
+    const when = m && new Date(m.createdAt)
     return (
       <div key={t.id}>
         {split && <div className="rail-sep" />}
         <div className="roster-row">
-          <Tooltip.Trigger
-            handle={peek}
-            payload={t}
-            disabled={expanded && !pinned}
-            delay={0}
+          <button
             {...press}
             id={'roster-chat-' + t.id}
             data-trigger={trigger}
@@ -255,28 +377,34 @@ export function RosterList({
             data-unread={unread.has(t.id) || undefined}
             aria-label={t.title}
             aria-description={description || undefined}
-            title={expanded && !pinned ? t.title : undefined}
+            title={roomy ? undefined : [t.title, description].filter(Boolean).join(' · ')}
             aria-current={t.id === current ? 'page' : undefined}
             onClick={() => visit(t.id)}
           >
-            <span className="portrait">
-              <Portrait thread={t} bots={state.bots} size={expanded && pinned ? 60 : expanded ? 36 : 32} />
+            <span className="portrait" data-working={(__BRANDED__ && working) || undefined}>
+              <Portrait thread={t} bots={state.bots} size={size} owner={owner} />
               {pinned && <Pin className="pinned" size={15} />}
-              {running && !stuck && <i aria-label="Working" className="busy-ring" />}
-              {!running && !!queued && !stuck && <Clock3 size={16} className="queued" aria-hidden />}
-              {paused && !stuck && <Pause size={16} className="paused" />}
+              {asks && <CircleHelp size={18} className="asks" aria-hidden />}
+              {working && <Working color={bot ? botColor(bot) : 'var(--text)'} size={size} />}
+              {!asks && !running && !!queued && <Clock3 size={16} className="queued" aria-hidden />}
+              {paused && <Pause size={16} className="paused" />}
               {failed && <CircleAlert size={16} className="failed" />}
-              {!expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
+              {(!roomy || desk) && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
             </span>
+            {roomy && phone && unread.has(t.id) && <i aria-hidden className="dot row-dot" />}
             {expanded && (
               <span className="rail-text">
                 <strong>{t.title}</strong>
-                <Preview message={m} thread={t} running={running && !stuck} status={status} />
+                {when && (
+                  <time dateTime={when.toISOString()} title={when.toLocaleString()}>
+                    {(when.toDateString() === today ? time : date).format(when)}
+                  </time>
+                )}
+                <Preview message={m} thread={t} running={running} asks={asks} status={status} />
               </span>
             )}
-            {expanded && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
-          </Tooltip.Trigger>
-          {concealed && expanded && (
+          </button>
+          {concealed && expanded && !desk && (
             <button
               className="icon rs-unhide"
               title="Unhide"
@@ -286,28 +414,62 @@ export function RosterList({
               <Eye size={16} />
             </button>
           )}
-          {/* Invisible positioning anchor for right-click, long-press and Shift+F10. */}
           <Menu.Trigger
-            className="roster-more"
-            tabIndex={-1}
-            aria-hidden="true"
+            className="icon roster-more"
             id={trigger}
             handle={menu}
             payload={t}
-          />
+            onPointerDownCapture={() => {
+              returnTo.current = ''
+            }}
+            onKeyDownCapture={() => {
+              returnTo.current = ''
+            }}
+            aria-label={'Chat actions for ' + t.title}
+            title={roomy ? undefined : 'Chat actions'}
+          >
+            <MoreHorizontal size={16} />
+          </Menu.Trigger>
         </div>
       </div>
     )
   }
   return (
-    <nav className="rail-list" aria-label="Chat list">
-      {!!pins.length && (
-        <div className="rs-block rs-pins" role="group" aria-label="Pinned chats">
-          {pins.map(row)}
-        </div>
-      )}
-      {groups.length ? (
+    <nav
+      className="rail-list"
+      aria-label="Chat list"
+      // React also sends events from the open menu here. Those must not move it.
+      onPointerDownCapture={(e) => {
+        if (!__BRANDED__ || !e.currentTarget.contains(e.target as Node)) return
+        mouse.current = e.pointerType === 'mouse'
+        typed.current = false
+        setSpot(undefined)
+      }}
+      onKeyDownCapture={(e) => {
+        if (!__BRANDED__ || !e.currentTarget.contains(e.target as Node)) return
+        mouse.current = false
+        typed.current = true
+        setSpot(undefined)
+      }}
+      onContextMenuCapture={(e) => {
+        if (!__BRANDED__ || !e.currentTarget.contains(e.target as Node)) return
+        if (mouse.current) setSpot({ x: e.clientX, y: e.clientY })
+      }}
+    >
+      {only ? (
+        only.length ? (
+          only.map(row)
+        ) : (
+          <div className="sb-none">
+            <p>No bots</p>
+            <button className="pill" onClick={showAll}>
+              Show all bots
+            </button>
+          </div>
+        )
+      ) : groups.length ? (
         <>
+          {!__BRANDED__ && (
           <button
             className="rs-manage"
             aria-label="Manage sections"
@@ -322,13 +484,22 @@ export function RosterList({
               </>
             )}
           </button>
+          )}
+          {!!pins.length && (
+            <Pins className="rs-block rs-pins" preview={preview}>
+              {expanded && <div className="rs-label">Pinned</div>}
+              {pins.map(row)}
+            </Pins>
+          )}
           {groups.map(({ section: s, chats }) => {
             const active = chats.some((t) => t.id === current)
             const alerts = chats.filter((t) => unread.has(t.id)).length
             const waiting = chats.some((t) => ongoing(t.id).waiting)
+            const asks = chats.some((t) => ongoing(t.id).asks)
             const info = [
               chats.length + ' ' + (chats.length === 1 ? 'chat' : 'chats'),
               alerts && alerts + ' unread',
+              asks && 'Needs you',
               waiting && 'Paused tasks',
               active && 'Current chat',
             ]
@@ -338,7 +509,10 @@ export function RosterList({
               <div className="rs-block" key={s.id} role="group" aria-label={s.name}>
                 <div className="rs-head">
                   <button
+                    {...(__BRANDED__ && sectionHold)}
                     id={'roster-section-' + s.id}
+                    data-trigger={__BRANDED__ ? 'section-actions-' + s.id : undefined}
+                    aria-keyshortcuts={__BRANDED__ ? 'Shift+F10' : undefined}
                     className="rs-toggle"
                     aria-expanded={!s.collapsed}
                     aria-label={(s.collapsed ? 'Expand ' : 'Collapse ') + s.name}
@@ -358,17 +532,28 @@ export function RosterList({
                     <ChevronRight className="rs-chevron" size={14} />
                     <span dir="auto">{expanded ? s.name : initials(s.name)}</span>
                     {s.collapsed && !!alerts && <i className="dot" />}
-                    {s.collapsed && waiting && <Pause className="rs-wait" size={12} />}
+                    {s.collapsed && asks && <CircleHelp className="rs-asks" size={14} />}
+                    {s.collapsed && waiting && !asks && <Pause className="rs-wait" size={12} />}
                     {expanded && <small>{chats.length}</small>}
                   </button>
-                  {expanded && (
+                  {__BRANDED__ ? (
+                    <Menu.Trigger
+                      className="icon rs-more"
+                      id={'section-actions-' + s.id}
+                      handle={sectionMenu}
+                      payload={s.id}
+                      aria-label={'Section actions for ' + s.name}
+                    >
+                      <MoreHorizontal size={16} />
+                    </Menu.Trigger>
+                  ) : expanded && (
                     <button
                       className="icon"
                       aria-label={'Edit section ' + s.name}
                       title="Edit section"
                       onClick={() => open({ mode: 'edit', section: s })}
                     >
-                      <Settings2 size={15} />
+                      <MoreHorizontal size={16} />
                     </button>
                   )}
                 </div>
@@ -383,18 +568,30 @@ export function RosterList({
             </div>
           )}
         </>
+      ) : roomy ? (
+        <>
+          {!!pins.length && (
+            <Pins className="rs-block rs-pins" preview={preview}>
+              <div className="rs-label">Pinned</div>
+              {pins.map(row)}
+            </Pins>
+          )}
+          {rest.map(row)}
+        </>
       ) : (
         <>
-          {rest.map(row)}
-          <button
-            className="rs-manage"
-            aria-label="New section"
-            title="New section"
-            onClick={() => open({ mode: 'edit' })}
-          >
-            <FolderPlus size={16} />
-            {expanded && <span>New section</span>}
-          </button>
+          {list.map(row)}
+          {!__BRANDED__ && (
+            <button
+              className="rs-manage"
+              aria-label="New section"
+              title="New section"
+              onClick={() => open({ mode: 'edit' })}
+            >
+              <FolderPlus size={16} />
+              {expanded && <span>New section</span>}
+            </button>
+          )}
         </>
       )}
       {warning && (
@@ -402,37 +599,40 @@ export function RosterList({
           {warning}
         </p>
       )}
-      {!!hidden.length && (
-        <div className="rs-hidden" role="group" aria-label="Hidden Bots">
+      {!only && !!hidden.length && (
+        <div className="rs-hidden" role="group" aria-label={hiddenTitle}>
           <div className="rs-head">
             <button
               id="roster-hidden"
               className="rs-toggle"
               aria-expanded={showHidden}
-              aria-label={(showHidden ? 'Collapse' : 'Expand') + ' Hidden Bots'}
+              aria-label={(showHidden ? 'Collapse ' : 'Expand ') + hiddenTitle}
               aria-description={hiddenDescription}
-              title={'Hidden Bots · ' + hiddenDescription}
+              title={desk && expanded ? undefined : hiddenTitle + ' · ' + hiddenDescription}
               data-selected={(!showHidden && hiddenCurrent) || undefined}
               onClick={() => disclose(!showHidden)}
             >
               <ChevronRight className="rs-chevron" size={14} />
-              <EyeOff size={16} />
-              {expanded && <span>Hidden Bots</span>}
+              {!(desk && expanded) && <EyeOff size={16} />}
+              {expanded && <span>{hiddenTitle}</span>}
               {!showHidden && !!hiddenUnread && <i className="dot" />}
-              {!showHidden && hiddenPaused && <Pause size={12} className="rs-wait" />}
+              {!showHidden && hiddenAsks && <CircleHelp size={14} className="rs-asks" />}
+              {!showHidden && hiddenPaused && !hiddenAsks && <Pause size={12} className="rs-wait" />}
               {expanded && <small>{hidden.length}</small>}
             </button>
-            <button
-              className="icon"
-              onClick={() => {
-                disclose(false)
-                openHidden()
-              }}
-              title="Manage hidden chats"
-              aria-label="Hidden chats"
-            >
-              <Settings2 size={15} />
-            </button>
+            {!__BRANDED__ && (
+              <button
+                className="icon"
+                onClick={() => {
+                  disclose(false)
+                  openHidden()
+                }}
+                title="Manage hidden chats"
+                aria-label="Hidden chats"
+              >
+                <MoreHorizontal size={16} />
+              </button>
+            )}
           </div>
           {showHidden && hidden.map(row)}
         </div>
@@ -470,46 +670,53 @@ export function RosterList({
           placement={placement}
         />
       )}
-      <Tooltip.Root handle={peek} disableHoverablePopup>
-        {({ payload: t }) =>
-          t &&
-          (!expanded || placement[t.id] === 'pinned') && (
-            <Tooltip.Portal>
-              <Tooltip.Positioner side="right" sideOffset={8} collisionPadding={6} className="rail-peek-pos">
-                <Tooltip.Popup role="tooltip" className="rail-peek">
-                  <div>
-                    <Portrait thread={t} bots={state.bots} size={15} />
-                    <strong dir="auto">{t.title}</strong>
-                  </div>
-                  <Preview message={last.get(t.id)} thread={t} running={false} status="" />
-                </Tooltip.Popup>
-              </Tooltip.Positioner>
-            </Tooltip.Portal>
-          )
-        }
-      </Tooltip.Root>
-      <Menu.Root
-        handle={menu}
-        modal={false}
-        onOpenChangeComplete={(open) => {
-          if (open && keyboardMenu.current)
-            chatMenu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
-        }}
-        onOpenChange={(open) => {
-          if (open) peek.close()
-        }}
-      >
+      {held && (
+        <HoldChat
+          key={held.thread.id}
+          {...held}
+          {...{ state, roster, copy, warn }}
+          last={last.get(held.thread.id)}
+          unread={unread.has(held.thread.id)}
+          working={ongoing(held.thread.id).running}
+          newSection={() => open({ mode: 'edit', thread: held.thread })}
+          hide={() => {
+            change(held.thread.id, 'hidden')
+            if (held.thread.id === current) select('')
+          }}
+          reveal={() => reveal(held.thread.id)}
+          remove={() => deleteBot({ id: held.thread.botIds[0], name: held.thread.title })}
+          refocus={() => {
+            document.getElementById('roster-chat-' + held.thread.id)?.focus({ preventScroll: true })
+            settleFocus(held.thread.id, '')
+          }}
+          close={() => hold(undefined)}
+        />
+      )}
+      <Menu.Root handle={menu} modal={false}>
         {({ payload: t }) =>
           t && (
             <Menu.Portal>
-              <Menu.Positioner side="bottom" sideOffset={5} collisionPadding={10} className="menu-pos">
+              <Menu.Positioner
+                side="bottom"
+                align={spot ? 'start' : 'center'}
+                anchor={spot && { getBoundingClientRect: () => new DOMRect(spot.x, spot.y, 0, 0) }}
+                sideOffset={spot ? 2 : 5}
+                collisionPadding={10}
+                className="menu-pos"
+              >
                 <Menu.Popup
-                  ref={chatMenu}
-                  className="menu rs-chat-menu"
+                  className={'menu rs-chat-menu' + (__BRANDED__ ? ' sb-menu' : '')}
+                  onKeyDownCapture={(e) => {
+                    if (e.key !== 'Escape') typed.current = true
+                  }}
                   finalFocus={() => {
                     const target = returnTo.current
                     returnTo.current = ''
                     if (document.querySelector('[role="dialog"]')) return false
+                    if (__BRANDED__) {
+                      settleFocus(t.id, target)
+                      return false
+                    }
                     return target ? (document.getElementById(target) ?? restore(t.id) ?? true) : true
                   }}
                 >
@@ -518,6 +725,7 @@ export function RosterList({
                       <Eye /> Unhide
                     </Menu.Item>
                   )}
+                  {!(desk && placement[t.id] === 'hidden') && (
                   <Menu.Item
                     onClick={() => {
                       returnTo.current = 'roster-chat-' + t.id
@@ -527,17 +735,18 @@ export function RosterList({
                   >
                     {placement[t.id] === 'pinned' ? (
                       <>
-                        <PinOff />
-                        Unpin chat
+                        {__BRANDED__ ? <PinIcon off /> : <PinOff />}
+                        {__BRANDED__ ? 'Unpin' : 'Unpin chat'}
                       </>
                     ) : (
                       <>
-                        <Pin />
-                        {placement[t.id] === 'hidden' ? 'Unhide and pin' : 'Pin chat'}
+                        {__BRANDED__ ? <PinIcon /> : <Pin />}
+                        {placement[t.id] === 'hidden' ? 'Unhide and pin' : __BRANDED__ ? 'Pin' : 'Pin chat'}
                       </>
                     )}
                   </Menu.Item>
-                  {placement[t.id] !== 'hidden' && (
+                  )}
+                  {placement[t.id] !== 'hidden' && !(desk && placement[t.id] === 'pinned') && (
                     <>
                       {!!sections.length && (
                         <Menu.Item onClick={() => open({ mode: 'move', thread: t })}>
@@ -545,24 +754,43 @@ export function RosterList({
                         </Menu.Item>
                       )}
                       <Menu.Item onClick={() => open({ mode: 'edit', thread: t })}>
-                        <FolderPlus /> Move to new section
+                        {__BRANDED__ ? <FolderPlusCorner /> : <FolderPlus />} Move to new section
                       </Menu.Item>
                     </>
                   )}
-                  <Menu.Separator />
-                  <Menu.Item disabled={unread.has(t.id)} onClick={() => markThreadUnread(t.id)}>
-                    <Mail /> Mark as unread
-                  </Menu.Item>
+                  {!__BRANDED__ && <Menu.Separator />}
+                  {__BRANDED__ && unread.has(t.id) ? (
+                    <Menu.Item
+                      onClick={() => {
+                        clearThreadUnread(t.id)
+                        markThreadRead(t.id)
+                      }}
+                    >
+                      <Bell /> Mark as read
+                    </Menu.Item>
+                  ) : (
+                    <Menu.Item disabled={unread.has(t.id)} onClick={() => markThreadUnread(t.id)}>
+                      {__BRANDED__ ? <UnreadIcon /> : <Mail />} Mark as unread
+                    </Menu.Item>
+                  )}
+                  {windows && (
+                    <Menu.Item onClick={() => window.open('/n/' + t.id, '_blank', 'popup,width=1000,height=800')}>
+                      <WindowsIcon /> New window
+                    </Menu.Item>
+                  )}
+                  {__BRANDED__ && <Menu.Separator />}
                   <Menu.Item onClick={() => copy(t.id)}>
-                    <Copy /> Copy conversation ID
+                    {__BRANDED__ ? <CopyIdIcon /> : <Copy />} Copy conversation ID
                   </Menu.Item>
-                  {!t.group && (
+                  {!t.group && !desk && (
                     <Menu.Item onClick={() => editBot(t.botIds[0])}>
                       <Pencil /> Rename
                     </Menu.Item>
                   )}
+                  {__BRANDED__ && <Menu.Separator />}
                   {placement[t.id] !== 'hidden' && (
                     <Menu.Item
+                      aria-description={__BRANDED__ ? 'Hiding is local. Work and alerts continue.' : undefined}
                       onClick={() => {
                         returnTo.current = 'roster-hidden'
                         change(t.id, 'hidden')
@@ -572,14 +800,18 @@ export function RosterList({
                       <EyeOff /> Hide from sidebar
                     </Menu.Item>
                   )}
-                  <Menu.Separator />
-                  <div className="menu-note roster-note">Hiding is local. Work and alerts continue.</div>
+                  {!__BRANDED__ && (
+                    <>
+                      <Menu.Separator />
+                      <div className="menu-note roster-note">Hiding is local. Work and alerts continue.</div>
+                    </>
+                  )}
                   {!t.group && (
                     <Menu.Item
                       className="rs-delete-bot"
                       onClick={() => deleteBot({ id: t.botIds[0], name: t.title })}
                     >
-                      <Trash2 /> Delete bot
+                      <Trash2 /> {__BRANDED__ ? 'Delete' : 'Delete bot'}
                     </Menu.Item>
                   )}
                 </Menu.Popup>
@@ -588,6 +820,55 @@ export function RosterList({
           )
         }
       </Menu.Root>
+      {__BRANDED__ && (
+        <Menu.Root handle={sectionMenu} modal={false}>
+          {({ payload: id }) => {
+            const at = sections.findIndex((s) => s.id === id)
+            const section = sections[at]
+            const rename = (
+              <Menu.Item onClick={() => open({ mode: 'edit', section })}>
+                <Pencil /> Rename
+              </Menu.Item>
+            )
+            return (
+              section && (
+                <Menu.Portal>
+                  <Menu.Positioner
+                    side="bottom"
+                    align={spot ? 'start' : 'end'}
+                    anchor={spot && { getBoundingClientRect: () => new DOMRect(spot.x, spot.y, 0, 0) }}
+                    sideOffset={spot ? 2 : 5}
+                    collisionPadding={10}
+                    className="menu-pos"
+                  >
+                    <Menu.Popup
+                      className="menu sb-menu rs-section-menu"
+                      finalFocus={() => {
+                        if (document.querySelector('[role="dialog"]')) return false
+                        return document.getElementById('roster-section-' + id) ?? true
+                      }}
+                    >
+                      {/* The phone lists the moves first. */}
+                      {desk && rename}
+                      <Menu.Item disabled={!at} onClick={() => reorder(section.id, -1)}>
+                        <ArrowUp /> Move up
+                      </Menu.Item>
+                      <Menu.Item disabled={at === sections.length - 1} onClick={() => reorder(section.id, 1)}>
+                        <ArrowDown /> Move down
+                      </Menu.Item>
+                      {!desk && rename}
+                      <Menu.Separator />
+                      <Menu.Item className="rs-delete-bot" onClick={() => open({ mode: 'edit', section, remove: true })}>
+                        <Trash2 /> Delete
+                      </Menu.Item>
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              )
+            )
+          }}
+        </Menu.Root>
+      )}
     </nav>
   )
 }
@@ -624,9 +905,10 @@ export function HiddenChats({
             >
               <span className="portrait">
                 <Portrait thread={t} bots={state.bots} size={32} />
-                {active.running && <i aria-hidden="true" className="busy-ring" />}
-                {!active.running && !!active.queued && <Clock3 size={16} className="queued" aria-hidden />}
-                {!active.running && !active.queued && active.waiting && (
+                {active.asks && <CircleHelp size={18} className="asks" aria-hidden />}
+                {active.running && !active.asks && <i aria-hidden="true" className="busy-ring" />}
+                {!active.asks && !active.running && !!active.queued && <Clock3 size={16} className="queued" aria-hidden />}
+                {!active.asks && !active.running && !active.queued && active.waiting && (
                   <Pause size={16} className="paused" />
                 )}
                 {unread?.has(t.id) && <i className="dot" aria-hidden="true" />}

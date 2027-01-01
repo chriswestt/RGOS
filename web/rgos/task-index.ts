@@ -9,7 +9,7 @@ export type CurrentTask = {
   multiStep: boolean
 }
 export type Group = { paused: CurrentTask[]; working: CurrentTask[] }
-type Source = { run: Run; order: number; replies: number; byThread: Map<string, CurrentTask> }
+type Source = { run: Run; order: number; replies: number; first?: Message; byThread: Map<string, CurrentTask> }
 
 // A request belongs to its original chat and can also have several active
 // branches in a group. Keep one row per chat and run, with a jump target
@@ -47,7 +47,13 @@ export function taskIndex(runs: Run[], messages: Message[]) {
     }
     // Even a finished branch matters when deciding whether a one-click
     // Stop is safe for the whole run, including final review in the lead chat.
-    source.replies++
+    // A first note and the same bot's live answer are still one step.
+    const note = source.first
+    if (
+      !note || note.status !== 'done' || note.botId !== message.botId ||
+      note.threadId !== message.threadId || message.progress?.phase !== 'answer'
+    ) source.replies++
+    source.first ??= message
     // Until every branch settles, a paused step alone cannot be resumed.
     if (run.status !== message.status) continue
     task ??= add(message.threadId, source)

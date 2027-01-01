@@ -286,7 +286,7 @@ export function useTaskAlerts(state: Snapshot, select: OpenChat) {
       const body = bodies.get(run.status)
       // Some runs complete between snapshots. Intermediate messages and stopped
       // jobs must never generate alerts, including a finished helper's reply.
-      if (body && before.get(run.id) !== run.status) {
+      if (body && !run.quiet && before.get(run.id) !== run.status) {
         void deliver(run, body, state).catch(() => {
           // Delivery is best effort. The result stays in the conversation.
         })

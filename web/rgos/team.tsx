@@ -1,9 +1,13 @@
 import { useRef, useState } from 'react'
-import { ArrowDown, ArrowUpRight, ChevronRight, Network, Plus, Search, Users, X } from 'lucide-react'
+import { flushSync } from 'react-dom'
+import { Menu } from '@base-ui/react/menu'
+import { ArrowDown, ArrowUpRight, Bot as BotIcon, ChevronLeft, ChevronRight, Network, Plus, Search, Users, X } from 'lucide-react'
 import { models, names, type Action, type Bot, type Snapshot } from './client'
-import { Avatar } from './marks'
+import { Avatar, Popup } from './marks'
 import { Reporting } from './team-reporting'
 import './team.css'
+
+declare const __BRANDED__: boolean
 
 export function Team({
   action,
@@ -20,6 +24,9 @@ export function Team({
 }) {
   const [reporting, setReporting] = useState(false)
   const [search, setSearch] = useState('')
+  // The branded page keeps the chart and reporting lines one step behind the list.
+  const [charting, setCharting] = useState(false)
+  const top = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const chart = useRef<HTMLElement>(null)
   const query = search.trim().toLocaleLowerCase()
@@ -107,6 +114,33 @@ export function Team({
       setSearch('')
     }
   }
+  const finder = (
+    <div className="team-search">
+      <Search size={16} />
+      <input
+        ref={input}
+        type="search"
+        aria-label={reporting ? 'Search reporting lines' : 'Search bots and groups'}
+        aria-description="Filter by name or role title."
+        placeholder={reporting ? 'Bot or role' : 'Bot, role or group'}
+        value={search}
+        autoComplete="off"
+        onChange={(e) => setSearch(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && search && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            e.stopPropagation()
+            clear()
+          }
+        }}
+      />
+      {search && (
+        <button type="button" aria-label="Clear team search" onClick={clear}>
+          <X size={16} />
+        </button>
+      )}
+    </div>
+  )
   const controls = (
     <>
       <div className="team-views" role="group" aria-label="Team view">
@@ -118,33 +152,7 @@ export function Team({
         </button>
       </div>
       <div className="team-tools" data-reporting={reporting}>
-        {state.bots.length > 0 && (
-          <div className="team-search">
-            <Search size={16} />
-            <input
-              ref={input}
-              type="search"
-              aria-label={reporting ? 'Search reporting lines' : 'Search bots and groups'}
-              aria-description="Filter by name or role title."
-              placeholder={reporting ? 'Bot or role' : 'Bot, role or group'}
-              value={search}
-              autoComplete="off"
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && search && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  clear()
-                }
-              }}
-            />
-            {search && (
-              <button type="button" aria-label="Clear team search" onClick={clear}>
-                <X size={16} />
-              </button>
-            )}
-          </div>
-        )}
+        {state.bots.length > 0 && finder}
         <div className="team-create">
           <button type="button" onClick={() => edit()}>
             <Plus size={16} />
@@ -160,6 +168,168 @@ export function Team({
       </div>
     </>
   )
+  const map = (
+    <section className="rp-section" ref={chart}>
+      <h3>Team chart</h3>
+      <div className="rp-card team-map">
+        {state.bots.length > 0 && (
+          <p className="rp-note">
+            Each bot shows its first signed-in provider. See Connections for past attempts.
+            {groups.some((group) => group.limit) && (
+              <span id="team-direct"> Direct replies use each bot’s own permissions.</span>
+            )}
+          </p>
+        )}
+        {groups.map(({ thread: t, ids, limit }) => (
+          <section key={t.id}>
+            <button
+              type="button"
+              aria-label={'Open group ' + t.title}
+              aria-describedby={limit ? 'team-review-' + t.id + ' team-direct' : undefined}
+              onClick={() => select(t.id)}
+            >
+              <Users size={17} />
+              <strong>{t.title}</strong>
+              <ArrowUpRight size={14} />
+            </button>
+            {limit && (
+              <small id={'team-review-' + t.id} className="team-review">
+                {limit}
+              </small>
+            )}
+            {ids.length < t.botIds.length && (
+              <small>
+                {ids.length} of {t.botIds.length} members match
+              </small>
+            )}
+            {members(ids, t.id)}
+          </section>
+        ))}
+        {!!solo.length && (
+          <section>
+            <strong>Independent bots</strong>
+            {members(solo, 'independent')}
+          </section>
+        )}
+        {state.bots.length < 2 && <p className="rp-note">Create two bots to start a group.</p>}
+      </div>
+    </section>
+  )
+  function open(view: 'list' | 'chart' | 'reporting') {
+    const from = reporting ? 'reporting' : 'chart'
+    flushSync(() => {
+      setReporting(view === 'reporting')
+      setCharting(view === 'chart')
+      setSearch('')
+    })
+    const target = top.current?.querySelector<HTMLElement>(view === 'list' ? '[data-view=' + from + ']' : '.team-back')
+    target?.focus({ preventScroll: view !== 'list' })
+    if (view !== 'list') top.current?.closest('.rp-page')?.scrollTo(0, 0)
+  }
+  const noMatch = empty && (
+    <p className="rp-tip" role="status">
+      No matching bots or groups.
+    </p>
+  )
+  if (__BRANDED__ && (reporting || charting))
+    return (
+      <div ref={top} className="team-calm">
+        <button type="button" className="team-back" onClick={() => open('list')}>
+          <ChevronLeft size={16} /> Bots
+        </button>
+        {state.bots.length > 0 && finder}
+        {noMatch}
+        {reporting ? (
+          <Reporting
+            action={action}
+            bots={state.bots}
+            direct={direct}
+            select={select}
+            found={found}
+            filtered={!!query}
+          />
+        ) : (
+          !empty && map
+        )}
+      </div>
+    )
+  if (__BRANDED__)
+    return (
+      <div ref={top} className="team-calm">
+        <section className="rp-section">
+          <div className="team-heading">
+            <h3>Your bots</h3>
+            <Popup label="Add a bot or group" variant="team-menu" side="bottom" button={<><Plus size={14} /> Add</>}>
+              <Menu.Item onClick={() => edit()}>
+                <BotIcon /> New bot
+              </Menu.Item>
+              <Menu.Item onClick={group} disabled={state.bots.length < 2}>
+                <Users /> New group
+                {state.bots.length < 2 && <span className="trailing">Needs 2 bots</span>}
+              </Menu.Item>
+            </Popup>
+          </div>
+          {state.bots.length > 8 && finder}
+          {noMatch}
+          {!!roster.length && (
+            <div className="rp-card">
+              {roster.map((bot) => (
+                <button className="rp-row" type="button" key={bot.id} onClick={() => edit(bot)}>
+                  <Avatar bot={bot} size={28} />
+                  <span className="rp-grow">
+                    {bot.name}
+                    {bot.roleTitle && <bdi className="rp-detail">{bot.roleTitle}</bdi>}
+                  </span>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+            </div>
+          )}
+          {!state.bots.length && <p className="rp-tip">No bots yet. Choose Add to make one.</p>}
+        </section>
+        {!!groups.length && (
+          <section className="rp-section">
+            <h3>Groups</h3>
+            <div className="rp-card">
+              {groups.map(({ thread: t, limit }) => (
+                <button
+                  className="rp-row"
+                  type="button"
+                  key={t.id}
+                  aria-label={'Open group ' + t.title}
+                  aria-describedby={'team-group-' + t.id}
+                  onClick={() => select(t.id)}
+                >
+                  <Users size={18} />
+                  <span className="rp-grow">
+                    {t.title}
+                    <span className="rp-detail" id={'team-group-' + t.id}>
+                      {limit ?? t.botIds.length + ' members'}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        {!!state.bots.length && (
+          <section className="rp-section">
+            <h3>Team</h3>
+            <div className="rp-card">
+              <button className="rp-row" type="button" data-view="chart" onClick={() => open('chart')}>
+                <span className="rp-grow">Team chart</span>
+                <ChevronRight size={16} />
+              </button>
+              <button className="rp-row" type="button" data-view="reporting" onClick={() => open('reporting')}>
+                <span className="rp-grow">Reporting lines</span>
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </section>
+        )}
+      </div>
+    )
   if (reporting)
     return (
       <>
@@ -213,53 +383,7 @@ export function Team({
           </div>
         </section>
       )}
-      {!empty && (
-        <section className="rp-section" ref={chart}>
-          <h3>Team chart</h3>
-          <div className="rp-card team-map">
-            {state.bots.length > 0 && (
-              <p className="rp-note">
-                Each bot shows its first signed-in provider. See Connections for past attempts.
-                {groups.some((group) => group.limit) && (
-                  <span id="team-direct"> Direct replies use each bot’s own permissions.</span>
-                )}
-              </p>
-            )}
-            {groups.map(({ thread: t, ids, limit }) => (
-              <section key={t.id}>
-                <button
-                  type="button"
-                  aria-label={'Open group ' + t.title}
-                  aria-describedby={limit ? 'team-review-' + t.id + ' team-direct' : undefined}
-                  onClick={() => select(t.id)}
-                >
-                  <Users size={17} />
-                  <strong>{t.title}</strong>
-                  <ArrowUpRight size={14} />
-                </button>
-                {limit && (
-                  <small id={'team-review-' + t.id} className="team-review">
-                    {limit}
-                  </small>
-                )}
-                {ids.length < t.botIds.length && (
-                  <small>
-                    {ids.length} of {t.botIds.length} members match
-                  </small>
-                )}
-                {members(ids, t.id)}
-              </section>
-            ))}
-            {!!solo.length && (
-              <section>
-                <strong>Independent bots</strong>
-                {members(solo, 'independent')}
-              </section>
-            )}
-            {state.bots.length < 2 && <p className="rp-note">Create two bots to start a group.</p>}
-          </div>
-        </section>
-      )}
+      {!empty && map}
     </>
   )
 }

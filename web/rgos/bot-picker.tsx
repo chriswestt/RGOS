@@ -3,8 +3,10 @@ import { Avatar } from './marks'
 import { BotGlyph } from './bot-glyph'
 import { botPalette, botShapes, isGlyph, type Glyph } from './bot-styles'
 import type { BotAvatar } from './preferences'
+import { CharacterGrid } from './brand/characters'
 import './bot-picker.css'
 
+declare const __BRANDED__: boolean
 const blue = '#1e87fc'
 type Icon = NonNullable<BotAvatar['icon']>
 type GridProps = {
@@ -14,6 +16,15 @@ type GridProps = {
 }
 export function BotGrid({ icon, color, pick }: GridProps) {
   const active = isGlyph(icon) ? icon : undefined
+  if (__BRANDED__)
+    return (
+      <CharacterGrid
+        icon={active}
+        color={color}
+        choose={(next) => pick(next, color)}
+        paint={(next) => pick(active ?? 'BotRound', next)}
+      />
+    )
   return (
     <div className="bp-grid">
       <div className="bp-faces" role="group" aria-label="Bot shape">

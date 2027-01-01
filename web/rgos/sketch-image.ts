@@ -45,13 +45,13 @@ function dimensions(file: File, bytes: DataView) {
   }
 }
 
-export async function decodePhoto(file: File): Promise<ImageBitmap> {
+export async function decodePhoto(file: File, maxPixels = 24_000_000): Promise<ImageBitmap> {
   if (!isPhoto(file) || !file.size || file.size > 25 * 1024 ** 2)
     throw Error('Choose a JPG, PNG or WebP up to 25 MB.')
   const bytes = new DataView(await file.slice(0, file.type === 'image/jpeg' ? 1024 ** 2 : 32).arrayBuffer())
   const [width, height] = dimensions(file, bytes) ?? []
   if (!width || !height) throw Error('Couldn’t read this image. Try a standard JPG, PNG or WebP.')
-  if (width * height > 24_000_000 || Math.max(width, height) > 32768)
+  if (width * height > maxPixels || Math.max(width, height) > 32768)
     throw Error('Choose an image up to 24 megapixels and 32,768 pixels per side.')
   const image = await createImageBitmap(file).catch(() => {
     throw Error('Couldn’t open that image. Try another file.')

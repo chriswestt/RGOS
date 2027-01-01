@@ -8,7 +8,7 @@ import type { PageToSw, SwToPage } from './types';
  *   the packaged app's app:// scheme has no service workers and needs none.
  * - Production builds only; the dev server never registers one.
  * - Scope /.
- * - A new build never reloads the page by itself. When one is waiting the
+ * - This file never reloads the page by itself. When a build is waiting the
  *   listeners hear `update-ready`; applyUpdate() tells it to take over and
  *   reloads once it has (the person tapped Reload).
  */
@@ -56,8 +56,9 @@ export function updateWaiting(): boolean {
 
 /** Wait for the selected update, even in WebViews that omit controllerchange.
  * Detach listeners on timeout or unmount so late events cannot reload a new draft.
+ * `reopen` replaces the reload for a caller that has to pick its moment.
  */
-export function applyUpdate(failed: () => void): () => void {
+export function applyUpdate(failed: () => void, reopen: () => void = () => location.reload()): () => void {
   const w = registration?.waiting ?? waiting;
   let settled = false;
   const timeout = setTimeout(fail, 12000);
@@ -75,7 +76,7 @@ export function applyUpdate(failed: () => void): () => void {
   function reload() {
     if (settled) return;
     cancel();
-    try { location.reload(); } catch { failed(); }
+    try { reopen(); } catch { failed(); }
   }
   function changed() {
     if (w?.state === 'activated') reload();

@@ -24,10 +24,11 @@ import {
   Play,
 } from 'lucide-react'
 import { canReview, documentFormat, images } from './document-format'
-import { fileIssue } from './attachment-limits'
+import { fileIssue, largeVideo } from './attachment-limits'
+import { uploadVideo, videoTransfer } from './video-upload'
 import { decodePhoto, isPhoto } from './sketch-image'
 import { Overlay } from './marks'
-import type { Attachment } from './client'
+import { lost, type Attachment } from './client'
 import { Recognition, problems, type Recognizer } from './voice-input'
 import { InputUnavailable, recordingInput, recordingStream } from './microphone'
 import { Panel, Switch } from './panels'
@@ -39,6 +40,18 @@ export function isStudioVideo(file: globalThis.File) {
 }
 export function fileSize(size: number) {
   return size >= 1048576 ? (size / 1048576).toFixed(1) + ' MB' : Math.ceil(size / 1024) + ' KB'
+}
+
+export function VideoProgress({ file }: { file: globalThis.File }) {
+  const transfer = videoTransfer(file)
+  const update = useSyncExternalStore(transfer.subscribe, transfer.snapshot)
+  if (!update) return null
+  return (
+    <section className="video-upload">
+      <span role="status">{update.text}</span>
+      <button type="button" onClick={update.cancel}>Cancel</button>
+    </section>
+  )
 }
 export async function uploadFiles(
   files: PendingFile[],
@@ -61,20 +74,24 @@ export async function uploadFiles(
         // A lost-response send may already own the upload. Only reuse a
         // completed file when replaying the exact same request ID.
         if (!item.uploaded || item.uploadedFor !== requestId) {
-          const response = await fetch('/api/attachments', {
-            method: 'POST',
-            redirect: 'error',
-            signal: stop.signal,
-            headers: {
-              'X-CSRF-Token': csrf,
-              'Content-Type': item.file.type || 'application/octet-stream',
-              'X-RGOS-Name': encodeURIComponent(item.file.name),
-            },
-            body: item.file,
-          })
-          const result = await response.json()
-          if (!response.ok || !result?.id) throw Error(result?.error || 'Could not upload the file.')
-          item.uploaded = result as Attachment
+          if (largeVideo(item.file)) {
+            item.uploaded = await uploadVideo(item.file, csrf, requestId, stop.signal)
+          } else {
+            const response = await fetch('/api/attachments', {
+              method: 'POST',
+              redirect: 'error',
+              signal: stop.signal,
+              headers: {
+                'X-CSRF-Token': csrf,
+                'Content-Type': item.file.type || 'application/octet-stream',
+                'X-RGOS-Name': encodeURIComponent(item.file.name),
+              },
+              body: item.file,
+            }).catch(lost)
+            const result = await response.json()
+            if (!response.ok || !result?.id) throw Error(result?.error || 'Could not upload the file.')
+            item.uploaded = result as Attachment
+          }
           item.uploadedFor = requestId
         }
         ids[index] = item.uploaded.id
@@ -90,7 +107,8 @@ export async function uploadFiles(
     }
   }
   // Wait for the aborted siblings to settle before offering a retry.
-  await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker))
+  const workers = files.some(item => largeVideo(item.file)) ? 1 : Math.min(3, files.length)
+  await Promise.all(Array.from({ length: workers }, worker))
   if (error) throw error
   return ids
 }
@@ -201,6 +219,7 @@ export function PendingFiles({
   const [confirm, requestClear] = useState<PendingFile[]>()
   const [edges, setEdges] = useState({ start: true, end: false })
   const batch = files.length > 1
+  const videos = files.filter(item => largeVideo(item.file))
   useLayoutEffect(() => {
     const el = rail.current
     if (!batch || !el) return
@@ -328,8 +347,11 @@ export function PendingFiles({
             <BookOpen size={15} /> Review documents
           </button>
         )}
+      {pending && videos.map(({ key, file }) => <VideoProgress key={key} file={file} />)}
       <p role="status">
-        {pending
+        {videos.length
+          ? 'Videos over 25 MB are reduced to 720p or less. Your chat, bots and backups keep only a smaller copy. We delete the uploaded original.'
+          : pending
           ? batch && progress !== undefined && progress < files.length
             ? 'Uploading ' + progress + ' of ' + files.length + ' files…'
             : 'Saving to this chat…'
@@ -424,7 +446,6 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
   const url = '/api/attachments/' + item.id
   const photo = item.type.startsWith('image/')
   const document = !/^(image|audio|video)\//.test(item.type)
-  const suffix = document && /\.[a-z0-9]{1,10}$/i.exec(item.name)
   return (
     <div className={document ? 'shared-file shared-document' : 'shared-file'}>
       {photo && (
@@ -452,12 +473,7 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
           title="Open in chat files"
         >
           {document ? <span className="page-glyph" aria-hidden="true" /> : <Files size={15} />}
-          {suffix && suffix.index > 0 ? (
-            <b className="document-name" title={item.name}>
-              <bdi>{item.name.slice(0, suffix.index)}</bdi>
-              <span>{suffix[0]}</span>
-            </b>
-          ) : <b>{item.name}</b>}
+          <b>{item.name}</b>
           <small>{fileSize(item.size)}</small>
         </button>
         <a

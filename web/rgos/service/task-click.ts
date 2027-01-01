@@ -22,6 +22,7 @@ const bodies = new Set([
   'A task needs your attention.',
   'A task could not finish.',
   'Your test alert arrived.',
+  'Needs your OK to continue.',
 ])
 
 self.addEventListener('push', (event) => {

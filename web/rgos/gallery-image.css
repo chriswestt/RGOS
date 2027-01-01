@@ -146,6 +146,7 @@
   flex: 0 1 62px;
   min-width: 0;
   border-radius: 9px;
+  transition: opacity 0.14s;
   opacity: 0.74;
 }
 .gallery-strip button:hover,
@@ -247,5 +248,10 @@
   .gallery-shell:not(.gallery-full) .cf-preview .gallery-canvas {
     flex-basis: calc(100dvh - 93px);
     min-height: 170px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gallery-strip button {
+    transition: none;
   }
 }

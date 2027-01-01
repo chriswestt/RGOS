@@ -63,7 +63,7 @@ export function useRosterUnread(automatic: ReadonlySet<string>, selected?: strin
 
 // Keep scrolling native on touch screens. Some phones dispatch contextmenu,
 // others only deliver pointer events and then a synthetic click on release.
-export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) => void) {
+export function useChatPress(open: (row: HTMLButtonElement) => void, wait = 520, enabled = true) {
   const pending = useRef<{ pointer: number; x: number; y: number; timer: number } | undefined>(undefined)
   const consumed = useRef<HTMLButtonElement | null>(null)
   function cancel() {
@@ -71,6 +71,7 @@ export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) 
     pending.current = undefined
   }
   useEffect(() => {
+    if (!enabled) return
     // React delegates touch events passively. Suppress compatibility mouse
     // presses on touch release only if this particular hold opened the menu.
     function release(event: TouchEvent) {
@@ -82,7 +83,7 @@ export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) 
       document.removeEventListener('touchend', release, true)
       cancel()
     }
-  }, [])
+  }, [enabled])
   function reveal(row: HTMLButtonElement) {
     cancel()
     if (row.isConnected && consumed.current !== row) {
@@ -100,7 +101,7 @@ export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) 
         pointer: event.pointerId,
         x: event.clientX,
         y: event.clientY,
-        timer: window.setTimeout(() => reveal(row), 520),
+        timer: window.setTimeout(() => reveal(row), wait),
       }
     },
     onPointerMove(event: PointerEvent<HTMLButtonElement>) {
@@ -127,7 +128,7 @@ export function useChatPress(open: (row: HTMLButtonElement, keyboard?: boolean) 
       if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
         event.preventDefault()
         cancel()
-        open(event.currentTarget, true)
+        open(event.currentTarget)
       }
     },
     onClickCapture(event: MouseEvent<HTMLButtonElement>) {

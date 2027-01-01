@@ -1,12 +1,14 @@
 // Recovery content never enters the chat snapshot or localStorage. The key
-// exists only in memory on the device. A phone login gets a new key each time.
+// exists only in memory on the device. The hosted owner gets the same one after
+// a restart. A paired phone gets a new key each time.
 import { models, request } from './client'
 import { fileIssue } from './attachment-limits'
 import type { Draft } from './chat'
 import type { PendingFile } from './media'
 
 type Locked = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer | Blob }
-export type Vault = { scope: string; key: CryptoKey }
+// The owner tag names the login, not the key. Only a hosted worker sends one.
+export type Vault = { scope: string; key: CryptoKey; owner?: string }
 export type Slot = {
   id: string
   scope: string
@@ -37,7 +39,7 @@ function check(value: unknown, problem = corrupted): asserts value {
 }
 
 export async function unlock(csrf: string): Promise<Vault> {
-  const value = await request<{ scope: string; key: string }>(
+  const value = await request<{ scope: string; key: string; owner?: string }>(
     '/api/draft-recovery',
     { action: 'unlock' },
     csrf,
@@ -46,7 +48,7 @@ export async function unlock(csrf: string): Promise<Vault> {
   const raw = Uint8Array.from(value.key.match(/../g)!, (v) => parseInt(v, 16))
   try {
     const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])
-    return { scope: value.scope, key }
+    return { scope: value.scope, key, owner: value.owner }
   } finally {
     raw.fill(0)
   }
@@ -170,6 +172,17 @@ export function removeDraft(slot: Slot) {
   })
 }
 
+// Boxes the owner emptied right before a reload. Never delete a replacement.
+export function clearDrafts(marks: ReadonlySet<string>) {
+  return library('readwrite', (rows, entries, files) => {
+    for (const row of rows) {
+      if (!marks.has(row.revision)) continue
+      entries.delete(row.id)
+      for (const key of row.parts) files.delete(row.id + ':' + key)
+    }
+  })
+}
+
 function checkFiles(files: FileInfo[]) {
   check(Array.isArray(files) && files.every((f) => validId(f.key) && typeof f.name === 'string'))
   check(!fileIssue(files) && new Set(files.map((f) => f.key)).size === files.length)
@@ -206,6 +219,7 @@ export async function storeDraft(
   draft: Draft,
   prior: Slot | undefined,
   active: () => boolean,
+  revision: string = identity(),
 ) {
   const uploads = draft.files || []
   check(!prior || (prior.scope === vault.scope && prior.thread === thread))
@@ -227,6 +241,7 @@ export async function storeDraft(
     comparison: draft.comparison,
     files,
     outgoing: draft.outgoing,
+    next: draft.next || undefined,
   }
   checkOutgoing(contents)
   const text = utf8.encode(JSON.stringify(contents))
@@ -234,7 +249,7 @@ export async function storeDraft(
     id: prior?.id || identity(),
     scope: vault.scope,
     thread,
-    revision: identity(),
+    revision,
     modified: Date.now(),
     parts: files.map((f) => f.key),
     size: files.reduce((n, f) => f.size + n, text.byteLength),
@@ -258,7 +273,7 @@ export async function storeDraft(
     // cloning up to 250 MiB of ArrayBuffers in the IndexedDB transaction.
     add.set(key, { iv, data: large ? new Blob([data]) : data })
   }
-  const commit = () =>
+  return persist(large, add, active, () =>
     library('readwrite', (rows, entries, parts) => {
       check(active(), 'Recovery was turned off.')
       if (prior) verify(rows, prior)
@@ -267,7 +282,15 @@ export async function storeDraft(
       for (const [key, data] of add) parts.put(data, next.id + ':' + key)
       entries.put({ ...next, ...body })
       return next
-    })
+    }),
+  )
+}
+async function persist<T>(
+  large: boolean,
+  add: Map<string, Locked>,
+  active: () => boolean,
+  commit: () => Promise<T>,
+) {
   try {
     return await commit()
   } catch (error) {
@@ -281,6 +304,33 @@ export async function storeDraft(
     return commit()
   }
 }
+// The worker can come back with another key while this page still holds the old
+// one. Lock a copy again under the new key, in place and in one transaction.
+export async function moveDraft(from: Vault, to: Vault, slot: Slot, active: () => boolean): Promise<Slot> {
+  const source = await library('readonly', (rows, _entries, files) => {
+    const row = verify(rows, slot)
+    return { row, parts: row.parts.map((key) => ({ key, stored: files.get(row.id + ':' + key) })) }
+  })
+  const { row } = source
+  const next: Slot = { ...slot, scope: to.scope }
+  const large = next.size > 32 * mib
+  const body = await lock(to.key, next, await read(from.key, row, row))
+  const add = new Map<string, Locked>()
+  for (const { key, stored } of source.parts) {
+    check(active(), 'Recovery was turned off.')
+    const { iv, data } = await lock(to.key, next, await read(from.key, row, stored.result, key), key)
+    add.set(key, { iv, data: large ? new Blob([data]) : data })
+  }
+  return persist(large, add, active, () =>
+    library('readwrite', (rows, entries, parts) => {
+      check(active(), 'Recovery was turned off.')
+      verify(rows, slot)
+      for (const [key, data] of add) parts.put(data, next.id + ':' + key)
+      entries.put({ ...next, ...body })
+      return next
+    }),
+  )
+}
 export async function restoreDraft(
   vault: Vault,
   slot: Slot,
@@ -291,6 +341,8 @@ export async function restoreDraft(
   const text = await read(vault.key, row, row)
   const input: Serialized = JSON.parse(new TextDecoder().decode(text))
   check(typeof input.text === 'string' && input.text.length <= 16000 && !input.text.includes('\0'))
+  const { next } = input
+  check(next === undefined || (typeof next === 'string' && next.length <= 16000 && !next.includes('\0')))
   check(input.model === '' || models.includes(input.model))
   if (input.comparison !== undefined) {
     const { models: choices, writer } = input.comparison
@@ -346,5 +398,6 @@ export async function restoreDraft(
     target: input.target,
     files,
     outgoing: input.outgoing,
+    next: next || undefined,
   }
 }

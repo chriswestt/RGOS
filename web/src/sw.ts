@@ -9,6 +9,7 @@
  *   offline too.
  * - Navigations fall back to index.html, except the deny-list: the API,
  *   Canopy's own SPA (W13), the worker and hook prefixes and uploads.
+ *   Cloudflare Access finishes its sign-in under /cdn-cgi, so that stays out.
  * - Nothing from the API is ever cached: authenticated responses never go
  *   into Cache Storage (R04 §4.2). Only same-origin /assets/* is.
  * - A new build waits. The page shows "A new version is ready." and posts
@@ -47,13 +48,14 @@ type SwScope = {
 declare const self: SwScope;
 
 /** Paths a navigation never falls back for (W14 §4.4). */
-export const NAVIGATION_DENY: RegExp[] = [/^\/api(\/|$)/, /^\/canopy(\/|$)/, /^\/fos-worker(\/|$)/, /^\/fos-hooks(\/|$)/, /^\/uploads(\/|$)/];
+export const NAVIGATION_DENY: RegExp[] = [/^\/api(\/|$)/, /^\/canopy(\/|$)/, /^\/fos-worker(\/|$)/, /^\/fos-hooks(\/|$)/, /^\/uploads(\/|$)/, /^\/cdn-cgi(\/|$)/];
 
 /** The cache that holds hashed route chunks. Never an API response. */
 const ASSETS = 'fos-assets-v1';
 
 cleanupOutdatedCaches();
-precacheAndRoute(self.__WB_MANIFEST);
+const shell = self.__WB_MANIFEST;
+precacheAndRoute(shell);
 registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), { denylist: NAVIGATION_DENY }));
 
 // Hashed route chunks: cache first, same origin and /assets/ only.
@@ -81,6 +83,29 @@ self.addEventListener('install', (e) => {
     }),
   );
 });
+
+// Looking at a new version before opening it leaves its files in ASSETS. Keep
+// this version's and the one before, which a tab may still have open. The
+// offline start uses the precache and is never touched here.
+declare const __BRANDED__: boolean;
+if (__BRANDED__) {
+  const record = new URL('/__versions', self.location.origin).href;
+  self.addEventListener('activate', (e) => {
+    e.waitUntil(
+      (async () => {
+        const cache = await caches.open(ASSETS);
+        const files = shell.map((entry) => new URL(entry.url, self.location.origin).pathname).filter((path) => path.startsWith('/assets/'));
+        const before = (await (await cache.match(record))?.json().catch(() => undefined)) as string[] | undefined;
+        await cache.put(record, new Response(JSON.stringify(files)));
+        // Nothing is known about the version before, so leave it all this once.
+        if (!before) return;
+        const keep = new Set([...files, ...before]);
+        for (const request of await cache.keys())
+          if (request.url !== record && !keep.has(new URL(request.url).pathname)) await cache.delete(request);
+      })().catch(() => undefined),
+    );
+  });
+}
 
 self.addEventListener('message', (e) => {
   const m = e.data as PageToSw | null;

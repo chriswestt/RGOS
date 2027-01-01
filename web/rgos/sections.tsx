@@ -79,7 +79,7 @@ export function useSections() {
 }
 
 export type SectionDialog =
-  { mode: 'manage' } | { mode: 'move'; thread: Thread } | { mode: 'edit'; section?: Section; thread?: Thread }
+  { mode: 'manage' } | { mode: 'move'; thread: Thread } | { mode: 'edit'; section?: Section; thread?: Thread; remove?: boolean }
 
 type Props = ReturnType<typeof useSections> & {
   state: Snapshot
@@ -93,7 +93,7 @@ function locate(rows: Section[], id: string) {
   return rows.find((s) => s.members.includes(id))
 }
 
-function move(rows: Section[], thread: string, to?: string) {
+export function move(rows: Section[], thread: string, to?: string) {
   if (to && !rows.some((s) => s.id === to)) throw new Conflict(stale)
   return rows.map((s) => {
     if (s.id === to)
@@ -102,10 +102,18 @@ function move(rows: Section[], thread: string, to?: string) {
   })
 }
 
+export const shift = (id: string, offset: number) => (rows: Section[]) => {
+  const i = rows.findIndex((s) => s.id === id)
+  if (i < 0 || !rows[i + offset]) throw new Conflict(stale)
+  const [section] = rows.splice(i, 1)
+  rows.splice(i + offset, 0, section)
+  return rows
+}
+
 export function SectionsDialog({ state, sections, dialog, placement, update, close, open }: Props) {
   const [error, report] = useState('')
   const [busy, wait] = useState(false)
-  const [remove, confirm] = useState(false)
+  const [remove, confirm] = useState(dialog.mode === 'edit' && !!dialog.remove)
   const [original] = useState(sections)
   const editing = dialog.mode === 'edit' ? dialog.section : undefined
   const thread = dialog.mode === 'manage' ? undefined : dialog.thread
@@ -166,13 +174,7 @@ export function SectionsDialog({ state, sections, dialog, placement, update, clo
   }
   if (dialog.mode === 'manage') {
     function reorder(id: string, offset: number) {
-      void apply((rows) => {
-        const i = rows.findIndex((s) => s.id === id)
-        if (i < 0 || !rows[i + offset]) throw new Conflict(stale)
-        const [section] = rows.splice(i, 1)
-        rows.splice(i + offset, 0, section)
-        return rows
-      }, true)
+      void apply(shift(id, offset), true)
     }
     return (
       <Panel title="Manage sections" description={local} close={close}>
@@ -268,7 +270,10 @@ export function SectionsDialog({ state, sections, dialog, placement, update, clo
             list. Pinned and hidden chats stay where they are.
           </p>
           <div className="rs-actions">
-            <button className="pill" onClick={() => confirm(false)}>
+            <button
+              className="pill"
+              onClick={() => (dialog.mode === 'edit' && dialog.remove ? close() : confirm(false))}
+            >
               Cancel
             </button>
             <button className="pill rs-remove" disabled={busy} onClick={() => apply(save)}>

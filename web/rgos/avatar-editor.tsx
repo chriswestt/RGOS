@@ -3,13 +3,14 @@ import { isGlyph } from './bot-styles'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Camera, ImagePlus, LoaderCircle, Bot, Sparkles, Trash2 } from 'lucide-react'
 import { AvatarShapes, DesignAvatar, type DesignProps } from './avatar-design'
-import { Avatar } from './marks'
+import { Avatar, initials } from './marks'
 import { symbols, type BotAvatar } from './preferences'
 import { PhotoCrop, centered, thumbnail, type Crop } from './avatar-crop'
 import { AvatarImage } from './avatar-image'
 import { decodePhoto, isPhoto } from './sketch-image'
 import './avatar-editor.css'
 
+declare const __BRANDED__: boolean
 const modes = ['Initials', 'Icon', 'Photo', 'Design', 'AI image'] as const
 
 export default function AvatarEditor({
@@ -34,9 +35,13 @@ export default function AvatarEditor({
   loading: boolean
   setLoading: (state: boolean) => void
 } & DesignProps) {
-  const [quick, setQuick] = useState(true)
+  const [quick, setQuick] = useState(!__BRANDED__)
   const [mode, setMode] = useState<(typeof modes)[number]>(
-    value.robot ? 'Design' : value.photo ? 'Photo' : value.icon ? 'Icon' : 'Initials',
+    value.robot ? 'Design' : value.photo || (__BRANDED__ && (isGlyph(value.icon) || (!value.icon && !value.letters && value.shape === 'Circle')))
+        ? 'Photo'
+        : value.icon
+          ? 'Icon'
+          : 'Initials',
   )
   const [error, setError] = useState('')
   const [crop, setCrop] = useState(centered)
@@ -105,6 +110,8 @@ export default function AvatarEditor({
       change({
         shape: value.shape,
         icon: mode === 'Icon' ? (previous.current.icon ?? 'Orbit') : undefined,
+        // Without saved letters a branded bot shows its character.
+        ...(__BRANDED__ && mode === 'Initials' && /^[\p{L}\p{N}]{1,3}$/u.test(initials(identity.name)) && { letters: initials(identity.name) }),
       })
     }
     if (mode === 'Photo' && (!value.photo || value.robot) && previous.current.photo) {

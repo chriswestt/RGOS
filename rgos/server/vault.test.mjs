@@ -349,3 +349,23 @@ test('project mode is opt-in, paginated, masked and revocable across profiles', 
   await vault.action({ action: 'remove', id: saved.id, revision: saved.revision }, valid)
   assert.ok(!apps.configured)
 })
+
+test('Vault usage notes survive rotation, show alongside names and never accept stored secrets', async (t) => {
+  const options = setup(t)
+  const vault = createVault(options)
+  const save = (fields, extra = {}) =>
+    vault.action({ action: 'save', kind: 'env', label: 'DEMO_ACCESS', value: token, fields, ...extra }, valid)
+  await assert.rejects(save({ note: 'Use ' + token + ' here' }))
+  await assert.rejects(save({ note: 'password: not-my-password123' }))
+  await assert.rejects(save({ note: 'x'.repeat(161) }))
+  const note = 'Read calendar data only'
+  const [first] = await save({ note })
+  const rotated = (await save({}, { id: first.id, revision: first.revision, value: 'replacement-token' }))[0]
+  assert.equal(rotated.fields.note, note)
+  const prompt = await createVault(options).context({ task: 'List the vault' })
+  assert.match(prompt, /Read calendar data only/)
+  assert.doesNotMatch(prompt, /replacement-token/)
+  await assert.rejects(save({ note: 'Use replacement-token here' }, { label: 'OTHER_KEY' }))
+  const [cleared] = await save({ note: '' }, { id: rotated.id, revision: rotated.revision })
+  assert.equal(cleared.fields.note, undefined)
+})

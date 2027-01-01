@@ -5,8 +5,6 @@ import { robotParts } from './avatar.mjs'
 
 // Fixed-size RGB only. We don't accept a client file, a URL, a compressed
 // stream, image metadata or vector markup. The server builds a fresh PNG.
-const side = 96
-const rgbLength = side * side * 3
 const shapes = new Set([
   'Circle',
   'Rounded',
@@ -106,7 +104,8 @@ function chunk(name, data) {
   return bytes
 }
 
-function png(rgb) {
+function png(rgb, side = 96) {
+  const rgbLength = side * side * 3
   if (typeof rgb !== 'string' || rgb.length !== (rgbLength / 3) * 4 || /[^A-Za-z0-9+/]/.test(rgb))
     throw invalid()
   const pixels = Buffer.from(rgb, 'base64')
@@ -166,6 +165,15 @@ export function createAppearance(db) {
       FROM bot_appearance LEFT JOIN bot_robot_parts USING(botId) LEFT JOIN bot_initials USING(botId)`,
   )
   const readPhoto = db.prepare('SELECT image FROM bot_appearance WHERE version=?')
+  // Owner profile is display-only. No bot, job or provider prompt owns this row.
+  db.exec(`CREATE TABLE IF NOT EXISTS owner_profile (
+    id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL,
+    version TEXT NOT NULL, image BLOB
+  )`)
+  const owner = () => {
+    const row = db.prepare('SELECT name,version,image IS NOT NULL AS photo FROM owner_profile WHERE id=1').get()
+    return row && { name: row.name, version: row.version, ...(row.photo && { photo: '/api/appearance/' + row.version }) }
+  }
   // A display title needs neither a shared avatar nor a provider-facing profile.
   db.exec(`CREATE TABLE IF NOT EXISTS bot_roles (
     botId TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
@@ -201,6 +209,26 @@ export function createAppearance(db) {
   const clearManager = db.prepare('DELETE FROM bot_reporting WHERE botId=?')
   const lineError = (message) => Object.assign(Error(message), { expose: true })
   return {
+    owner,
+    saveOwner(data) {
+      const current = owner()
+      if (Object.keys(data).some((key) => !['name', 'pixels', 'expected'].includes(key)) ||
+          (data.name === undefined && data.pixels === undefined))
+        throw lineError('Choose a name or photo.')
+      if (data.expected !== (current?.version ?? null))
+        throw lineError('Your profile changed. Reopen it and try again.')
+      const name = data.name === undefined ? current?.name : data.name?.trim?.()
+      if (!name || name.length > 64 || /[\p{Cc}\p{Cf}]/u.test(name) || credential(name))
+        throw lineError('Choose a name of up to 64 characters without credentials.')
+      const version = randomUUID()
+      if (data.pixels === undefined && current) {
+        db.prepare('UPDATE owner_profile SET name=?,version=? WHERE id=1').run(name, version)
+      } else {
+        const image = data.pixels === null || data.pixels === undefined ? null : png(data.pixels, 256)
+        db.prepare('INSERT OR REPLACE INTO owner_profile VALUES(1,?,?,?)').run(name, version, image)
+      }
+      return owner()
+    },
     setReportingLine(payload, bots) {
       const { botId, reportsTo, expected } = payload
       const known = (id) => typeof id === 'string' && bots.some((bot) => bot.id === id)
@@ -316,7 +344,7 @@ export function createAppearance(db) {
     },
     photo(version) {
       if (typeof version !== 'string' || !/^[0-9a-f-]{36}$/.test(version)) return
-      const bytes = readPhoto.get(version)?.image
+      const bytes = readPhoto.get(version)?.image ?? db.prepare('SELECT image FROM owner_profile WHERE version=?').get(version)?.image
       if (bytes) return Buffer.from(bytes)
     },
   }

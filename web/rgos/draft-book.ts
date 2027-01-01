@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { failure, request } from './client'
 import type { Draft } from './chat'
+import { inBox } from './brand/waiting'
 import {
   ChangedDraft,
   unlock,
   listDrafts,
+  clearDrafts,
   eraseDrafts,
+  moveDraft,
   removeDraft,
   restoreDraft,
   storeDraft,
@@ -23,14 +26,50 @@ const enabled = () => {
     return true
   }
 }
+// A slot can already belong to another tab. Remember only the exact
+// revisions cleared here, even if the clock changes before the next save.
+const emptied = 'rgos.draft-emptied.v2.'
+function marks() {
+  const found = new Set<string>()
+  try {
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith(emptied)) found.add(key.slice(emptied.length))
+  } catch {
+    /* without it only the erasing itself counts */
+  }
+  return found
+}
+function mark(revision: string) {
+  try {
+    localStorage.setItem(emptied + revision, '1')
+  } catch {
+    /* as above */
+  }
+}
+function unmark(revisions: Iterable<string>) {
+  try {
+    for (const revision of revisions) localStorage.removeItem(emptied + revision)
+  } catch {
+    /* as above */
+  }
+}
+async function finishClearing() {
+  const found = marks()
+  if (!found.size) return
+  await clearDrafts(found)
+  unmark(found)
+}
 const supported = () => !!globalThis.indexedDB && !!globalThis.crypto?.subtle
 const dataError = 'Drafts can’t be saved on this device right now. They stay while this tab is open.'
 // A stuck browser store must not leave Send waiting forever.
 const patience = 10000
+const again = 5000
+// Moving every copy to a new key can include 256 MiB of attachments.
+const haul = 120000
 class Stalled extends Error {}
-function within<T>(work: Promise<T>) {
+function within<T>(work: Promise<T>, limit = patience) {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Stalled(dataError)), patience)
+    const timer = setTimeout(() => reject(new Stalled(dataError)), limit)
     work.then(resolve, reject).finally(() => clearTimeout(timer))
   })
 }
@@ -54,25 +93,41 @@ const blank = (): View => ({
   saving: new Set(),
   problems: new Map(),
 })
-// A message on its way out is kept beside the composer's own draft. Its key
-// names the chat first, so both are stored as drafts of the same chat.
-export const departure = (thread: string, id: string) => thread + '\n' + id
-const home = (key: string) => key.split('\n', 1)[0]
 const explain = (e: unknown) => (e instanceof DOMException ? dataError : failure(e))
 
 // A tab may hold its own unsent version of a conversation. Revision checks
 // prevent one tab from silently overwriting a restored copy in another tab.
+// One book serves the page, so a reconnect that rebuilds the workspace finds
+// every open draft where it was. Leaving the workspace ends it.
+let current: DraftBook | undefined
 export class DraftBook extends Map<string, Draft> {
   private state = blank()
   private listeners = new Set<() => void>()
   private vault?: Vault
   private pending = new Map<string, Promise<void>>()
   private latest = new Map<string, number>()
+  // The revision currently being written, including the first save.
+  private writing = new Map<string, string>()
   private load = 0
   private list = 0
   private epoch = 0
   private csrf = ''
   private held = new Map<string, () => void>()
+  private started = false
+  private stale = false
+  // Copies move to a new key as a unit. Nothing else touches them meanwhile.
+  private moving?: Promise<void>
+  private running = new Set<Promise<unknown>>()
+  private async steady<T>(work: () => Promise<T>) {
+    while (this.moving) await this.moving
+    const task = work()
+    this.running.add(task)
+    try {
+      return await task
+    } finally {
+      this.running.delete(task)
+    }
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => {
@@ -119,11 +174,11 @@ export class DraftBook extends Map<string, Draft> {
   }
   private sync = async () => {
     const vault = this.vault
-    if (!vault) return
+    if (!vault || this.moving) return
     const serial = ++this.list
     try {
       const copies = await listDrafts(vault.scope)
-      if (this.vault !== vault || this.list !== serial) return
+      if (this.vault !== vault || this.moving || this.list !== serial) return
       const active = new Map(this.state.active)
       const problems = new Map(this.state.problems)
       for (const [thread, copy] of active) {
@@ -147,6 +202,9 @@ export class DraftBook extends Map<string, Draft> {
   }
   start(csrf: string) {
     this.csrf = csrf
+    this.started = true
+    // The earlier key keeps saving until this login has confirmed its own.
+    this.stale = !!this.vault
     const change = (event: StorageEvent) => {
       if (event.key === updated) {
         void this.sync()
@@ -161,7 +219,7 @@ export class DraftBook extends Map<string, Draft> {
     }
     // Storage that failed at launch is tried again when the owner returns.
     const retry = () => {
-      const waiting = !this.vault && !this.state.unlocking && !!this.state.warning
+      const waiting = this.vault ? this.stale : !this.state.unlocking && !!this.state.warning
       if (document.visibilityState === 'visible' && waiting && enabled() && supported()) void this.open(true)
     }
     window.addEventListener('storage', change)
@@ -174,10 +232,19 @@ export class DraftBook extends Map<string, Draft> {
       document.removeEventListener('visibilitychange', retry)
       // A late unlock after a sign-out must never reopen the saved copies.
       this.load++
-      this.epoch++
-      this.vault = undefined
-      this.hold(new Map())
+      this.started = false
+      // A reconnect starts again in this same turn. Anything else is the end.
+      queueMicrotask(() => {
+        if (!this.started) this.close()
+      })
     }
+  }
+  private close() {
+    if (current === this) current = undefined
+    this.load++
+    this.epoch++
+    this.vault = undefined
+    this.hold(new Map())
   }
   // Opening needs no choice from the owner. A browser that cannot store
   // drafts keeps them in this tab and never holds up typing or sending.
@@ -187,17 +254,86 @@ export class DraftBook extends Map<string, Draft> {
       this.change({ unlocking: false, warning: dataError })
       return
     }
-    if (!quiet) this.change({ unlocking: true, warning: '' })
+    if (!quiet && !this.vault) this.change({ unlocking: true, warning: '' })
     try {
       const opened = await within(
-        unlock(this.csrf).then(async (vault) => ({ vault, copies: await listDrafts(vault.scope) })),
+        unlock(this.csrf).then(async (vault) => {
+          await finishClearing().catch(() => {})
+          return { vault, copies: await listDrafts(vault.scope) }
+        }),
       )
+      while (this.moving) await this.moving
       if (n !== this.load) return
-      this.vault = opened.vault
-      this.change({ unlocking: false, warning: '', copies: opened.copies, active: this.state.active })
-      for (const [thread, draft] of this.entries()) void this.save(thread, draft)
+      const { vault } = opened
+      const prior = this.vault
+      if (prior?.owner && vault.owner && prior.owner !== vault.owner) {
+        // Someone else signed in here. Nothing on this page is theirs.
+        this.close()
+        this.clear()
+        location.reload()
+        return
+      }
+      let copies = opened.copies
+      if (prior && prior.scope !== vault.scope) {
+        const epoch = this.epoch
+        await this.rekey(prior, vault)
+        if (this.epoch !== epoch) return
+        copies = await listDrafts(vault.scope)
+        if (this.vault !== vault) return
+        this.announce()
+      } else this.vault ??= vault
+      if (n === this.load) this.stale = false
+      this.change({ unlocking: false, warning: '', copies })
+      for (const [thread, draft] of this.entries())
+        if (!this.state.active.has(thread) || this.state.problems.has(thread)) void this.save(thread, draft)
     } catch {
-      if (n === this.load) this.change({ unlocking: false, warning: dataError })
+      if (n !== this.load) return
+      if (!this.vault) this.change({ unlocking: false, warning: dataError })
+      // Edits are still saved under the earlier key. Ask again shortly.
+      else
+        setTimeout(() => {
+          if (n === this.load) void this.open(true)
+        }, again)
+    }
+  }
+  // Take every saved copy along to a new key, also for chats that are not open.
+  // A copy that can't be moved but is open here is saved again from the page.
+  private async rekey(from: Vault, to: Vault) {
+    const epoch = this.epoch
+    let moving = true
+    const alive = () => moving && this.epoch === epoch && enabled()
+    const active = new Map<string, Slot>()
+    const manager = locks()
+    const move = async () => {
+      for (const slot of await listDrafts(from.scope)) {
+        if (!alive()) return
+        const own = this.state.active.get(slot.thread)
+        const mine = own?.id === slot.id && own.revision === slot.revision
+        try {
+          if (mine) active.set(slot.thread, await moveDraft(from, to, slot, alive))
+          else if (!manager) await moveDraft(from, to, slot, alive)
+          // Another tab is editing this one. It has the old key too and takes it along.
+          else
+            await manager.request(lockName(slot.id), { ifAvailable: true }, async (lock) => {
+              if (lock) await moveDraft(from, to, slot, alive)
+            })
+        } catch {
+          if (mine && alive()) await removeDraft(slot).catch(() => {})
+        }
+      }
+    }
+    let done = () => {}
+    this.moving = new Promise((resolve) => (done = resolve))
+    try {
+      await within(Promise.allSettled([...this.running])).catch(() => {})
+      await within(move(), haul).catch(() => {})
+      if (!alive()) return
+      this.vault = to
+      this.change({ active })
+    } finally {
+      moving = false
+      this.moving = undefined
+      done()
     }
   }
   enable = () => {
@@ -215,11 +351,13 @@ export class DraftBook extends Map<string, Draft> {
     this.vault = undefined
     this.latest.clear()
     this.pending.clear()
+    this.writing.clear()
     this.change({ ...blank(), enabled: false })
   }
   // Sign-out erases the saved copies and keeps the owner's choice.
   forget = async () => {
     this.reset()
+    unmark(marks())
     // A browser without a draft store has nothing to erase.
     if (!globalThis.indexedDB) return
     try {
@@ -239,7 +377,7 @@ export class DraftBook extends Map<string, Draft> {
     await this.forget()
   }
   private async save(thread: string, draft?: Draft, required = false) {
-    const vault = this.vault
+    let vault = this.vault
     if (!vault) return
     const epoch = this.epoch
     if (
@@ -258,21 +396,32 @@ export class DraftBook extends Map<string, Draft> {
     // before any POST that can create a run. Skip superseded keystrokes.
     const active = () => this.vault === vault && this.epoch === epoch && enabled()
     const work = async () => {
-      if (!active()) {
+      // The key may have changed while this edit waited its turn.
+      if (this.vault && this.epoch === epoch) vault = this.vault
+      if (!vault || !active()) {
         if (required) throw Error('Draft saving changed. Check this draft before sending.')
         return
       }
       if (!required && this.latest.get(thread) !== n) return
       const prior = this.state.active.get(thread)
+      const revision = draft ? crypto.randomUUID() : ''
+      if (draft) this.writing.set(thread, revision)
+      // A second tab may already have finished clearing while we encrypted.
+      const live = () => active() && this.writing.get(thread) === revision
       let slot: Slot | undefined
       try {
-        if (draft) slot = await storeDraft(vault, home(thread), draft, prior, active)
+        if (draft) slot = await storeDraft(vault, thread, draft, prior, live, revision)
         else if (prior) await removeDraft(prior)
       } catch (e) {
         // The storage event may arrive after this transaction. Never overwrite
         // another tab's revision and never strand this tab on a stale pointer.
+        if (draft && !live() && !required) {
+          // The write never committed. The clear still covers the prior copy.
+          unmark([revision])
+          return
+        }
         if (!(e instanceof ChangedDraft)) throw e
-        if (draft) slot = await storeDraft(vault, home(thread), draft, undefined, active)
+        if (draft) slot = await storeDraft(vault, thread, draft, undefined, live, revision)
       }
       if (!active()) {
         if (required) throw Error('Draft saving changed. Check this draft before sending.')
@@ -283,12 +432,11 @@ export class DraftBook extends Map<string, Draft> {
       else current.delete(thread)
       const problems = new Map(this.state.problems)
       problems.delete(thread)
-      // A copy that was just removed must not be offered again as saved.
-      const copies = slot ? this.state.copies : this.state.copies.filter((copy) => copy.id !== prior?.id)
-      this.change({ active: current, problems, copies })
+      this.change({ active: current, problems })
+      if (prior) unmark([prior.revision])
       this.announce()
     }
-    const task = (this.pending.get(thread) ?? Promise.resolve()).then(work)
+    const task = (this.pending.get(thread) ?? Promise.resolve()).then(() => this.steady(work))
     const handled = task
       .catch((e) => {
         if (!active()) return
@@ -299,6 +447,7 @@ export class DraftBook extends Map<string, Draft> {
       .finally(() => {
         if (this.pending.get(thread) !== handled) return
         this.pending.delete(thread)
+        this.writing.delete(thread)
         const saving = new Set(this.state.saving)
         saving.delete(thread)
         this.change({ saving })
@@ -306,45 +455,18 @@ export class DraftBook extends Map<string, Draft> {
     this.pending.set(thread, handled)
     return required ? task : handled
   }
-  // Hand a draft from the composer to its outgoing message, or back. The one
-  // stored copy goes with it, files included, so there is never a moment when
-  // a crash could lose it. Later edits to either wait for the handover.
-  move(from: string, to: string, draft: Draft) {
-    super.delete(from)
-    super.set(to, draft)
-    this.latest.set(from, (this.latest.get(from) || 0) + 1)
-    const waiting = [this.pending.get(from), this.pending.get(to)]
-    const moved = Promise.all(waiting).then(() => {
-      const slot = this.state.active.get(from)
-      if (slot) {
-        const active = new Map(this.state.active)
-        active.delete(from)
-        active.set(to, slot)
-        this.change({ active })
-      }
-      for (const key of [from, to]) {
-        if (this.pending.get(key) !== moved) continue
-        this.pending.delete(key)
-        const saving = new Set(this.state.saving)
-        saving.delete(key)
-        this.change({ saving })
-      }
-    })
-    this.pending.set(from, moved)
-    this.pending.set(to, moved)
-  }
-  // Whether the server has this message, even if its reply never arrived.
-  async accepted(thread: string, requestId: string) {
-    const receipt = await request<{ accepted: boolean }>(
-      '/api/draft-recovery',
-      { action: 'check', threadId: thread, requestId },
-      this.csrf,
-    )
-    return receipt.accepted
-  }
   update(thread: string, draft?: Draft) {
     if (draft) super.set(thread, draft)
-    else super.delete(thread)
+    else {
+      super.delete(thread)
+      const prior = this.state.active.get(thread)
+      if (prior) mark(prior.revision)
+      const writing = this.writing.get(thread)
+      if (writing) {
+        mark(writing)
+        this.writing.delete(thread)
+      }
+    }
     void this.save(thread, draft)
   }
   async beforeSend(thread: string, draft: Draft) {
@@ -377,24 +499,44 @@ export class DraftBook extends Map<string, Draft> {
     }
   }
   async discard(slot: Slot) {
-    if (this.vault?.scope !== slot.scope) throw Error(dataError)
-    await removeDraft(slot)
+    await this.steady(() => this.drop(slot))
+  }
+  private async drop(slot: Slot) {
+    await removeDraft(this.placed(slot))
     this.announce()
   }
-  async resume(slot: Slot, currentChat: () => boolean = () => true) {
+  // A copy listed before a key change is the same copy under the new key.
+  private placed(slot: Slot): Slot {
+    if (!this.vault) throw Error(dataError)
+    return { ...slot, scope: this.vault.scope }
+  }
+  resume(slot: Slot, currentChat?: () => boolean) {
+    return this.steady(() => this.restore(slot, currentChat))
+  }
+  private async restore(slot: Slot, currentChat: () => boolean = () => true) {
     const vault = this.vault
     const epoch = this.epoch
     const thread = slot.thread
     if (!vault || this.has(thread)) throw Error('Finish the current draft before opening another.')
+    slot = this.placed(slot)
     const canRestore = () => currentChat() && this.epoch === epoch && enabled() && !this.has(thread)
-    const draft = await restoreDraft(vault, slot, canRestore)
+    let draft = await restoreDraft(vault, slot, canRestore)
     if (!canRestore()) throw Error('Your draft changed. Reopen the saved copy.')
     if (draft.outgoing) {
       // Lost responses are checked by the original request ID. No text,
       // attachments or model call are part of a receipt check.
-      if (await this.accepted(thread, draft.outgoing.id)) {
-        if (this.epoch === epoch) await this.discard(slot)
-        return
+      const receipt = await request<{ accepted: boolean }>(
+        '/api/draft-recovery',
+        { action: 'check', threadId: thread, requestId: draft.outgoing.id },
+        this.csrf,
+      )
+      if (receipt.accepted) {
+        if (!draft.next) {
+          if (this.epoch === epoch) await this.drop(slot)
+          return
+        }
+        // The message arrived. What was typed after it is still a draft.
+        draft = inBox(draft)
       }
     }
     if (!canRestore()) throw Error('Your draft changed. Reopen the saved copy.')
@@ -416,25 +558,38 @@ export class DraftBook extends Map<string, Draft> {
   // placed in the same turn as the last check, before any new keystroke.
   async reopen(slot: Slot, currentChat: () => boolean, place: (draft: Draft) => void) {
     const put = async () => {
-      const draft = await this.resume(slot, currentChat)
+      const draft = await this.restore(slot, currentChat)
       if (draft) place(draft)
       return draft ? 'placed' : 'sent'
     }
     const manager = locks()
-    if (!manager) return put()
-    return manager.request(lockName(slot.id), { ifAvailable: true }, (lock) => (lock ? put() : 'busy'))
+    return this.steady<string>(async () => {
+      if (!manager) return put()
+      return manager.request(lockName(slot.id), { ifAvailable: true }, (lock) => (lock ? put() : 'busy'))
+    })
   }
 }
 
+// The worker says whether this browser signed out or its login just ended, as
+// with a restart. Then the copies stay, locked until the owner is back. With no
+// answer nothing is erased yet: the next visit asks again.
+async function signedOut() {
+  try {
+    const response = await fetch('/api/draft-recovery', { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    return response.status === 401 && (await response.json()).kept !== true
+  } catch {
+    return false
+  }
+}
 export async function clearOnSignOut() {
   try {
-    if (enabled()) await eraseDrafts()
+    if (enabled() && (await signedOut())) await eraseDrafts()
   } catch {
-    /* Sign-out still revokes the server key even if storage was blocked. */
+    /* Without a login this browser can't get the key, even if storage was blocked. */
   }
 }
 export function useDraftBook(csrf: string) {
-  const [book] = useState(() => new DraftBook())
+  const [book] = useState(() => (current ??= new DraftBook()))
   useEffect(() => book.start(csrf), [book, csrf])
   return book
 }

@@ -1,5 +1,7 @@
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Run, Snapshot } from './client'
+
+declare const __BRANDED__: boolean
 
 // The run order is append-only, including across incremental snapshots. Track
 // the last observed ID plus unresolved tasks, since an old pause can be resumed
@@ -53,12 +55,28 @@ function bounded(ids: string[], byId: Map<string, Run>) {
   return ids.filter((id) => kept.has(id))
 }
 
-function observe(
+export function observe(
   previous: RecordIds | null,
   runs: Run[],
   filesOnly: Set<string>,
   byId: Map<string, Run>,
+  before?: Run[],
 ): RecordIds {
+  // Deleting a bot removes its direct runs. Only move a missing cursor
+  // back when this tab actually saw it before the deletion.
+  if (
+    __BRANDED__ &&
+    previous?.through &&
+    before?.at(-1)?.id === previous.through &&
+    (!byId.has(previous.through) || (previous.first && !byId.has(previous.first)))
+  ) {
+    previous = {
+      ...previous,
+      first: null,
+      through: before.findLast((run) => byId.has(run.id))?.id ?? null,
+      unread: previous.unread.filter((id) => byId.has(id)),
+    }
+  }
   if (previous?.first && runs.length && runs[0].id !== previous.first) previous = null
   const through = previous?.through ? runs.findIndex((r) => r.id === previous?.through) : -1
   // Another tab can be ahead of this snapshot. Never roll back its progress.
@@ -70,6 +88,11 @@ function observe(
     pausedIds: string[] = []
   for (const [index, run] of runs.entries()) {
     const { id, status } = run
+    // A reaction without words is nothing to read.
+    if (run.quiet) {
+      unread.delete(id) // A pause may have been unread when another device resumed.
+      continue
+    }
     if (filesOnly.has(id)) continue
     const added = !!previous && index > through
     if (previous && !added && !tracking.has(id) && !paused.has(id)) continue
@@ -89,6 +112,10 @@ function observe(
     unread: bounded([...unread], byId),
   }
 }
+
+// Marking a chat read from the list, without opening it.
+const read = 'rgos:thread-read'
+export const markThreadRead = (id: string) => window.dispatchEvent(new CustomEvent(read, { detail: id }))
 
 function createTracker() {
   let saved: RecordIds | null = null
@@ -141,14 +168,32 @@ function createTracker() {
 export function useUnread(state: Snapshot, selected?: string): ReadonlySet<string> {
   const [tracker] = useState(createTracker)
   const saved = useSyncExternalStore(tracker.subscribe, tracker.snapshot)
+  const before = useRef<Run[]>(undefined)
   const byId = useMemo(() => new Map(state.runs.map((run) => [run.id, run])), [state.runs])
   useLayoutEffect(() => {
     const filesOnly = new Set<string>()
     for (const message of state.messages) {
       if (!message.botId && !message.text && message.attachments?.length) filesOnly.add(message.runId)
     }
-    tracker.update((previous) => observe(previous, state.runs, filesOnly, byId))
+    tracker.update((previous) => observe(previous, state.runs, filesOnly, byId, before.current))
+    before.current = state.runs
   }, [state.messages, state.runs, tracker, byId])
+
+  useEffect(() => {
+    if (!__BRANDED__) return
+    function mark(event: Event) {
+      const { detail } = event as CustomEvent<string>
+      tracker.update(
+        (previous) =>
+          previous && {
+            ...previous,
+            unread: previous.unread.filter((id) => byId.get(id)?.threadId !== detail),
+          },
+      )
+    }
+    window.addEventListener(read, mark)
+    return () => window.removeEventListener(read, mark)
+  }, [byId, tracker])
 
   useLayoutEffect(() => {
     if (!selected || !saved?.unread.length) return

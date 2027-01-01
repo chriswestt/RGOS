@@ -12,10 +12,11 @@ import {
 } from 'react'
 import { Marked, type MarkedToken, type Token, type Tokens } from 'marked'
 import { Check, Copy, ExternalLink, Square, SquareCheck } from 'lucide-react'
-import { Panel } from './panels'
 import './answer.css'
 import { AppTile } from './app-icons'
 import { Mentions } from './mentions'
+import { VaultCode } from './brand/vault-names'
+import { externalURL, fileKind, ReviewLink, TextLink } from './brand/links'
 // Keep the underlying text readable if a lazy chunk has expired or can't load offline.
 const ColoredCode = lazy<ComponentType<{ source: string; lang: string }>>(() =>
   import('./rich-code')
@@ -30,6 +31,14 @@ const Formula = lazy<ComponentType<{ source: string; raw: string; block: boolean
     default: ({ raw }: { raw: string; source: string; block: boolean }) => raw,
   })),
 )
+
+// Have the renderers ready before a rich reply appears, so it opens at its full height.
+declare const __BRANDED__: boolean
+if (__BRANDED__)
+  setTimeout(() => {
+    void import('./rich-code').catch(() => {})
+    void import('./formula').catch(() => {})
+  }, 1500)
 
 // Tokenize inside Markdown so escaped TeX survives but fences, code spans
 // and literal link destinations remain untouched. Avoid pairing prices.
@@ -69,59 +78,6 @@ const markdown = new Marked({
     },
   ],
 })
-function fileKind(url: URL) {
-  if (url.protocol !== 'https:' || url.port) return
-  if (url.hostname === 'drive.google.com') return ['drive', 'Google Drive']
-  if (url.hostname !== 'docs.google.com') return
-  const kind = url.pathname.split('/')[1]
-  if (kind === 'document') return ['docs', 'Google Docs']
-  if (kind === 'spreadsheets') return ['sheets', 'Google Sheets']
-  if (kind === 'presentation') return ['slides', 'Google Slides']
-  if (kind === 'forms') return ['docs', 'Google Forms']
-}
-
-// Only the reviewed URL can become an anchor. Never pass a model-supplied
-// string to an HTML renderer, a resource attribute or a navigation API.
-function externalURL(href: string) {
-  if (!/^https?:\/\/[^/]/i.test(href) || /[\s\\\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(href)) return
-  try {
-    const url = new URL(href)
-    if (url.hostname && !url.username && !url.password) return url
-  } catch {
-    // Incomplete destinations stay plain text.
-  }
-}
-
-function ReviewLink({ url, close }: { url: URL; close: () => void }) {
-  return (
-    <Panel title="Open external link?" close={close}>
-      <div className="answer-review">
-        <p>Check the destination before leaving RGOS.</p>
-        <div className="answer-address" dir="ltr">
-          <strong>{url.host}</strong>
-          <code>{url.href}</code>
-        </div>
-        {url.protocol === 'http:' && <p className="answer-insecure">This address uses unencrypted HTTP.</p>}
-        <div className="answer-actions">
-          <button className="pill" type="button" onClick={close}>
-            Cancel
-          </button>
-          <a
-            className="pill primary"
-            href={url.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            referrerPolicy="no-referrer"
-            onClick={close}
-          >
-            Open link <ExternalLink size={14} />
-          </a>
-        </div>
-      </div>
-    </Panel>
-  )
-}
-
 function CodeBlock({ token, children }: { token: Tokens.Code; children: ReactNode }) {
   const [status, setStatus] = useState('')
   const timer = useRef<number>(undefined)
@@ -174,6 +130,17 @@ function CodeBlock({ token, children }: { token: Tokens.Code; children: ReactNod
   )
 }
 
+// The words a reader sees, without the Markdown around them.
+const words = (tokens: Token[]): string =>
+  tokens
+    .map((t) =>
+      'tokens' in t && t.tokens?.length ? words(t.tokens) : 'text' in t && t.type !== 'html' ? t.text : t.raw,
+    )
+    .join('')
+
+// Arabic and Hebrew paragraphs start at the right.
+const dir = __BRANDED__ ? 'auto' : undefined
+
 type Props = { text: string; pattern?: RegExp; sender?: string }
 function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
   // Search uses the original Markdown. If syntax or a hidden destination was
@@ -220,8 +187,8 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
       case 'text':
         return t.tokens?.length ? (
           children(t.tokens)
-        ) : sender && !inLink && !pattern ? (
-          <Mentions sender={sender} text={t.text} />
+        ) : (sender || __BRANDED__) && !inLink && !pattern ? (
+          <Mentions sender={sender} text={t.text} names={!!sender} />
         ) : (
           literal(t.text)
         )
@@ -237,7 +204,7 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
       case 'hr':
         return <hr />
       case 'paragraph':
-        return <p>{children(t.tokens)}</p>
+        return <p dir={dir}>{children(t.tokens)}</p>
       case 'strong':
         return <strong>{children(t.tokens)}</strong>
       case 'em':
@@ -248,7 +215,7 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
         return <blockquote>{children(t.tokens)}</blockquote>
       case 'heading': {
         const Heading = (['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const)[t.depth - 1]
-        return <Heading>{children(t.tokens)}</Heading>
+        return <Heading dir={dir}>{children(t.tokens)}</Heading>
       }
       case 'list':
         return t.ordered ? (
@@ -257,7 +224,11 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
           <ul>{children(t.items)}</ul>
         )
       case 'list_item':
-        return <li className={t.task ? 'answer-task' : undefined}>{children(t.tokens)}</li>
+        return (
+          <li dir={dir} className={t.task ? 'answer-task' : undefined}>
+            {children(t.tokens)}
+          </li>
+        )
       case 'checkbox': {
         const Icon = t.checked ? SquareCheck : Square
         return (
@@ -269,11 +240,19 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
       case 'code':
         return <CodeBlock token={t}>{literal(t.text)}</CodeBlock>
       case 'codespan':
+        if (__BRANDED__ && sender && !inLink && !pattern)
+          return (
+            <VaultCode text={t.text}>
+              <code>{literal(t.text)}</code>
+            </VaultCode>
+          )
         return <code>{literal(t.text)}</code>
       case 'image':
         return <span className="answer-alt">{literal(t.text || 'Image omitted')}</span>
       case 'link': {
-        const url = !inLink && externalURL(t.href)
+        // Markdown reads a plain "www." address as HTTP. Sites answer on HTTPS.
+        const address = __BRANDED__ && /^www\./i.test(t.raw) ? 'https://' + t.raw : t.href
+        const url = !inLink && externalURL(address)
         const kind = url && fileKind(url)
         const label =
           kind && t.text === t.href
@@ -281,6 +260,12 @@ function format({ text, pattern, sender }: Props, review: (url: URL) => void) {
             : t.text.trim()
               ? nodes(t.tokens, depth + 1, true)
               : literal(url ? url.host : t.text)
+        if (__BRANDED__ && url)
+          return (
+            <TextLink url={url} label={typeof label === 'string' ? label : t.text.trim() ? words(t.tokens) : url.host}>
+              {label}
+            </TextLink>
+          )
         return url ? (
           <button
             type="button"

@@ -7,7 +7,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 
 const id = () => crypto.randomUUID()
-const bot = { id: id(), name: 'Sam', instructions: '', order: PROVIDERS }
+const bot = { id: id(), name: 'Sam', appearance: { version: id(), shape: 'Circle', letters: 'S', color: '#096e66' }, instructions: '', order: PROVIDERS }
 const now = Date.now() - 60000
 const thread = { id: id(), title: bot.name, botIds: [bot.id], group: false, updatedAt: now }
 const data = {
@@ -47,6 +47,7 @@ try {
   const pages = []
   for (const width of [1100, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 844 }, serviceWorkers: 'block' })
+    page.setDefaultTimeout(5000)
     await page.route('**/*', (route) =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
     await page.goto(origin + '/n/' + thread.id)
@@ -60,9 +61,12 @@ try {
       await expect.poll(() => chat.locator('article').evaluateAll((nodes) =>
         nodes.map((el) => el.matches('.is-typing') ? 'typing' : el.querySelector('.msg')?.textContent),
       )).toEqual(typing ? [...lines, 'typing'] : lines)
+      await expect(page.locator('.ct-controls, .typing-tools, .ct-trigger')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Current tasks', exact: true })).toHaveCount(0)
+      if (typing) await expect(chat.locator('.at-work-face .avatar')).toHaveText('S')
       await expect(chat.locator('.action-trail')).toHaveCount(0)
       await expect(chat).not.toContainText('Did 13 things')
-      await expect(chat.locator('.turn:last-child .avatar + .task-pulse i')).toHaveCount(typing ? 3 : 0)
+      await expect(chat.locator('.turn:last-child .at-work-dots i')).toHaveCount(typing ? 3 : 0)
     }
   }
   await check()
@@ -86,13 +90,51 @@ try {
   for (const [i, message] of [active, next, last].entries()) {
     Object.assign(message, { status: 'done', text: 'Result ' + i, answeredAt: now + 20 + i })
     delete message.queued
+    if (i < 2) delete [next, last][i].queued
     data.runs.find((run) => run.id === message.runId).status = 'done'
     lines.push(message.text)
     await check(i < 2)
   }
   for (const page of pages) await page.reload()
   await check(false)
-  console.log('Old and new replies stayed in order through queue, completion and reload.')
+  // RGOS stores both halves of the handoff in the recipient's direct
+  // chat. Reveal them only when opening the exchange, from either bot.
+  const peer = { ...bot, id: id(), name: 'Eva', appearance: { version: id(), shape: 'Circle', letters: 'E', color: '#5855ba' } }
+  const other = { ...thread, id: id(), botIds: [peer.id], title: peer.name }
+  data.bots.push(peer)
+  data.threads.push(other)
+  const answer = send('Ask Eva to check', 30, 'done')
+  Object.assign(answer, { text: 'Confirmed by @Eva.', answeredAt: now + 35 })
+  const shared = { runId: answer.runId, threadId: other.id, status: 'done', provider: null }
+  data.messages.push(
+    { ...shared, id: id(), botId: bot.id, handoffTo: peer.id, text: '@Eva Check the draft', createdAt: now + 31 },
+    { ...shared, id: id(), botId: peer.id, handoffFrom: bot.id, text: 'Draft verified', createdAt: now + 32 },
+  )
+  for (const fn of listeners) fn()
+  for (const page of pages) {
+    const chat = page.locator('[role="log"][aria-label="Messages"]')
+    const line = chat.locator('.bot-line')
+    const exchange = page.getByRole('dialog', { name: 'Exchange between Sam and Eva' })
+    async function verifyExchange(name, label) {
+      await expect(line).toContainText(label)
+      await expect(chat).not.toContainText('Check the draft')
+      await expect(chat).not.toContainText('Draft verified')
+      await line.getByRole('button', { name: 'Open exchange with ' + name }).click()
+      await expect(exchange.locator('.msg')).toHaveText(['Check the draft', 'Draft verified'])
+      if (process.env.RGOS_SCREENSHOTS) await page.screenshot({
+        path: process.env.RGOS_SCREENSHOTS + '/exchange-' + name + '-' + page.viewportSize().width + '.png',
+      })
+      await exchange.getByRole('button', { name: 'Close chat' }).click()
+      await expect(exchange).toHaveCount(0)
+    }
+    await verifyExchange('Eva', 'Messaged')
+    await chat.getByRole('button', { name: 'Open chat with Eva', exact: true }).last().click()
+    await expect(page).toHaveURL(origin + '/n/' + other.id)
+    await verifyExchange('Sam', 'Message from')
+    await page.reload()
+    await expect(line).toContainText('Message from')
+  }
+  console.log('PASS old and new reply order, private exchanges in both chats, agent mentions and reload.')
 } finally {
   await browser?.close()
   server.closeAllConnections()

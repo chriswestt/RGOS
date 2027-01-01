@@ -110,7 +110,6 @@ function readAvatars(value: unknown): Record<string, BotAvatar> {
 }
 
 type Preferences = {
-  displayName: string
   theme: 'system' | 'light' | 'dark'
   accent: string
   spellcheck: boolean
@@ -124,7 +123,6 @@ type Preferences = {
 
 const key = 'rgos.preferences.v1'
 const defaults: Preferences = {
-  displayName: '',
   theme: 'dark',
   accent: 'bot',
   spellcheck: true,
@@ -142,7 +140,6 @@ function read(): Preferences {
     if (!stored || typeof stored !== 'object') return defaults
     const validColor = (value: unknown) => swatches.some(([, hex]) => hex === value)
     return {
-      displayName: typeof stored.displayName === 'string' ? stored.displayName.slice(0, 40) : '',
       theme: ['light', 'system', 'dark'].includes(stored.theme) ? stored.theme : defaults.theme,
       accent: validColor(stored.accent) ? stored.accent : defaults.accent,
       spellcheck: stored.spellcheck !== false,

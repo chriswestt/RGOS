@@ -68,7 +68,7 @@
     justify-content: center;
     min-width: 0;
   }
-  .image-actions .iq-action:has(+ select) svg:last-child {
+  .image-actions .iq-action:has(+ select) .lucide-chevron-right {
     display: none;
   }
 }

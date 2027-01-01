@@ -17,13 +17,19 @@ import {
 import { Overlay, ProviderLogo, ProviderTile } from './marks'
 import { names, request, failure, type Model, type Snapshot } from './client'
 import { lastAttempt } from './provider-outcome'
-import { HostDetails, type HostStatus as Status } from './bot-computer'
 import { OwnComputerSetup } from './own-computer'
+import { HostDetails, type HostStatus as Status } from './bot-computer'
 import { AppMatches, ComposioEntry, Integrations, type Toolkit } from './integrations'
+import { AppGallery, useAppStates } from './brand/connect-apps'
+import { appFor } from './brand/connect-card'
+import { ConnectByCode, LetBotsUse, connectsByCode, type CodeSignIn } from './connect-code'
 import './connections.css'
 
+declare const __BRANDED__: boolean
+
 type Client = Model | 'computer'
-export type Destination = Client | 'integrations' | 'bland_ai' | 'recallai'
+// One app by its Composio name, such as from a connect card in a chat.
+export type Destination = Client | 'integrations' | 'bland_ai' | 'recallai' | { app: string }
 type ProviderInfo = {
   id: Model
   client: string
@@ -34,16 +40,12 @@ type ProviderInfo = {
   model: string
   installUrl: string
 }
-type BrowserSignIn = {
-  provider: Model
-  phase: 'checking' | 'browser' | 'verifying' | 'connected' | 'failed' | 'cancelled'
-  ticket: string
-  error?: string
-}
+type BrowserSignIn = CodeSignIn & { provider: Model; ticket: string }
 function pending(signIn?: BrowserSignIn) {
-  return !!signIn && ['checking', 'browser', 'verifying'].includes(signIn.phase)
+  return !!signIn && ['checking', 'browser', 'code', 'verifying'].includes(signIn.phase)
 }
 type Accounts = {
+  codeSignIn?: boolean
   signIn?: BrowserSignIn
   canLaunch: boolean
   providers: ProviderInfo[]
@@ -62,7 +64,7 @@ const planChecks: Record<Model, { note: string; url: string }> = {
     url: 'https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business',
   },
   gemini: {
-    note: 'Standard Workspace alone does not include Antigravity. Check your model quota and turn off AI credit overages.',
+    note: 'Standard Workspace alone does not include Antigravity. Check your usage limit and turn off extra credit spending.',
     url: 'https://antigravity.google/docs/plans/',
   },
   claude: {
@@ -70,13 +72,13 @@ const planChecks: Record<Model, { note: string; url: string }> = {
     url: 'https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account',
   },
   grok: {
-    note: 'This connects Grok Build. Your Grok Bot workspace stays separate. Block additional usage and prepaid credit spending.',
+    note: 'This connects Grok Build. Your Grok Bot workspace stays separate. Turn off extra usage and prepaid credit spending.',
     url: 'https://docs.grok.com/build/agents-window/models-and-pricing',
   },
 }
 const catalog: Client[] = ['chatgpt', 'claude', 'gemini', 'grok', 'computer']
 const titles = { ...names, computer: 'Computer' }
-const tabs = ['All', 'Subscriptions', 'Computers', 'Connected', 'Apps']
+const tabs = ['All', 'Subscriptions', 'Computers', 'Connected']
 function Icon({ id }: { id: Client }) {
   return id === 'computer' ? <Monitor size={14} /> : <ProviderLogo id={id} size={14} />
 }
@@ -96,19 +98,24 @@ export function Connections({
   start,
   close,
   refresh,
+  templates,
 }: {
+  templates?: () => void
   state: Snapshot
   start?: Destination
   close: () => void
   refresh: () => Promise<void>
 }) {
   const [page, go] = useState<Client | 'integrations' | undefined>(
-    start === 'bland_ai' || start === 'recallai' ? 'integrations' : start,
+    start === 'bland_ai' || start === 'recallai' || typeof start === 'object' ? 'integrations' : start,
   )
-  const [selectedApp, selectApp] = useState<Toolkit>()
-  const [directory, setDirectory] = useState<{ catalog?: { total: number }; csrf?: string }>()
+  const [selectedApp, selectApp] = useState(() => (typeof start === 'object' ? appFor(start.app) : undefined))
+  const [directory, setDirectory] = useState<{ configured?: boolean; catalog?: { total: number }; csrf?: string }>()
   const appCount = directory?.catalog?.total
   const [filter, setFilter] = useState(0)
+  const [view, setView] = useState('All')
+  const place = useRef<{ top: number; key?: string }>({ top: 0 })
+  const accounts = useAppStates(directory, state.csrf)
   const [query, search] = useState(
     start === 'bland_ai' ? 'Bland AI' : start === 'recallai' ? 'Recall.ai' : '',
   )
@@ -139,7 +146,7 @@ export function Connections({
   useEffect(() => {
     if (page) return
     const controller = new AbortController()
-    void request<{ catalog?: { total: number }; csrf?: string }>(
+    void request<{ configured?: boolean; catalog?: { total: number }; csrf?: string }>(
       '/api/integrations',
       undefined,
       undefined,
@@ -184,24 +191,51 @@ export function Connections({
   const linked = (id: Client) => (id === 'computer' ? !!computer?.configured : !!state.providers[id].ready)
   const connected = catalog.filter(linked)
   const info = account?.providers.find((p) => p.id === page)
+  const keywords = (id: Client) =>
+    id === 'computer'
+      ? 'shared computer hetzner server host'
+      : names[id] +
+        ' ' +
+        clients[id] +
+        ' subscription ' +
+        (id === 'chatgpt' ? 'OpenAI' : id === 'gemini' ? 'Google' : id === 'grok' ? 'xAI' : 'Anthropic')
   const results = catalog.filter((id) => {
     if (
-      filter === 4 ||
       (filter === 3 && !linked(id)) ||
       (filter === 1 && id === 'computer') ||
       (filter === 2 && id !== 'computer')
     )
       return false
-    const terms =
-      id === 'computer'
-        ? 'shared computer hetzner server host'
-        : names[id] +
-          ' ' +
-          clients[id] +
-          ' subscription ' +
-          (id === 'chatgpt' ? 'OpenAI' : id === 'gemini' ? 'Google' : id === 'grok' ? 'xAI' : 'Anthropic')
+    const terms = keywords(id)
     return terms.toLowerCase().includes(query.trim().toLowerCase())
   })
+  function describe(id: Client) {
+    const active = linked(id)
+    const item = account?.providers.find((p) => p.id === id)
+    const attempt =
+      id !== 'computer' && (active || item?.enabled)
+        ? lastAttempt(state.providers[id])
+        : undefined
+    const detail =
+      ticket && account?.signIn?.provider === id
+        ? connectsByCode(id as Model)
+          ? 'Finishing sign-in…'
+          : 'Finishing sign-in on this Mac…'
+        : id === 'computer'
+          ? computer
+            ? computer.host + ' · ' + computer.name + ' · Online'
+            : 'Server unavailable'
+          : state.providers[id].quotaHold
+            ? 'Usage limit · skipped on new tasks'
+            : active
+              ? 'Signed in with ' + clients[id]
+              : item?.enabled
+                ? 'Check ' + clients[id] + ' sign-in'
+                : clients[id] +
+                  ' · ' +
+                  (item ? (item.installed ? 'Installed' : 'Install required') : 'Subscription')
+    return { active, attempt, detail }
+  }
   const err = page === 'computer' ? compError : error
   const appQuery = query.trim().toLowerCase() === 'composio' ? '' : query.trim()
   if (page === 'integrations')
@@ -220,9 +254,55 @@ export function Connections({
         />
       </Overlay>
     )
+  if (__BRANDED__ && !page)
+    return (
+      <Overlay close={close} label="Connect apps" variant="connect">
+        <AppGallery
+          rows={catalog.map((id) => {
+            const { active, attempt, detail } = describe(id)
+            const unknown = id === 'computer' && loading && !computer
+            return {
+              id,
+              group: id === 'computer' ? 'Computer' : 'Models',
+              name: titles[id],
+              detail: unknown ? 'Checking…' : detail,
+              note: attempt && 'Last attempt · ' + attempt.label + ', ' + attempt.time,
+              terms: keywords(id),
+              active,
+              busy: unknown || (!!ticket && account?.signIn?.provider === id),
+              icon: <ProviderTile id={id} />,
+              open: () => go(id),
+            }
+          })}
+          local={directory}
+          fallback={state.csrf}
+          accounts={accounts}
+          view={view}
+          setView={setView}
+          query={query}
+          search={search}
+          place={place}
+          openApp={(app) => {
+            setFilter(0)
+            selectApp(app)
+            go('integrations')
+          }}
+          browse={(connected) => {
+            setFilter(connected ? 3 : 0)
+            selectApp(undefined)
+            go('integrations')
+          }}
+          templates={templates}
+          problem={!!(error || compError)}
+          retry={retry}
+          waiting={delayed && !!ticket}
+          close={close}
+        />
+      </Overlay>
+    )
   return (
     <Overlay close={close} label="Connect apps" variant="connect">
-      <div className="ca-shell" data-directory={!page || undefined}>
+      <div className="ca-shell">
         <div className="ca-top">
           {page && (
             <button className="ca-back" onClick={() => go(undefined)}>
@@ -237,21 +317,16 @@ export function Connections({
         <div className="ca-scroll" key={page || 'index'}>
           {delayed && ticket && (
             <p className="ca-error" role="alert">
-              Reconnecting to your Mac to check sign-in…
+              {account?.signIn && connectsByCode(account.signIn.provider)
+                ? 'Reconnecting to check your sign-in…'
+                : 'Reconnecting to your Mac to check sign-in…'}
             </p>
           )}
           {!page ? (
             <>
               <div className="ca-heading">
                 <h2>Connect apps</h2>
-                <button
-                  onClick={() => {
-                    search('')
-                    setFilter(3)
-                  }}
-                  className="ca-count"
-                  title="Connected subscriptions and computers"
-                >
+                <button onClick={() => setFilter(3)} className="ca-count">
                   <span>
                     {connected.slice(0, 4).map((id) => (
                       <i key={id}>
@@ -259,14 +334,14 @@ export function Connections({
                       </i>
                     ))}
                   </span>
-                  {connected.length} connected <ChevronRight size={15} />
+                  Connections <ChevronRight size={15} />
                 </button>
               </div>
               <label className="ca-search">
                 <Search size={16} />
                 <input
                   type="search"
-                  placeholder="Search apps and subscriptions"
+                  placeholder="Search apps, subscriptions, computers…"
                   aria-label="Search apps"
                   maxLength={128}
                   autoComplete="off"
@@ -281,77 +356,64 @@ export function Connections({
                   </button>
                 ))}
               </div>
-              <div className="ca-grid">
-                {(filter === 0 || filter === 3 || filter === 4) && (
-                  <ComposioEntry
-                    total={appCount}
-                    query={appQuery}
-                    connected={filter === 3}
-                    open={() => go('integrations')}
-                  />
-                )}
-                {!!results.length && results.some((id) => id !== 'computer') && <h3>Subscriptions</h3>}
-                {results.map((id) => {
-                  const active = linked(id)
-                  const item = account?.providers.find((p) => p.id === id)
-                  const attempt =
-                    id !== 'computer' && (active || item?.enabled)
-                      ? lastAttempt(state.providers[id])
-                      : undefined
-                  const detail =
-                    ticket && account?.signIn?.provider === id
-                      ? 'Finishing sign-in on this Mac…'
-                      : id === 'computer'
-                        ? computer
-                          ? computer.name + ' · Online'
-                          : 'Server unavailable'
-                        : state.providers[id].quotaHold
-                          ? 'Usage limit · skipped on new tasks'
-                          : active
-                            ? 'Signed in with ' + clients[id]
-                            : item?.enabled
-                              ? 'Check ' + clients[id] + ' sign-in'
-                              : clients[id] +
-                                ' · ' +
-                                (item ? (item.installed ? 'Installed' : 'Install required') : 'Subscription')
-                  return (
-                    <div key={id} className="ca-item">
-                      {id === 'computer' && <h3>Server</h3>}
-                      <button
-                        className="ca-row"
-                        onClick={() => go(id)}
-                        aria-label={(active ? 'Manage ' : 'Connect ') + titles[id]}
-                        aria-description={
-                          attempt
-                            ? detail + '. Last attempt · ' + attempt.label + ', ' + attempt.time
-                            : detail
-                        }
-                      >
-                        <ProviderTile id={id} />
-                        <span>
-                          <b>{titles[id]}</b>
-                          <small>{detail}</small>
-                        </span>
-                        <span className={'ca-cta' + (active ? ' active' : '')}>
-                          {active ? 'Connected' : 'Connect'}
-                        </span>
-                      </button>
-                    </div>
-                  )
-                })}
-                {(filter === 0 || filter === 4) && !!appCount && (
-                  <AppMatches
-                    csrf={directory?.csrf ?? state.csrf}
-                    query={appQuery}
-                    open={(app) => {
-                      selectApp(app)
-                      go('integrations')
-                    }}
-                    all={() => go('integrations')}
-                  />
-                )}
-              </div>
-              {!results.length && filter !== 4 && (
+              {(filter === 0 || filter === 3) && (
+                <ComposioEntry
+                  total={appCount}
+                  query={appQuery}
+                  connected={filter === 3}
+                  open={() => go('integrations')}
+                />
+              )}
+              {!!results.length && results.some((id) => id !== 'computer') && <h3>Model subscriptions</h3>}
+              {results.map((id) => {
+                const { active, attempt, detail } = describe(id)
+                return (
+                  <div key={id}>
+                    {id === 'computer' && <h3>Shared computer</h3>}
+                    <button
+                      className="ca-row"
+                      onClick={() => go(id)}
+                      aria-label={(active ? 'Manage ' : 'Connect ') + titles[id]}
+                      aria-description={
+                        attempt ? detail + '. Last attempt · ' + attempt.label + ', ' + attempt.time : detail
+                      }
+                    >
+                      <ProviderTile id={id} />
+                      <span>
+                        <b>{titles[id]}</b>
+                        <small>{detail}</small>
+                        {attempt && (
+                          <small className="ca-activity" title={attempt.time}>
+                            Last attempt · {attempt.label}
+                          </small>
+                        )}
+                      </span>
+                      <span className={'ca-cta' + (active ? ' active' : '')}>
+                        {active ? (
+                          <>
+                            <Check size={14} />
+                            Manage
+                          </>
+                        ) : (
+                          'Connect'
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                )
+              })}
+              {filter === 0 && !!appCount && (
+                <AppMatches
+                  csrf={directory?.csrf ?? state.csrf}
+                  query={appQuery}
+                  open={(app) => {
+                    selectApp(app)
+                    go('integrations')
+                  }}
+                  all={() => go('integrations')}
+                />
+              )}
+              {!results.length && (
                 <div className="ca-empty">
                   {query
                     ? appCount && filter === 0
@@ -446,12 +508,14 @@ function Subscription({
   const native = account.canLaunch && info.installed && !state.remote && (id === 'chatgpt' || id === 'claude')
   const signIn = account.signIn?.provider === id ? account.signIn : undefined
   const running = pending(signIn)
+  // A phone that is paired with the Mac can look, not connect.
+  const byCode = account.codeSignIn === true && connectsByCode(id) && info.installed && state.phoneAlerts === undefined
   const [disconnected, setDisconnected] = useState(false)
   const fresh = disconnected || signIn?.phase === 'failed'
   const other = !signIn && pending(account.signIn) ? account.signIn?.provider : undefined
   const attempt = lastAttempt(state.providers[id])
   const hold = state.providers[id].quotaHold
-  async function send(action: string, selected = method) {
+  async function send(action: string, selected = method, more?: object) {
     work(action)
     report('')
     note('')
@@ -474,6 +538,8 @@ function Subscription({
           ...(action === 'cancelSignIn' ? { ticket: signIn?.ticket } : {}),
           ...(action === 'enable' ? { confirmed, model: model.trim() } : {}),
           ...(action === 'releaseQuota' ? { since: hold?.since } : {}),
+          ...(action === 'signInCode' ? { ticket: signIn?.ticket } : {}),
+          ...more,
         },
         state.csrf,
       )
@@ -510,25 +576,25 @@ function Subscription({
         </section>
       )}
       {(info.enabled || ready) && (
-        <details className="ca-attempt">
-          <summary>Last {names[id]} attempt across all bots</summary>
+        <div className="ca-attempt">
+          <span>Last {names[id]} attempt across all bots</span>
           {attempt ? (
             <div>
               <b>{attempt.label}</b>
+              <time dateTime={attempt.iso}>{attempt.time}</time>
             </div>
           ) : (
             <b>No attempts recorded</b>
           )}
           <span>Check usage and billing with {names[id]}.</span>
-        </details>
+        </div>
       )}
       {hold && (
         <section className="ca-box ca-hold" aria-label="Usage limit">
           <b>Skipped on new tasks</b>
           <small>Limit reported {new Date(hold.since).toLocaleString()}</small>
           <p>
-            All bots skip {names[id]} until you retry. Check your allowance with {names[id]} first. Checking
-            sign-in alone won’t restart it.
+            Your bots have paused {names[id]}. Check your remaining usage before trying again. Signing in won’t clear the limit.
           </p>
           {state.phoneAlerts !== undefined ? (
             <small>Use the Mac to allow future tasks.</small>
@@ -539,7 +605,7 @@ function Subscription({
             </button>
           )}
           <small>
-            To retry a paused request now, choose Resume in chat. A successful retry also clears the limit.
+            Choose Resume in chat to try again. If it works, your bots can use {names[id]} again.
           </small>
         </section>
       )}
@@ -566,7 +632,7 @@ function Subscription({
                       ? 'Complete the ' +
                         (id === 'claude' ? 'Claude Code' : 'OpenAI') +
                         ' sign-in in your default browser. RGOS will connect automatically.'
-                      : 'This checks the account without sending a message or starting a task.'}
+                      : 'We’ll check your account without sending a message or starting a task.'}
                   </p>
                   <button className="pill" disabled={!!working} onClick={() => send('cancelSignIn')}>
                     Cancel sign-in
@@ -578,13 +644,13 @@ function Subscription({
                 </p>
               ) : (
                 <>
-                  <b>Use your {names[id]} subscription</b>
+                  <b>Use your {names[id]} plan</b>
                   <p>
                     {fresh
                       ? 'Connect again to choose your account in the browser. RGOS will verify the new sign-in.'
-                      : 'RGOS checks your private ' +
+                      : 'We check your ' +
                         clients[id] +
-                        ' profile and opens your browser if you need to sign in.'}
+                        ' sign-in. If needed, we’ll open your browser.'}
                   </p>
                   <p>
                     {planChecks[id].note} <PlanRules id={id} />
@@ -618,10 +684,37 @@ function Subscription({
               )}
             </div>
           )}
-          {!ready && !info.enabled && !native && (
+          {!ready && !info.enabled && byCode &&
+            (other ? (
+              <p role="status" className="ca-note">
+                Finish or cancel {names[other]} sign-in before connecting {names[id]}.
+              </p>
+            ) : (
+              <ConnectByCode
+                id={id}
+                signIn={signIn}
+                working={working}
+                plan={
+                  <>
+                    {planChecks[id].note} <PlanRules id={id} />
+                  </>
+                }
+                send={(action, more) => send(action, method, more)}
+              />
+            ))}
+          {ready && connectsByCode(id) && state.phoneAlerts === undefined && (
+            <LetBotsUse id={id} state={state} refresh={() => onSave(account)} />
+          )}
+          {!ready && !info.enabled && !native && !byCode && (
             <>
               <div className="ca-box">
-                <b>{info.installed ? 'Sign in with ' + clients[id] : 'Install ' + clients[id]}</b>
+                <b>
+                  {info.installed
+                    ? 'Sign in with ' + clients[id]
+                    : connectsByCode(id) && state.remote
+                      ? names[id] + ' is not on your server yet'
+                      : 'Install ' + clients[id]}
+                </b>
                 {info.installed && id === 'chatgpt' && (
                   <div className="ca-tabs ca-method" role="group" aria-label="Sign-in method">
                     {(['device', 'browser'] as const).map((next) => (
@@ -646,21 +739,25 @@ function Subscription({
                 )}
                 <p>
                   {!info.installed
-                    ? 'Install the official client on the computer running RGOS, then check again.'
+                    ? connectsByCode(id) && state.remote
+                      ? names[id] + ' isn’t set up yet. Ask Claude on your Mac to add it, then check again.'
+                      : 'Install the official app on the computer running RGOS, then check again.'
                     : id === 'chatgpt'
                       ? method === 'device'
                         ? 'Open the link in Terminal. Enter the code on OpenAI’s page. If needed, enable device code login in ChatGPT security settings.'
-                        : 'Finish signing in with ChatGPT in the browser Codex opens on the RGOS host.'
+                        : 'Sign in with ChatGPT in the browser that Codex opens.'
                       : id === 'claude'
                         ? 'Sign in through your browser. If it shows a code, paste it into Claude Code’s Terminal prompt when asked.'
-                        : 'Use the official client on the RGOS host. Your password stays with the provider.'}
+                        : 'Use the official app on the computer running RGOS. Your password stays with the service.'}
                 </p>
                 <div className="ca-actions">
                   {!info.installed ? (
                     <>
+                      {!(connectsByCode(id) && state.remote) && (
                       <a className="pill primary" href={info.installUrl} target="_blank" rel="noreferrer">
                         Get {clients[id]} <ArrowUpRight size={15} />
                       </a>
+                      )}
                       <button disabled={!!working} className="pill" onClick={() => send('check')}>
                         {working ? 'Checking…' : 'Check again'}
                       </button>
@@ -781,7 +878,7 @@ function Subscription({
       )}
       <div className="ca-foot">
         <ShieldCheck size={15} />
-        Only providers in a bot’s model order can receive its requests.
+        Each bot only sends requests to the AIs you choose for it.
       </div>
     </>
   )

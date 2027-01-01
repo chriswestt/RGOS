@@ -1,4 +1,4 @@
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { useInsertionEffect, useSyncExternalStore } from 'react'
 import type { Bot, Thread } from './client'
 import { botColor } from './marks'
 import { preferredTheme, usePreferences } from './preferences'
@@ -13,16 +13,26 @@ type Mode = 'dark' | 'light'
 function resolve(theme: ReturnType<typeof preferredTheme>, light: boolean): Mode {
   return theme === 'system' ? (light ? 'light' : 'dark') : theme
 }
+declare const __BRANDED__: boolean
 function paint(mode: Mode) {
-  document.documentElement.dataset.theme = mode
+  const root = document.documentElement
+  if (__BRANDED__ && root.dataset.theme !== mode) {
+    // Change every colour in one frame. brand/theme.css pauses transitions.
+    root.dataset.themeSwitch = ''
+    requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitch))
+  }
+  root.dataset.theme = mode
   document
     .querySelector('meta[name=theme-color]')
-    ?.setAttribute('content', mode === 'dark' ? '#121212' : '#ffffff')
+    ?.setAttribute('content', mode === 'dark' ? '#111214' : '#ffffff')
 }
 // Show the saved scheme during startup, including a slow sign-in or pairing.
 paint(resolve(preferredTheme(), lightMode()))
+// Sign-in and loading screens do not mount useTheme, so follow the system here.
+if (__BRANDED__) subscribe(() => paint(resolve(preferredTheme(), lightMode())))
 
-// Compute contrast in linear sRGB. Controls retain the chosen swatch.
+// Compute contrast in linear sRGB. Keep the chosen swatch itself unchanged
+// and choose the higher-contrast foreground for the bubble and its controls.
 function channels(hex: string) {
   return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16))
 }
@@ -38,10 +48,11 @@ function ink(color: string) {
   return 1.05 / y >= y / 0.05 ? '#ffffff' : '#000000'
 }
 
-// Move toward black on light surfaces or white on dark surfaces until
-// the text or focus outline reaches a 4.5:1 contrast ratio.
-function contrastColor(color: string, light: boolean, background: string) {
-  const surface = luminance(background) + 0.05
+// Fine details and focus outlines sit against the surrounding UI instead
+// of the chosen swatch. Lift dark colors or deepen light ones as necessary.
+function outline(color: string, mode: Mode) {
+  const light = mode === 'light'
+  const surface = luminance(light ? '#eceef1' : '#26282c') + 0.05
   const rgb = channels(color)
   for (let i = 0; i <= 20; i++) {
     const next =
@@ -59,17 +70,14 @@ function contrastColor(color: string, light: boolean, background: string) {
   return light ? '#000000' : '#ffffff'
 }
 
-function outline(color: string, mode: Mode) {
-  return contrastColor(color, mode === 'light', mode === 'light' ? '#eceef1' : '#26282c')
-}
-
 export function useTheme(bot?: Bot, thread?: Thread) {
   const { theme, accent, groupColors } = usePreferences()
   const mode = resolve(theme, useSyncExternalStore(subscribe, lightMode))
   const custom = thread?.group && Object.hasOwn(groupColors, thread.id) && groupColors[thread.id]
   const sender = custom || thread?.groupAvatar?.color || (bot ? botColor(bot) : '#3064d8')
   const chosen = accent === 'bot' ? sender : accent
-  useLayoutEffect(() => {
+  // Before anything measures the page, so a chat switch styles it once, not twice.
+  useInsertionEffect(() => {
     paint(mode)
     const style = document.documentElement.style
     const foreground = ink(sender)
@@ -78,7 +86,6 @@ export function useTheme(bot?: Bot, thread?: Thread) {
     style.setProperty('--blue', detail)
     style.setProperty('--on-blue', ink(detail))
     style.setProperty('--sender', sender)
-    style.setProperty('--message-fill', contrastColor(sender, true, '#ffffff'))
     style.setProperty('--sender-focus', outline(sender, mode))
     style.setProperty('--sender-text', foreground)
     style.setProperty('--sender-inset', foreground === '#ffffff' ? '#00000026' : '#ffffff40')
