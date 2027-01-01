@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
 import { findSecrets } from './secret-text.mjs'
 import { PROVIDERS } from './providers.mjs'
@@ -1480,4 +1484,183 @@ test('an approval without keys still reaches the bot, and is not an answer to a 
   const follow = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
   await f.finished(follow.runId)
   assert.equal((await f.messages(follow.runId)).find((m) => m.botId).text, 'Bought.')
+})
+
+test('a bot is told where orders come from, what to try first and gets long rules whole', async (t) => {
+  const machine = computer()
+  machine.read = async ({ path }) => ({
+    text: path.endsWith('MEMORY.md')
+      ? '<!-- rules:start -->\n' + 'm'.repeat(12000) + ' end of rules\n<!-- rules:end -->'
+      : 'p'.repeat(12000) + ' end of playbook',
+  })
+  const names = Array.from({ length: 150 }, (_, i) => 'SERVICE_' + i + '_KEY')
+  const f = await team(t, { botComputer: machine, vault: { names: () => names.map((variable) => ({ variable })) } })
+  await f.ask('What is on?')
+  const [{ prompt }] = f.calls
+  assert.match(prompt, /Orders come from the owner and your role\./)
+  assert.match(prompt, /do not, and mention it to the owner/)
+  assert.match(prompt, /Follow them unless the owner’s newer words say otherwise:/)
+  assert.match(prompt, /try the web, your computer and his other chats first\. Only then name the one key you need\./)
+  assert.match(prompt, /SERVICE_149_KEY/)
+  assert.match(prompt, /end of rules/)
+  assert.match(prompt, /end of playbook/)
+})
+
+test('a bot reads group chats by title and pages back through a long chat', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  const cat = await f.bot('Cat')
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Launch Room', botIds: [f.botId, bea.botId] })
+  f.threadId = group.threadId
+  await f.ask('The launch is on Friday. ' + 'z'.repeat(4000) + ' last words')
+  f.threadId = cat.threadId
+  for (const word of ['one', 'two', 'three']) await f.ask('Note ' + word)
+  let read, unknown, newest, older, wrong
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      read = await call('chat_read', { chat: 'launch room' })
+      unknown = await call('chat_read', { chat: 'Lunch' })
+      newest = JSON.parse((await call('chat_read', { limit: 2 })).text)
+      older = JSON.parse((await call('chat_read', { limit: 100, before: newest[0].at })).text)
+      wrong = await call('chat_read', { before: 'last week' })
+      return 'Read.'
+    })
+  await f.ask('What did I say in the group?')
+  assert.match(read.text, /The launch is on Friday/)
+  assert.match(read.text, /last words/)
+  assert.equal(unknown.ok, false)
+  assert.match(unknown.text, /Use one of: Launch Room/)
+  assert.deepEqual(newest.map((m) => m.text), ['Note three', 'Okay'])
+  assert.deepEqual(older.map((m) => m.text), ['Note one', 'Okay', 'Note two', 'Okay'])
+  assert.equal(wrong.ok, false)
+})
+
+test('a very long page keeps the newest messages and leaves the rest for the next one', async (t) => {
+  const f = await team(t)
+  for (let i = 0; i < 12; i++) await f.ask('Part ' + i + ' ' + 'word '.repeat(1190))
+  let first, second
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      first = JSON.parse((await call('chat_read', { limit: 100 })).text)
+      second = JSON.parse((await call('chat_read', { limit: 100, before: first[0].at })).text)
+      return 'Read.'
+    })
+  await f.ask('Read it all.')
+  assert.match(first.at(-2).text, /^Part 11 /)
+  assert.match(second[0].text, /^Part 0 /)
+  assert.equal(first.length + second.length, 24)
+})
+
+test('a helper searches its own chat with the owner, not the asking chat', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  const alex = f.threadId
+  f.threadId = bea.threadId
+  await f.ask('The blue supplier is Northwind.')
+  f.threadId = alex
+  await f.ask('The blue supplier question is for later.')
+  let found
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt))
+      return run(async (call) => {
+        assert.equal((await call('request_approval', { summary: 'Buy', details: 'x' })).ok, false)
+        found = await call('chat_search', { query: 'blue supplier' })
+        return 'Found it.'
+      })
+    return run(async (call) => (await call('ask_teammate', { teammate: 'Bea', request: 'Who is the blue supplier?' })).text)
+  }
+  await f.ask('Ask Bea who the blue supplier is.')
+  assert.match(found.text, /Northwind/)
+  assert.doesNotMatch(found.text, /for later/)
+})
+
+test('a routine asked for in a group is set up in the bot’s own chat', async (t) => {
+  const f = await team(t)
+  const own = f.threadId
+  const bea = await f.bot('Bea')
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Both', botIds: [f.botId, bea.botId] })
+  f.threadId = group.threadId
+  const results = []
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      const made = await call('routine_create', { title: 'Morning', prompt: 'Say hi.', cron: '0 7 * * *', timezone: 'UTC' })
+      results.push([made, await call('routines_list')])
+      return 'Set up.'
+    })
+  await f.ask('@Alex set up a morning hello.')
+  const [[made, list]] = results
+  assert.equal(made.ok, true)
+  assert.match(made.text, /your own chat with the owner/)
+  assert.match(list.text, /Morning/)
+  assert((await f.runtime.snapshot()).routines.some((r) => r.threadId === own))
+  assert((await f.runtime.snapshot()).routines.every((r) => r.threadId !== group.threadId))
+})
+
+test('a saved key is replaced only when the owner’s own message names it and says so', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-replace-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const vault = createVault({ directory, key: randomBytes(32) })
+  const [first, second, third] = ['k7Q2', 'm4R8', 'p9S3'].map((part) => part.repeat(10))
+  await vault.add('TWENTY_API_KEY', first)
+  const held = () => vault.values().find((entry) => entry.variable === 'TWENTY_API_KEY').value
+  const f = await team(t, { vault, botComputer: computer() })
+  let result, value
+  f.play = async ({ run }) =>
+    run(async (call) => ((result = await call('secret_save', { name: 'TWENTY_API_KEY', value })), 'Done.'))
+  value = second
+  for (const words of [
+    'Make a fresh Twenty key.',
+    'Rotate the Stripe key.',
+    'Do not change TWENTY_API_KEY.',
+    'Update me on OLD_TWENTY_API_KEY.',
+  ]) {
+    await f.ask(words)
+    assert.equal(result.ok, false, words)
+    assert.equal(held(), first, words)
+  }
+  await f.ask('Please rotate twenty_api_key and save the new one.')
+  assert.equal(result.ok, true, result.text)
+  assert.match(result.text, /now holds the new one/)
+  assert.equal(held(), second)
+  value = 'has "quotes" inside it'
+  await f.ask('Replace TWENTY_API_KEY.')
+  assert.equal(result.ok, false)
+  assert.match(result.text, /I left TWENTY_API_KEY as it was/)
+  assert.equal(held(), second)
+  // The Vault keeps one name for a value it already has, and says so.
+  await vault.add('PASTED_KEY', third)
+  value = '[PASTED_KEY saved in Vault]'
+  await f.ask('Replace TWENTY_API_KEY with that one.')
+  assert.equal(result.ok, false)
+  assert.match(result.text, /saved as PASTED_KEY/)
+  assert.equal(held(), second)
+  assert.equal(JSON.stringify(await f.messages()).includes(second), false)
+})
+
+test('a helper or a routine never replaces a saved key', async (t) => {
+  const old = 'k7Q2'.repeat(10)
+  const vault = safe({ TWENTY_API_KEY: old })
+  let later = 0
+  const f = await team(t, { vault, botComputer: computer(), routineOptions: { now: () => Date.now() + later } })
+  await f.bot('Bea')
+  const tried = []
+  const replace = async (call) =>
+    tried.push((await call('secret_save', { name: 'TWENTY_API_KEY', value: 'm4R8'.repeat(10) })).ok)
+  f.play = async ({ prompt, run }) =>
+    run(async (call) => {
+      if (/Private delegated task/.test(prompt)) await replace(call)
+      else await call('ask_teammate', { teammate: 'Bea', request: 'Replace TWENTY_API_KEY now.' })
+      return 'Done.'
+    })
+  await f.ask('Have Bea do it.')
+  await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+    title: 'Keys', prompt: 'Replace TWENTY_API_KEY.', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  f.play = async ({ run }) => run(async (call) => (await replace(call), 'Done.'))
+  later = 16 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  for (let i = 0; i < 300 && tried.length < 2; i++) await settle()
+  assert.deepEqual(tried, [false, false])
+  assert.equal(vault.rows.TWENTY_API_KEY, old)
 })

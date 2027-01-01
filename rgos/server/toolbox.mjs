@@ -184,9 +184,21 @@ async function teamList(deps) {
   )
 }
 
-async function chatRead(deps, ctx, { teammate, limit = 20, contains }) {
+async function chatRead(deps, ctx, { teammate, chat, limit = 20, contains, before }) {
   let member = ctx.bot
-  if (teammate?.trim()) {
+  let group
+  if (chat?.trim()) {
+    const groups = await deps.chats.groups()
+    const wanted = chat.trim().toLowerCase()
+    group = groups.find((g) => g.title.trim().toLowerCase() === wanted)
+    if (!group)
+      return fail(
+        groups.length
+          ? `No group chat is called that. Use one of: ${groups.map((g) => g.title).join('; ')}.`
+          : 'There are no group chats yet.',
+        `Found no group chat called ${quoted(chat)}`,
+      )
+  } else if (teammate?.trim()) {
     const roster = await deps.team.roster()
     const wanted = teammate.trim().toLowerCase()
     member = roster.find((b) => b.id === teammate) ?? roster.find((b) => b.name.trim().toLowerCase() === wanted)
@@ -196,15 +208,27 @@ async function chatRead(deps, ctx, { teammate, limit = 20, contains }) {
         `Found no teammate called ${quoted(teammate)}`,
       )
   }
-  const messages = await deps.chats.read(ctx, member.id, { limit, contains })
-  const where = member.id === ctx.bot.id ? 'this chat' : `the chat with ${short(member.name, 60)}`
-  if (!messages.length)
-    return done(contains ? 'No message there has all of those words. Try fewer words.' : 'That chat has no messages yet.', `Read ${where}: nothing found`)
+  const messages = await deps.chats.read(ctx, member.id, { limit, contains, before, group: group?.id })
+  const where = group
+    ? `the group chat ${quoted(group.title)}`
+    : member.id === ctx.bot.id
+      ? 'this chat'
+      : `the chat with ${short(member.name, 60)}`
+  if (!messages.length) {
+    const none = contains
+      ? 'No message there has all of those words. Try fewer words.'
+      : before
+        ? 'There is nothing older there.'
+        : 'That chat has no messages yet.'
+    return done(none, `Read ${where}: nothing found`)
+  }
   return done(messages, `Read ${count(messages.length, 'message')} in ${where}`)
 }
 
 async function secretSave(deps, ctx, { name, value }) {
-  const saved = await deps.secrets.save(name.trim(), value.trim())
+  const saved = await deps.secrets.save(name.trim(), value.trim(), ctx)
+  if (saved.replaced)
+    return done(`Replaced the old key. ${saved.name} now holds the new one. Never write the key itself anywhere.`, `Replaced ${saved.name} in the Vault`)
   return saved.already
     ? done(`That key is already in the Vault as ${saved.name}. Use it by that name.`, `Found that key saved as ${saved.name}`)
     : done(`Saved as ${saved.name}. Use it by that name from now on, and never write the key itself anywhere.`, `Saved ${saved.name} in the Vault`)
@@ -544,8 +568,10 @@ const needs =
 const apps = (deps) => !!deps.integrations && deps.integrations.configured !== false
 const posting = (deps) => !!deps.postiz && deps.postiz.connected?.() !== false
 // A teammate working for another bot keeps its own routines, in its own chat.
-const direct = (deps, ctx) =>
-  !!deps.routines && !ctx.thread?.group && (!ctx.job?.parent || !!ctx.thread?.botIds?.includes(ctx.bot?.id))
+// From a group a bot lists and creates them in its own chat too.
+const mine = (deps, ctx) =>
+  !!deps.routines && (!ctx.job?.parent || !!ctx.thread?.botIds?.includes(ctx.bot?.id))
+const direct = (deps, ctx) => mine(deps, ctx) && !ctx.thread?.group
 
 function tool(name, kind, description, inputSchema, available, run) {
   return { name, kind, description, inputSchema, available, run }
@@ -624,7 +650,7 @@ const tools = [
     'read',
     'Search the owner’s reference library for facts, standards and how the owner likes things done. Returns short excerpts with their source.',
     object({ query: query() }, ['query']),
-    (deps, ctx) => !!deps.library && !ctx.thread?.group && !ctx.job?.parent,
+    (deps, ctx) => !!deps.library && (!ctx.thread?.group || !!ctx.job?.parent),
     async (deps, ctx, { query }) =>
       done(
         await deps.library.find(ctx.bot.id, ctx.job.scope.order, query),
@@ -634,17 +660,21 @@ const tools = [
   tool(
     'chat_search',
     'read',
-    'Search the owner’s earlier messages in this chat when you need something they said before. Returns up to a few dated excerpts. For another bot’s chat use chat_read.',
+    'Search the owner’s earlier messages in this chat when you need something they said before. When you help a teammate, it searches your own chat with the owner. Returns up to a few dated excerpts. For another bot’s chat use chat_read.',
     object({ query: query() }, ['query']),
-    (deps, ctx) => !!deps.memory && !ctx.job?.parent,
-    async (deps, { job }, { query }) => {
+    needs('memory'),
+    async (deps, { job, ownThread }, { query }) => {
+      // A helper's own chat with the owner, not the chat of the bot that asked.
+      const threadId = job.parent ? ownThread : job.threadId
+      if (job.parent && !threadId) return done('The owner has no chat with you yet.', 'Found no earlier chat to search')
       const messages = await deps.memory.older(
-        { ...job, task: query },
+        { ...job, threadId, task: query },
         new Set(),
         new Set(),
         deps.memory.canRecall(job),
       )
-      for (const ids of [job.evidence, job.sources?.earlier]) {
+      // Sources shown under a reply come from its own chat only.
+      for (const ids of threadId === job.threadId ? [job.evidence, job.sources?.earlier] : []) {
         if (!Array.isArray(ids)) continue
         for (const { id } of messages) if (!ids.includes(id)) ids.push(id)
       }
@@ -654,10 +684,12 @@ const tools = [
   tool(
     'chat_read',
     'read',
-    'Read the owner’s chat with any teammate, or earlier messages of this chat, oldest first. Use it whenever the owner refers to something he said, sent or gave to another bot, before you ask him anything. A key he pasted there shows as [NAME saved in Vault] and is ready to use under that name.',
+    'Read the owner’s chat with any teammate, any group chat, or earlier messages of this chat, oldest first. Use it whenever the owner refers to something he said, sent or gave to another bot, before you ask him anything. A key he pasted there shows as [NAME saved in Vault] and is ready to use under that name.',
     object({
       teammate: text(200, 'Name or id from team_list. Leave out for this chat.'),
-      limit: whole(1, 60, 'How many of the newest messages. Default 20.'),
+      chat: text(1000, 'Title of a group chat, to read that instead. A wrong title gets you the list.'),
+      limit: whole(1, 100, 'How many of the newest messages. Default 20.'),
+      before: text(100, 'To go further back: the "at" of the oldest message you got last time, exactly as written.'),
       contains: text(200, 'Keep only messages with all of these words.'),
     }),
     needs('chats', 'team'),
@@ -796,7 +828,7 @@ const tools = [
   tool(
     'secret_save',
     'act',
-    'Save a key, token or password in the shared Vault under a new name, so every bot can use it by name in computer_run. For a key the Vault lacks: one you created, found in a file or on a page, or were given in a way that did not save it. It cannot replace a saved key.',
+    'Save a key, token or password in the shared Vault under a new name, so every bot can use it by name in computer_run. For a key the Vault lacks: one you created, found in a file or on a page, or were given in a way that did not save it. It replaces a saved key only when the owner’s message of this turn names that key and says to replace, update, rotate or change it.',
     object(
       {
         name: text(80, 'Capitals, ending in _KEY, _TOKEN, _SECRET or _PASSWORD.'),
@@ -810,18 +842,18 @@ const tools = [
   tool(
     'routines_list',
     'read',
-    'List the scheduled routines of this chat with their ids, schedules and whether they are paused.',
+    'List the scheduled routines of this chat with their ids, schedules and whether they are paused. In a group chat, lists your own routines.',
     object(),
-    direct,
+    mine,
     async (deps, ctx) => {
-      const list = await deps.routines.list(ctx.thread.id)
+      const list = await deps.routines.list(ctx.thread.group ? ctx.ownThread : ctx.thread.id)
       return done(list, `Read ${count(list.length, 'routine')}`)
     },
   ),
   tool(
     'routine_create',
     'act',
-    'Schedule a request to run later in this chat. Give exactly one of cron, every_minutes, or date with time, and get the new routine back.',
+    'Schedule a request to run later in this chat. From a group chat it is set up in your own chat with the owner. Give exactly one of cron, every_minutes, or date with time, and get the new routine back.',
     object(
       {
         title: text(80),
@@ -835,7 +867,7 @@ const tools = [
       },
       ['title', 'prompt'],
     ),
-    direct,
+    mine,
     routineCreate,
   ),
   tool(

@@ -262,21 +262,22 @@ test('hides tools whose dependency is missing and refuses them', async () => {
 test('hides and refuses private tools for helpers and group chats', async () => {
   const { box, calls } = setup()
   const names = (over) => box.list(context(over)).map((t) => t.name)
-  const direct = ['knowledge_search', 'routines_list', 'routine_create', 'routine_pause']
   const group = { thread: { group: true } }
   const helper = { job: { parent: 'p' } }
   for (const [over, hidden] of [
-    [group, direct],
-    [helper, [...direct, 'chat_search', 'ask_teammate', 'request_approval']],
+    [group, ['knowledge_search', 'routine_pause']],
+    [helper, ['routines_list', 'routine_create', 'routine_pause', 'ask_teammate', 'request_approval']],
   ]) {
     for (const name of hidden) {
       assert.ok(!names(over).includes(name), name)
       const [, args] = happy.find(([tool]) => tool === name)
       assert.match((await box.call(context(over), name, args)).content, /not available/)
     }
-    assert.match((await box.review(context(over), 'routine_create', {})).problem, /not available/)
   }
+  assert.match((await box.review(context(helper), 'routine_create', {})).problem, /not available/)
   assert.ok(names(group).includes('chat_search'))
+  for (const name of ['routines_list', 'routine_create']) assert.ok(names(group).includes(name), name)
+  for (const name of ['knowledge_search', 'chat_search']) assert.ok(names(helper).includes(name), name)
   assert.ok(!names({ web: true }).includes('web_read'))
   assert.deepEqual(calls, [])
 })
@@ -589,4 +590,18 @@ test('rethrows after Stop and reads a failed page as a failure', async () => {
   const result = await page.call('web_read', { url: 'https://example.com' })
   assert.equal(result.ok, false)
   assert.equal(result.summary, 'Could not read example.com')
+})
+
+test('chat read finds a group by title and passes the page on', async () => {
+  const asked = []
+  const chats = {
+    groups: () => [{ id: 'g1', title: 'Launch Room' }],
+    read: async (ctx, botId, options) => (asked.push([botId, options]), [{ at: 'x #1', from: 'Owner', text: 'hi' }]),
+  }
+  const { call } = setup({ chats })
+  const found = await call('chat_read', { chat: ' launch room ', before: 'x #9', limit: 100 })
+  assert.equal(found.summary, 'Read 1 message in the group chat “Launch Room”')
+  assert.deepEqual(asked, [['b1', { limit: 100, contains: undefined, before: 'x #9', group: 'g1' }]])
+  assert.match((await call('chat_read', { chat: 'Lunch' })).content, /Use one of: Launch Room/)
+  assert.match((await call('chat_read', { limit: 101 })).content, /from 1 to 100/)
 })
