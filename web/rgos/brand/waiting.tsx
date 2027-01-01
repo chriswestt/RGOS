@@ -2,8 +2,8 @@ import type { ReactNode } from 'react'
 import { File, RotateCw, Trash2 } from 'lucide-react'
 import type { Draft } from '../chat'
 import { matchesPending, type Message } from '../client'
-import { fileSize, useBlobUrl, VideoProgress, type PendingFile } from '../media'
-import { largeVideo } from '../attachment-limits'
+import { fileSize, UploadProgress, useBlobUrl, type PendingFile } from '../media'
+import { smallFile } from '../attachment-limits'
 import './waiting.css'
 
 // A sent message shows in the chat at once. Until the server has it, it waits
@@ -70,20 +70,24 @@ function WaitingFile({ file }: { file: globalThis.File }) {
       <File size={16} />
       <b>{file.name}</b>
       <small>{fileSize(file.size)}</small>
+      <UploadProgress file={file} />
     </div>
   )
 }
 export function WaitingFiles({ files, uploaded }: { files: PendingFile[]; uploaded?: number }) {
   // A large batch is a count, never dozens of full pictures.
   const few = files.length <= 4 ? files : []
-  const videos = files.filter(item => largeVideo(item.file))
+  // A big file shows its bytes, in a large batch too.
+  const big = files.length > 4 ? files.filter((item) => item.file.size > smallFile) : []
   return (
     <div className="waiting-files">
       {few.map(({ key, file }) => (
         <WaitingFile key={key} file={file} />
       ))}
-      {videos.map(({ file, key }) => <VideoProgress key={key} file={file} />)}
-      {!videos.length && (!few.length || uploaded !== undefined) && (
+      {big.map(({ key, file }) => (
+        <WaitingFile key={key} file={file} />
+      ))}
+      {(!few.length || uploaded !== undefined) && (
         <small role={uploaded === undefined ? undefined : 'status'}>
           {uploaded === undefined
             ? files.length + ' files'

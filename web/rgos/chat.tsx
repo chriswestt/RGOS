@@ -148,7 +148,7 @@ import { fileSize, PendingFiles, SharedFiles, uploadFiles, Recorder, type Pendin
 import { Sketch } from './sketch'
 import { isPhoto } from './sketch-image'
 import './drop-files.css'
-import { fileIssue, maxFiles } from './attachment-limits'
+import { fileIssue, maxFiles, smallFile } from './attachment-limits'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
 import type { DraftBook } from './draft-book'
@@ -346,6 +346,8 @@ export type Draft = {
   model: Model | ''
   comparison?: Comparison
   files?: PendingFile[]
+  // Files too big to save with a draft. Each has to be chosen again.
+  missing?: { name: string; size: number }[]
   outgoing?: {
     payload: string
     id: string
@@ -535,6 +537,7 @@ function ChatView({
   const recognizer = useRef<Dictation | null>(null)
   const [documentFiles, readDocuments] = useState<File[]>()
   const uploader = useRef<HTMLInputElement>(null)
+  const [missing, setMissing] = useState(written?.missing)
   const [sending, setSending] = useState(draft?.sending)
   const [savingSecret, saving] = useState(false)
   const [vaultNotice, receipt] = useState('')
@@ -730,13 +733,13 @@ function ChatView({
     if (pending || (!__BRANDED__ && chatSecret(text))) return
     // A key typed by hand is never stored, not even its first half.
     // A message already on its way stays whole, so Send again is the same one.
-    const whole: Draft = { skipSkills, files, text, replyTo, quoteRange, target, model, comparison }
+    const whole: Draft = { skipSkills, files, missing, text, replyTo, quoteRange, target, model, comparison }
     if (outgoing.current && outgoing.current.payload !== submission(thread.id, whole).key) outgoing.current = undefined
     const kept = __BRANDED__ && !outgoing.current ? storable(text, held.current) : text
     const draft = { ...whole, text: kept }
-    if (kept || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
+    if (kept || files.length || missing || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
-  }, [files, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
+  }, [files, missing, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
   useEffect(() => {
     if (__BRANDED__) fetchAhead(state)
   }, [])
@@ -875,7 +878,7 @@ function ChatView({
     !thread.group &&
     !replyTo &&
     !target &&
-    files.every(({ file }) => isPhoto(file))
+    files.every(({ file }) => isPhoto(file) && file.size <= smallFile)
       ? files
       : undefined
   // More than one secret stays where the owner wrote it, and can't be sent.
@@ -892,6 +895,7 @@ function ChatView({
     !openingDrafts &&
     !unavailable &&
     !needsText &&
+    !missing &&
     !wrongRecipient &&
     !wrongModel &&
     (!!text.trim() || !!files.length)
@@ -1729,6 +1733,9 @@ function ChatView({
     const issue = fileIssue([...files.map(({ file }) => file), ...items])
     if (issue) return setError(issue)
     setFiles([...files, ...items.map((file) => ({ key: crypto.randomUUID(), file }))])
+    // A file chosen again is no longer missing.
+    const still = missing?.filter((gone) => !items.some((f) => f.name === gone.name && f.size === gone.size))
+    setMissing(still?.length ? still : undefined)
     setError('')
     setTool(undefined)
   }
@@ -1967,6 +1974,7 @@ function ChatView({
     skipAutomaticSkills(!!saved.skipSkills)
     setText(saved.text)
     setFiles(saved.files || [])
+    setMissing(saved.missing)
     setReplyTo(saved.replyTo)
     setQuoteRange(saved.quoteRange)
     choose(saved.target)
@@ -3394,7 +3402,11 @@ function ChatView({
                         ) : null}
                         {!!m.attachments?.length &&
                           (__BRANDED__ && !own ? (
-                            <BotFiles items={m.attachments} open={listening || voicePrompt ? undefined : openFiles} />
+                            <BotFiles
+                              items={m.attachments}
+                              csrf={state.csrf}
+                              open={listening || voicePrompt ? undefined : openFiles}
+                            />
                           ) : (
                             <SharedFiles
                               items={m.attachments}
@@ -4208,9 +4220,15 @@ function ChatView({
             <DraftNotice
               book={drafts}
               thread={thread}
-              occupied={!!text || !!files.length || !!replyTo || pending || listening || voicePrompt}
+              occupied={!!text || !!files.length || !!missing || !!replyTo || pending || listening || voicePrompt}
               apply={(saved, quiet) => {
-                place(inBox(saved))
+                // A message short of a file can't go as it is. It goes back in the box.
+                if (saved.missing && saved.next !== undefined) {
+                  const text = [saved.text, saved.next].filter(Boolean).join('\n')
+                  const back = { ...saved, text, next: undefined, outgoing: undefined }
+                  drafts.update(thread.id, back)
+                  place(back)
+                } else place(inBox(saved))
                 redraw()
                 setError('')
                 // A draft put back on arrival must not pull focus or a keyboard.
@@ -4252,6 +4270,21 @@ function ChatView({
                 e.target.value = ''
               }}
             />
+            {missing && (
+              <div className="missing-files" role="status">
+                {missing.map((gone, i) => (
+                  <span key={i}>
+                    Choose <b>{gone.name}</b> ({fileSize(gone.size)}) again. It was too big to save in the draft.
+                  </span>
+                ))}
+                <button type="button" className="pill" onClick={() => pickFiles()}>
+                  Choose file
+                </button>
+                <button type="button" className="pill" onClick={() => setMissing(undefined)}>
+                  Send without {missing.length > 1 ? 'them' : 'it'}
+                </button>
+              </div>
+            )}
             {!!files.length && (
               <PendingFiles
                 files={files}
@@ -4269,7 +4302,7 @@ function ChatView({
                   listening || voicePrompt || openingDrafts || unconfirmedSend
                     ? undefined
                     : () => {
-                        readDocuments(files.map(({ file }) => file))
+                        readDocuments(files.map(({ file }) => file).filter((f) => f.size <= smallFile))
                         setTool('document')
                       }
                 }

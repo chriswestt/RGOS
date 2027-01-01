@@ -2,7 +2,7 @@
 // exists only in memory on the device. The hosted owner gets the same one after
 // a restart. A paired phone gets a new key each time.
 import { models, request } from './client'
-import { fileIssue } from './attachment-limits'
+import { bigFile, fileIssue } from './attachment-limits'
 import type { Draft } from './chat'
 import type { PendingFile } from './media'
 
@@ -21,6 +21,8 @@ export type Slot = {
 type RecordRow = Slot & Locked
 type FileInfo = { key: string; name: string; type: string; size: number; lastModified: number }
 type Serialized = Omit<Draft, 'files' | 'sending' | 'error'> & { files: FileInfo[] }
+// A saved file is held whole while it is locked, and all drafts share 256 MiB.
+const keptMost = 250 * 1024 ** 2
 const utf8 = new TextEncoder()
 const identity = () => crypto.randomUUID()
 const mib = 1024 ** 2
@@ -221,7 +223,18 @@ export async function storeDraft(
   active: () => boolean,
   revision: string = identity(),
 ) {
-  const uploads = draft.files || []
+  // Big files stay out. The copy names them, to be chosen again.
+  const uploads: PendingFile[] = []
+  const missing = [...(draft.missing || [])]
+  let kept = 0
+  for (const item of draft.files || []) {
+    const { name, size } = item.file
+    if (size > bigFile || kept + size > keptMost) missing.push({ name, size })
+    else {
+      kept += size
+      uploads.push(item)
+    }
+  }
   check(!prior || (prior.scope === vault.scope && prior.thread === thread))
   const files = uploads.map(({ key, file }) => ({
     key,
@@ -242,7 +255,16 @@ export async function storeDraft(
     files,
     outgoing: draft.outgoing,
     next: draft.next || undefined,
+    missing: missing.length ? missing : undefined,
   }
+  // Its photo receipt names every file, so it can't stand without them.
+  if (missing.length && contents.outgoing)
+    contents.outgoing = {
+      ...contents.outgoing,
+      imageDigest: undefined,
+      imageDigests: undefined,
+      imageProvider: undefined,
+    }
   checkOutgoing(contents)
   const text = utf8.encode(JSON.stringify(contents))
   const next: Slot = {
@@ -373,6 +395,13 @@ export async function restoreDraft(
   checkFiles(input.files)
   check(input.files.length === row.parts.length)
   checkOutgoing(input)
+  const { missing } = input
+  check(
+    missing === undefined ||
+      (Array.isArray(missing) &&
+        missing.length <= 100 &&
+        missing.every((f) => typeof f?.name === 'string' && Number.isSafeInteger(f.size))),
+  )
   const files: PendingFile[] = []
   for (const [index, meta] of input.files.entries()) {
     check(active(), 'Your draft changed. Reopen the saved copy.')
@@ -399,5 +428,6 @@ export async function restoreDraft(
     files,
     outgoing: input.outgoing,
     next: next || undefined,
+    missing,
   }
 }
