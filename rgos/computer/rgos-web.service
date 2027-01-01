@@ -1,0 +1,53 @@
+[Unit]
+Description=RGOS bot browser
+Requires=rgos-web.socket
+After=local-fs.target network.target rgos-web.socket
+
+[Service]
+User=rgos-web
+Group=rgos-web
+WorkingDirectory=/opt/rgos/web
+ExecStart=/opt/rgos/node/bin/node /opt/rgos/web/web.mjs
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/rgos/web/browsers
+Environment=HOME=/var/lib/rgos-web
+# The profile holds the sign-ins. No other user can read it.
+StateDirectory=rgos-web
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=2
+# 78: pages could reach services on this server. Stay down until that is fixed.
+RestartPreventExitStatus=78
+MemoryMax=2G
+TasksMax=512
+CPUWeight=50
+# A page that runs out of memory must not take the whole browser down.
+OOMPolicy=continue
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# No RestrictNamespaces or MemoryDenyWriteExecute: Chromium's sandbox and JavaScript need both.
+# Pages reach the public internet and nothing on this server or a private network, whatever
+# address a redirect or a name points at. Name lookups go through the local resolver.
+# install-web.sh adds this server's own public addresses in a drop-in.
+IPAddressDeny=localhost link-local multicast
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 198.18.0.0/15
+IPAddressDeny=fc00::/7 fec0::/10 64:ff9b::/96
+IPAddressAllow=127.0.0.53 127.0.0.54
+InaccessiblePaths=-/var/lib/rgos-owner -/var/lib/rgos-computer -/etc/rgos -/var/backups -/run/credentials -/root
+InaccessiblePaths=-/run/rgos-computer -/run/rgos-browser
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

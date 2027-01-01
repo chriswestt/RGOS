@@ -1,0 +1,1149 @@
+// The bots' browser: one Chromium that stays signed in, served on a unix socket by its own unix
+// user. Bot commands run as another user, so they can neither read the profile nor connect here.
+// Node built-ins and a pinned playwright-core.
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { createServer } from 'node:http'
+import { BlockList, connect, createServer as createNetServer, isIP } from 'node:net'
+import { networkInterfaces, userInfo } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const MB = 1024 * 1024
+const MAX_FILE = 25 * MB
+const TEXT_SLICE = 12_000
+const TEXT_ALL = 120_000
+const ITEM_SLICE = 150
+const ITEM_ALL = 1500
+const LABEL = 100
+
+const STALE = 'The page changed. Look again.'
+const NO_PAGE = 'No page is open. Open one first.'
+const REFUSED = 'That address is not allowed: only public web pages can be opened.'
+const CANCELLED = 'The request was cancelled.'
+
+class Refuse extends Error {
+  constructor(message, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+// ---- Addresses ----
+
+const blocked = new BlockList()
+for (const [address, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+])
+  blocked.addSubnet(address, bits)
+// IPv4 written inside IPv6 (::ffff:x) is judged by the IPv4 rules above.
+for (const [address, bits] of [
+  ['::', 96], ['64:ff9b::', 96], ['100::', 64], ['2001:db8::', 32], ['2002::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+])
+  blocked.addSubnet(address, bits, 'ipv6')
+
+export function publicAddress(address) {
+  const family = isIP(address)
+  if (!family || blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')) return false
+  // This server's own addresses, public ones included.
+  return !Object.values(networkInterfaces()).flat().some((item) => item?.address === address)
+}
+
+const resolveAll = async (host) => (await dnsLookup(host, { all: true })).map((entry) => entry.address)
+
+// `exempt` holds host:port pairs that skip the rules, for the local test server only.
+export function addressGate({ lookup = resolveAll, exempt = [] } = {}) {
+  const cache = new Map()
+  async function hostAllowed(host) {
+    if (isIP(host)) return publicAddress(host)
+    if (!host.includes('.') || /(^|\.)(localhost|local|internal|lan|home|home\.arpa)$/.test(host)) return false
+    const found = await lookup(host)
+    return found.length > 0 && found.every(publicAddress)
+  }
+  return async function allowed(raw) {
+    let url
+    try {
+      url = new URL(raw)
+    } catch {
+      return false
+    }
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) || url.username || url.password) return false
+    if (exempt.includes(url.host)) return true
+    const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+    const held = cache.get(host)
+    if (held && held.until > Date.now()) return held.ok
+    let ok
+    try {
+      ok = await hostAllowed(host)
+    } catch {
+      return false // A name that cannot be looked up is not kept: it may work next time.
+    }
+    if (cache.size > 2000) cache.clear()
+    cache.set(host, { ok, until: Date.now() + 30_000 })
+    return ok
+  }
+}
+
+// ---- Keys on a page ----
+
+const KNOWN_KEY = new RegExp(
+  [
+    '-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)',
+    '(?<![A-Za-z0-9])(?:' +
+      [
+        '(?:sk|pk|rk)[-_](?:(?:live|test|proj|ant|or)[-_])?[A-Za-z0-9_-]{16,}',
+        'gh[pousr]_[A-Za-z0-9]{20,}',
+        'github_pat_[A-Za-z0-9_]{20,}',
+        'glpat-[A-Za-z0-9_-]{16,}',
+        'xox[abposr]-[A-Za-z0-9-]{10,}',
+        '(?:AKIA|ASIA)[0-9A-Z]{16}',
+        'AIza[0-9A-Za-z_-]{30,}',
+        'ya29\\.[0-9A-Za-z_-]{20,}',
+        'eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}',
+        'SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}',
+        '(?:whsec|shpat|shpss|hf|npm|gsk|re|figd|sntrys)_[A-Za-z0-9_=-]{16,}',
+        'xai-[A-Za-z0-9]{20,}',
+      ].join('|') +
+      ')',
+  ].join('|'),
+  'g',
+)
+
+// A long jumble of letters and digits that is not an id from an address or a readable slug.
+function jumble(token) {
+  if (!/[A-Za-z]/.test(token) || !/\d/.test(token)) return false
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false
+  const parts = token.split(/[-_]/)
+  if (parts.length >= 3 && parts.every((part) => part.length <= 12 && /^([a-z]*|[A-Z][a-z]*|\d*)$/.test(part)))
+    return false
+  return token.length >= 32 || (/[a-z]/.test(token) && /[A-Z]/.test(token))
+}
+
+// Where the keys are in a piece of text: [start, end] pairs in order, never overlapping.
+export function findKeys(text, { known = false } = {}) {
+  const found = []
+  const add = (match) => found.push([match.index, match.index + match[0].length])
+  for (const match of text.matchAll(KNOWN_KEY)) add(match)
+  if (!known) {
+    for (const match of text.matchAll(/(?<![A-Za-z0-9_+=\/-])[A-Za-z0-9_+=-]{24,}/g)) if (jumble(match[0])) add(match)
+    // The shape of a secret with slashes in it, such as an AWS one.
+    for (const match of text.matchAll(/(?<![A-Za-z0-9\/+=.:_-])[A-Za-z0-9\/+]{40}(?![A-Za-z0-9\/+=_-])/g))
+      if (match[0].includes('/') && /[a-z]/.test(match[0]) && /[A-Z]/.test(match[0]) && /\d/.test(match[0])) add(match)
+  }
+  found.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged = []
+  for (const [start, end] of found) {
+    const last = merged.at(-1)
+    if (last && start < last[1]) last[1] = Math.max(last[1], end)
+    else merged.push([start, end])
+  }
+  return merged
+}
+
+function maskKeys(text, label, options) {
+  let out = ''
+  let at = 0
+  for (const [start, end] of findKeys(text, options)) {
+    out += text.slice(at, start) + label(text.slice(start, end))
+    at = end
+  }
+  return out + text.slice(at)
+}
+
+// Cut only between words, so a saved value is never left half shown.
+function clip(text, max = LABEL) {
+  if (text.length <= max) return text
+  const cut = text.slice(0, max + 1).search(/\s\S*$/)
+  return cut > 0 ? text.slice(0, cut).trimEnd() + '…' : '…'
+}
+
+function slices(text, size) {
+  const out = []
+  let rest = text
+  while (rest.length > size) {
+    const cut = rest.slice(0, size + 1).search(/\s\S*$/)
+    const at = cut > size / 2 ? cut : size
+    out.push(rest.slice(0, at))
+    rest = rest.slice(at).replace(/^\s+/, '')
+  }
+  out.push(rest)
+  return out
+}
+
+// ---- Code that runs inside the page ----
+
+// Sent to the page as source, so it uses nothing from this file.
+function inPage(first, second) {
+  const [target, options] = second === undefined ? [null, first] : [first, second]
+  const SECRET = Symbol.for('rgos.secret')
+  const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 2000)
+  const parentOf = (el) => el.parentElement ?? el.getRootNode()?.host ?? null
+  const type = (el) => (el.getAttribute('type') || '').toLowerCase()
+  const isButtonInput = (el) => el.tagName === 'INPUT' && ['submit', 'button', 'reset', 'image'].includes(type(el))
+
+  // The words of an element, leaving out what sits inside form controls.
+  const words = (node) => {
+    let out = ''
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) out += child.data
+      else if (child.nodeType === 1 && !['SELECT', 'TEXTAREA', 'INPUT', 'SCRIPT', 'STYLE'].includes(child.tagName))
+        out += ' ' + (child.tagName === 'IMG' ? child.alt : words(child)) + ' '
+      if (out.length > 4000) break
+    }
+    return out
+  }
+
+  const roleOf = (el) => {
+    const tag = el.tagName
+    if (tag === 'INPUT') {
+      const kind = type(el)
+      if (isButtonInput(el)) return 'button'
+      return { checkbox: 'checkbox', radio: 'radio', range: 'slider', file: 'file', password: 'password' }[kind] ?? 'textbox'
+    }
+    if (tag === 'TEXTAREA') return 'textbox'
+    if (tag === 'SELECT') return 'list'
+    const given = el.getAttribute('role')
+    if (given) return given.split(' ')[0]
+    if (tag === 'A') return 'link'
+    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button'
+    if (tag === 'LABEL' && el.control) return roleOf(el.control)
+    if (el.isContentEditable) return 'textbox'
+    return 'clickable'
+  }
+
+  const nameOf = (el) => {
+    const root = el.getRootNode()
+    const by = (el.getAttribute('aria-labelledby') || '')
+      .split(/\s+/)
+      .map((id) => id && root.getElementById?.(id))
+      .filter(Boolean)
+      .map(words)
+      .join(' ')
+    let name = clean(by) || clean(el.getAttribute('aria-label'))
+    if (name) return name
+    const field = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable
+    if (el.labels?.length) name = clean(Array.from(el.labels, words).join(' '))
+    if (!name && isButtonInput(el)) name = clean(el.value || el.getAttribute('alt') || (type(el) === 'submit' ? 'Submit' : ''))
+    if (!name && !field) name = clean(words(el))
+    if (!name && el.tagName === 'LABEL' && el.control) name = clean(el.control.getAttribute('aria-label'))
+    return (
+      name ||
+      clean(el.getAttribute('placeholder')) ||
+      clean(el.getAttribute('title')) ||
+      clean(el.querySelector?.('img[alt], svg title')?.getAttribute?.('alt') ?? el.querySelector?.('svg title')?.textContent) ||
+      clean(el.getAttribute('name'))
+    )
+  }
+
+  const secretField = (el) =>
+    !!el[SECRET] ||
+    type(el) === 'password' ||
+    /password|cc-number|cc-csc|one-time-code/i.test(el.getAttribute('autocomplete') || '') ||
+    /passw|secret|cvv|cvc/i.test((el.getAttribute('name') || '') + ' ' + (el.id || ''))
+
+  const describe = (el) => {
+    const item = { role: roleOf(el), name: nameOf(el) }
+    const control = el.tagName === 'LABEL' ? el.control : el
+    if (control && (control.type === 'checkbox' || control.type === 'radio')) item.checked = control.checked
+    else if (control?.getAttribute('aria-checked') === 'true') item.checked = true
+    if (control && (control.disabled || control.getAttribute('aria-disabled') === 'true')) item.disabled = true
+    if (el.tagName === 'SELECT') {
+      item.value = clean(el.selectedOptions[0]?.label)
+      item.options = Array.from(el.options).slice(0, 20).map((option) => clean(option.label))
+    } else if (item.role === 'textbox' && !secretField(el)) {
+      item.value = clean(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value : el.innerText)
+    }
+    return item
+  }
+
+  const visible = (el) => {
+    if (!el.checkVisibility({ visibilityProperty: true })) return false
+    const box = el.getBoundingClientRect()
+    return box.width > 1 && box.height > 1
+  }
+
+  const PRESSABLE =
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],' +
+    '[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],' +
+    '[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true],[onclick]'
+
+  const interactive = (el) => {
+    // A file box is often hidden behind a styled button and can still be filled.
+    if (el.tagName === 'INPUT' && type(el) === 'file') return true
+    if (el.tagName === 'LABEL') return !!el.control && !visible(el.control) && el.control.type !== 'file' && visible(el)
+    if (!visible(el)) return false
+    if (el.matches(PRESSABLE)) return true
+    if (getComputedStyle(el).cursor !== 'pointer') return false
+    const parent = parentOf(el)
+    if (parent && getComputedStyle(parent).cursor === 'pointer') return false
+    return !el.closest(PRESSABLE + ',label') && !el.querySelector(PRESSABLE) && !!clean(words(el))
+  }
+
+  // The text of an element that may hold a key, for the service to judge.
+  const holding = (el) => {
+    const typed = options.typed ?? []
+    const worth = (text) => /[A-Za-z0-9_+\/=.-]{20}|PRIVATE KEY/.test(text) || typed.some((value) => text.includes(value))
+    let text = ''
+    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !isButtonInput(el))) {
+      if (type(el) === 'password' || type(el) === 'file') return ''
+      if (el[SECRET]) return ''
+      text = String(el.value)
+    } else if (['CODE', 'PRE', 'SAMP', 'KBD', 'TD'].includes(el.tagName)) text = el.textContent
+    else
+      text = Array.from(el.childNodes)
+        .filter((child) => child.nodeType === 3)
+        .map((child) => child.data)
+        .join(' ')
+    text = text.trim().slice(0, 8000)
+    return worth(text) ? text : ''
+  }
+
+  const signature = (el) => {
+    const { role, name } = describe(el)
+    return JSON.stringify([role, name, holding(el)])
+  }
+
+  if (options.mode === 'collect') {
+    const rows = []
+    const found = []
+    const walk = (node) => {
+      for (const el of node.children) {
+        if (rows.length >= options.max || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD'].includes(el.tagName)) continue
+        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+          if (visible(el)) rows.push({ frame: true, i: found.push(el) - 1 })
+          continue
+        }
+        const item = interactive(el)
+        const holds = el.tagName !== 'OPTION' && (item || visible(el)) ? holding(el) : ''
+        if (item || holds)
+          rows.push({ i: found.push(el) - 1, item, holds, signature: signature(el), ...describe(el) })
+        if (el.shadowRoot) walk(el.shadowRoot)
+        walk(el)
+      }
+    }
+    if (document.documentElement) walk(document.documentElement)
+    return { rows, found }
+  }
+
+  if (options.mode === 'signature') return target.isConnected ? signature(target) : null
+
+  if (options.mode === 'read') {
+    const field = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+    return { field, text: String(field ? target.value : target.innerText ?? target.textContent).trim().slice(0, 20_000) }
+  }
+
+  if (options.mode === 'focused') {
+    let el = document.activeElement
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement
+    return el
+  }
+
+  if (options.mode === 'remember') return void (target[SECRET] = true)
+
+  if (options.mode === 'hide') {
+    target.dataset.rgosHidden = target.getAttribute('style') ?? '\u0000'
+    target.style.setProperty('filter', 'blur(9px)', 'important')
+    target.style.setProperty('-webkit-text-security', 'disc', 'important')
+    return
+  }
+  if (options.mode === 'unhide') {
+    const before = target.dataset.rgosHidden
+    if (before === '\u0000') target.removeAttribute('style')
+    else target.setAttribute('style', before)
+    delete target.dataset.rgosHidden
+    return
+  }
+
+  // 'about': what a click on this element, or this key, would press.
+  let el = target
+  if (!el || el === document.body || el === document.documentElement) el = null
+  const formOf = (node) => node?.form ?? node?.closest('form') ?? null
+  const submitOf = (form) =>
+    form &&
+    Array.from(form.getRootNode().querySelectorAll('button,input[type=submit],input[type=image]')).find(
+      (button) => formOf(button) === form && !button.disabled && (button.tagName === 'INPUT' || button.type === 'submit'),
+    )
+  let pressed = el?.closest('button,a[href],[role=button],input,select,textarea,summary,label,[onclick]') ?? el
+  if (options.key === 'enter' && pressed?.tagName === 'INPUT' && !isButtonInput(pressed) && type(pressed) !== 'file')
+    pressed = submitOf(formOf(pressed)) ?? pressed
+  const form = formOf(pressed)
+  const submit = submitOf(form)
+
+  const money = /(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP|CHF|CAD|AUD)\b|(?:USD|EUR|GBP|CHF|CAD|AUD)\s?\d[\d,.]*)/
+  const totalWords = /\b(total|amount due|due today|due now|you pay|you'll pay|to pay)\b/i
+  const totalIn = (node) => {
+    const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
+    for (let at = lines.length - 1; at >= 0; at--) {
+      if (!totalWords.test(lines[at])) continue
+      if (money.test(lines[at])) return lines[at].slice(0, 120)
+      if (money.test(lines[at + 1] ?? '')) return (lines[at] + ' ' + lines[at + 1]).slice(0, 120)
+    }
+    return ''
+  }
+  let total = ''
+  for (let node = pressed ?? document.body; node && !total; node = parentOf(node)) total = totalIn(node)
+
+  return {
+    label: pressed ? nameOf(pressed) : '',
+    role: pressed ? roleOf(pressed) : '',
+    form: submit ? nameOf(submit) : '',
+    total,
+  }
+}
+
+// ---- The browser ----
+
+const MIME = {
+  csv: 'text/csv', txt: 'text/plain', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg',
+  jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', json: 'application/json',
+  zip: 'application/zip', mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+
+export function createWeb({
+  chromium, profile, downloads, launch = {}, gate = addressGate(),
+  maxTabs = 4, idleMs = 30 * 60_000, actionMs = 10_000, loadMs = 30_000, callMs = 70_000, downloadMs = 120_000,
+} = {}) {
+  const tabs = new Map() // bot id → its tab, kept after the tab closes so refs are never numbered twice
+  const typed = new Set() // secret values typed since start; never shown again
+  let browser // a promise of the browser context while it runs
+  let started // the last one started, to tell a crash from a close
+  let live // the context itself, once it has started
+  let closing = Promise.resolve()
+  let used = 0
+
+  const isOpen = (tab) => tab.pages.length > 0 || tab.opening
+  const current = (tab) => tab.pages.at(-1)
+  const tabOf = (page) => [...tabs.values()].find((tab) => tab.pages.includes(page))
+
+  // Every spelling of a typed secret, longest first.
+  function hide(text) {
+    if (typeof text !== 'string' || !text) return ''
+    const forms = []
+    for (const value of typed) {
+      forms.push(value, value.replace(/\s+/g, ' ').trim(), JSON.stringify(value).slice(1, -1))
+      try {
+        forms.push(encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2))
+      } catch {}
+    }
+    for (const form of forms.sort((a, b) => b.length - a.length))
+      if (form.length >= 4) text = text.replaceAll(form, '[the saved value]')
+    return text
+  }
+  // Chromium forgets sign-ins without an end date when it closes, so they are kept beside the profile.
+  const sessionFile = join(profile, 'rgos-session.json')
+  async function keepSignIns(context) {
+    try {
+      const cookies = (await context.cookies()).filter((cookie) => cookie.expires === -1)
+      writeFileSync(sessionFile, JSON.stringify(cookies), { mode: 0o600 })
+    } catch {} // The browser is going away. What was kept before stays.
+  }
+  const address = (url) => maskKeys(hide(url), () => '[a key]', { known: true })
+
+  async function startBrowser() {
+    await closing
+    rmSync(downloads, { recursive: true, force: true })
+    mkdirSync(downloads, { recursive: true, mode: 0o700 })
+    mkdirSync(profile, { recursive: true, mode: 0o700 })
+    const context = await chromium.launchPersistentContext(profile, {
+      headless: true,
+      // Without this Playwright starts Chromium with --no-sandbox.
+      chromiumSandbox: true,
+      acceptDownloads: true,
+      downloadsPath: downloads,
+      viewport: { width: 1280, height: 900 },
+      // A service worker would fetch addresses that are never checked.
+      serviceWorkers: 'block',
+      timeout: 30_000,
+      ...launch,
+    })
+    context.setDefaultTimeout(actionMs)
+    context.setDefaultNavigationTimeout(loadMs)
+    try {
+      await context.addCookies(JSON.parse(readFileSync(sessionFile, 'utf8')))
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Earlier sign-ins could not be restored.', error.name)
+    }
+    await context.route('**/*', async (route) => {
+      const request = route.request()
+      const url = request.url()
+      try {
+        if (/^(data|blob|about):/i.test(url) || (await gate(url))) return await route.continue()
+        const page = request.frame()?.page()
+        const tab = page && tabOf(page)
+        // A refused picture or inner frame is just missing. A refused page is said out loud.
+        if (tab && request.isNavigationRequest() && request.frame() === page.mainFrame()) tab.refused = true
+        await route.abort('blockedbyclient')
+      } catch {} // The page closed while its request was being judged.
+    })
+    // Redirects are not offered to the route above, so they are judged as they happen.
+    context.on('request', (request) => {
+      let page
+      try {
+        page = request.frame().page()
+      } catch {
+        return
+      }
+      const tab = tabOf(page)
+      if (!tab) return
+      if (request.isNavigationRequest()) tab.loading.add(request)
+      // A redirected page or inner frame could be read, so the whole page is dropped.
+      if (!request.redirectedFrom() || !request.isNavigationRequest()) return
+      const judged = gate(request.url()).then((ok) => {
+        if (ok) return
+        tab.refused = true
+        return page.goto('about:blank').catch(() => {})
+      })
+      // Nothing of the page is read until this is settled.
+      tab.judging.push(judged)
+    })
+    const settled = (request) => {
+      for (const tab of tabs.values()) tab.loading.delete(request)
+    }
+    context.on('requestfinished', settled)
+    context.on('requestfailed', settled)
+    live = context
+    context.once('close', () => {
+      if (live === context) live = undefined
+      // Only a browser that ended by itself: closeBrowser has already let go of it.
+      if (browser !== started) return
+      browser = undefined
+      for (const tab of tabs.values()) forget(tab)
+    })
+    return context
+  }
+
+  function context() {
+    if (browser) return browser
+    started = startBrowser().catch((error) => {
+      if (browser === started) browser = undefined
+      console.error('Chromium could not start.', String(error?.message).split('\n').slice(0, 3).join(' '))
+      throw new Refuse('The browser could not start on the server.', 503)
+    })
+    browser = started
+    return browser
+  }
+
+  async function closeBrowser() {
+    const running = browser
+    if (!running) return
+    browser = undefined
+    live = undefined
+    closing = running
+      .then(async (context) => {
+        await keepSignIns(context)
+        await context.close()
+      })
+      .catch(() => {})
+    await closing
+  }
+
+  function forget(tab) {
+    clearTimeout(tab.idle)
+    tab.pages = []
+    tab.snapshot = null
+    tab.refused = false
+    tab.judging = []
+    tab.loading.clear()
+  }
+
+  async function drop(tab) {
+    const pages = tab.pages
+    forget(tab)
+    await Promise.all(pages.map((page) => page.close().catch(() => {})))
+    if (![...tabs.values()].some(isOpen)) await closeBrowser()
+  }
+
+  function attach(tab, page) {
+    tab.pages.push(page)
+    tab.snapshot = null
+    // A handful of popups at most.
+    if (tab.pages.length > 4) tab.pages.splice(1, 1)[0].close().catch(() => {})
+    page.on('popup', (popup) => attach(tab, popup))
+    page.on('close', () => {
+      const at = tab.pages.indexOf(page)
+      if (at < 0) return
+      if (at === tab.pages.length - 1) tab.snapshot = null
+      tab.pages.splice(at, 1)
+    })
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame() && page === current(tab) && tab.snapshot) tab.snapshot.stale = true
+    })
+    page.on('dialog', (dialog) => {
+      const message = hide(dialog.message())
+      // Yes to anything but a question about money: that press was not checked.
+      const money = /[$€£]\s?\d|\b(buy|pay|purchase|order|subscri\w*|charge[ds]?|upgrade|billed?)\b/i.test(message)
+      const yes = dialog.type() === 'beforeunload' || !money
+      if (message) tab.notices.push(`The page asked: "${clip(message, 200)}" (answered ${yes ? 'OK' : 'Cancel'})`)
+      ;(yes ? dialog.accept() : dialog.dismiss()).catch(() => {})
+    })
+    page.on('download', (download) => {
+      if (tab.wantsDownload) return tab.wantsDownload(download)
+      tab.notices.push('A file download was not kept. Use the download move to get a file.')
+      download.cancel().catch(() => {})
+    })
+  }
+
+  async function makeRoom(tab) {
+    const others = [...tabs.values()].filter((other) => other !== tab && isOpen(other))
+    if (others.length < maxTabs) return
+    const idle = others.filter((other) => !other.busy && !other.opening).sort((a, b) => a.used - b.used)[0]
+    if (!idle) throw new Refuse('The browser is busy with four other bots. Try again shortly.', 429)
+    const pages = idle.pages
+    forget(idle)
+    await Promise.all(pages.map((page) => page.close().catch(() => {})))
+  }
+
+  async function ensurePage(tab) {
+    if (current(tab)) return current(tab)
+    const room = makeRoom(tab) // Chooses before this tab counts, and before anything can run between.
+    tab.opening = true
+    try {
+      await room
+      const page = await (await context()).newPage()
+      attach(tab, page)
+      return page
+    } finally {
+      tab.opening = false
+    }
+  }
+
+  // Calls for one bot run one after another.
+  function queued(bot, signal, ms, work) {
+    if (typeof bot !== 'string' || !bot || bot.length > 200) throw new Refuse('Say which bot this is.')
+    let tab = tabs.get(bot)
+    if (!tab)
+      tabs.set(bot, (tab = { pages: [], chain: Promise.resolve(), busy: 0, used: 0, counter: 0, notices: [], judging: [], loading: new Set() }))
+    tab.busy++
+    clearTimeout(tab.idle)
+    const result = tab.chain.then(async () => {
+      if (signal?.aborted) throw new Refuse(CANCELLED)
+      clearTimeout(tab.idle)
+      let timer
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Refuse('The browser took too long, so the tab was closed. Open the page again.', 504))
+          drop(tab).catch(() => {})
+        }, ms)
+      })
+      try {
+        return await Promise.race([work(tab), late])
+      } finally {
+        clearTimeout(timer)
+        // After every call too, so a restart or a crash loses no sign-in.
+        if (live) await keepSignIns(live)
+      }
+    })
+    tab.chain = result
+      .catch(() => {})
+      .finally(() => {
+        tab.busy--
+        tab.used = ++used
+        clearTimeout(tab.idle)
+        if (!tab.busy && tab.pages.length) {
+          tab.idle = setTimeout(() => drop(tab).catch(() => {}), idleMs)
+          tab.idle.unref?.()
+        } else if (![...tabs.values()].some((other) => isOpen(other) || other.busy)) closeBrowser().catch(() => {})
+      })
+    return result
+  }
+
+  function opened(tab) {
+    const page = current(tab)
+    if (!page) throw new Refuse(NO_PAGE)
+    return page
+  }
+
+  async function settle(tab) {
+    await sleep(300)
+    const end = Date.now() + loadMs
+    while (tab.loading.size && Date.now() < end) await sleep(100)
+    const page = current(tab)
+    if (!page) return
+    await page.waitForLoadState('domcontentloaded', { timeout: loadMs }).catch(() => {})
+    await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {})
+  }
+
+  async function refusedCheck(tab) {
+    while (tab.judging.length) await tab.judging.shift()
+    if (!tab.refused) return
+    tab.refused = false
+    tab.snapshot = null
+    await current(tab)?.goto('about:blank').catch(() => {})
+    throw new Refuse(REFUSED, 403)
+  }
+
+  // Every element and text of one frame, with the frames inside it in their place.
+  async function collect(frame, out, depth) {
+    const handle = await frame.evaluateHandle(inPage, { mode: 'collect', max: ITEM_ALL * 2, typed: [...typed] })
+    const rows = await handle.evaluate((result) => result.rows)
+    const found = await handle.getProperty('found')
+    const elements = await found.getProperties()
+    const text = (await frame.evaluate(() => document.body?.innerText ?? '')).trim()
+    if (text) out.texts.push(depth ? '[inside a frame]\n' + text : text)
+    for (const row of rows) {
+      const element = elements.get(String(row.i))?.asElement()
+      if (!element) continue
+      if (!row.frame) {
+        out.rows.push({ ...row, element, frame })
+        continue
+      }
+      const inner = await element.contentFrame()
+      // A frame that goes away while it is read is left out.
+      if (inner && depth < 3 && ++out.frames <= 20) await collect(inner, out, depth + 1).catch(() => {})
+    }
+    await found.dispose()
+    await handle.dispose()
+  }
+
+  async function read(tab) {
+    const page = opened(tab)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const out = { rows: [], texts: [], frames: 0 }
+        await collect(page.mainFrame(), out, 0)
+        return { ...out, page, title: await page.title() }
+      } catch (error) {
+        // The page moved on while it was being read.
+        if (attempt >= 3 || page.isClosed()) throw error
+        await settle(tab)
+      }
+    }
+  }
+
+  async function snapshot(tab) {
+    const { rows, texts, page, title } = await read(tab)
+    const refs = new Map()
+    const keyRefs = new Map()
+    const items = []
+    const placeholder = (ref) => `[a key on the page: use save_key with ${ref}]`
+    const listed = rows.filter((row) => row.item || findKeys(hide(row.holds)).length).slice(0, ITEM_ALL)
+    for (const row of listed) {
+      row.ref = 'e' + ++tab.counter
+      refs.set(row.ref, { element: row.element, frame: row.frame, signature: row.signature })
+      const held = hide(row.holds)
+      for (const [start, end] of findKeys(held)) {
+        const key = held.slice(start, end)
+        if (!keyRefs.has(key)) keyRefs.set(key, row.ref)
+      }
+    }
+    const masked = (text) => {
+      let out = hide(text)
+      for (const [key, ref] of [...keyRefs].sort((a, b) => b[0].length - a[0].length))
+        out = out.replaceAll(key, placeholder(ref))
+      return maskKeys(out, () => '[a key on the page]')
+    }
+    const label = (text, ref) => {
+      const out = masked(text)
+      // A placeholder is never cut in half.
+      return out.includes('[a key on the page') ? out.replaceAll('[a key on the page]', placeholder(ref)).slice(0, 300) : clip(out)
+    }
+    for (const row of listed) {
+      if (!row.item) {
+        items.push(`[${row.ref}] text ${placeholder(row.ref)}`)
+        continue
+      }
+      let line = `[${row.ref}] ${row.role} "${label(row.name, row.ref)}"`
+      if (row.value) line += ` = "${label(row.value, row.ref)}"`
+      if (row.options) line += ` (options: ${row.options.map((option) => clip(masked(option), 40)).join(' | ')})`
+      if (row.checked) line += ' (checked)'
+      if (row.disabled) line += ' (disabled)'
+      items.push(line)
+    }
+    const notices = tab.notices.splice(0).map(masked)
+    const text = masked([...notices, ...texts].join('\n\n'))
+    const pieces = slices(slices(text, TEXT_ALL)[0], TEXT_SLICE)
+    tab.snapshot = { refs, items, pieces, at: 0, url: address(page.url()), title: clip(masked(title), 200), stale: false }
+    // Anything that moved while it was read makes these refs old.
+    if (page !== current(tab)) tab.snapshot.stale = true
+    return view(tab.snapshot)
+  }
+
+  function view(shot) {
+    const from = shot.at * ITEM_SLICE
+    return {
+      url: shot.url,
+      title: shot.title,
+      text: shot.pieces[shot.at] ?? '',
+      items: shot.items.slice(from, from + ITEM_SLICE),
+      more: shot.at + 1 < shot.pieces.length || from + ITEM_SLICE < shot.items.length,
+    }
+  }
+
+  async function element(tab, ref) {
+    opened(tab)
+    const name = String(ref ?? '').replace(/[[\]\s]/g, '')
+    const entry = !tab.snapshot?.stale && tab.snapshot?.refs.get(name)
+    if (!entry) throw new Refuse(STALE, 409)
+    // Gone, or relabelled since it was listed: what would be pressed is no longer what was named.
+    const now = await entry.element.evaluate(inPage, { mode: 'signature', typed: [...typed] }).catch(() => null)
+    if (now !== entry.signature) throw new Refuse(STALE, 409)
+    return entry
+  }
+
+  const call = (bot, signal, work) => queued(bot, signal, callMs, work)
+
+  function open(bot, url, signal) {
+    return call(bot, signal, async (tab) => {
+      let target = String(url ?? '').trim()
+      if (!/^[a-z][a-z0-9+.-]*:/i.test(target) || /^[^/]+\.[^/]+:\d+/.test(target)) target = 'https://' + target
+      if (!/^https?:\/\//i.test(target) || !(await gate(target))) throw new Refuse(REFUSED, 403)
+      const page = await ensurePage(tab)
+      tab.refused = false
+      tab.snapshot = null
+      if (signal?.aborted) throw new Refuse(CANCELLED)
+      try {
+        const response = await page.goto(target, { waitUntil: 'domcontentloaded' })
+        for (let request = response?.request(); request; request = request.redirectedFrom())
+          if (!(await gate(request.url()))) tab.refused = true
+      } catch (error) {
+        await refusedCheck(tab)
+        const message = String(error?.message)
+        if (/Download is starting/i.test(message))
+          throw new Refuse('That address is a file. Open the page that links to it and use the download move.')
+        if (error?.name !== 'TimeoutError') {
+          const code = /net::(ERR_[A-Z0-9_]+)/.exec(message)?.[1]
+          throw new Refuse('That page could not be opened' + (code ? ` (${code})` : '') + '. Check the address.')
+        }
+        tab.notices.push('The page is still loading. Look again in a moment.')
+      }
+      await settle(tab)
+      await refusedCheck(tab)
+      return snapshot(tab)
+    })
+  }
+
+  function look(bot, { more } = {}, signal) {
+    return call(bot, signal, async (tab) => {
+      opened(tab)
+      await refusedCheck(tab)
+      if (!more) return snapshot(tab)
+      const shot = tab.snapshot
+      if (!shot || shot.stale) throw new Refuse(STALE, 409)
+      if (!view(shot).more) throw new Refuse('There is no more of this page.')
+      shot.at++
+      return view(shot)
+    })
+  }
+
+  // The frame's own address, or the nearest one above it for a blank frame.
+  function frameUrl(frame) {
+    let at = frame
+    while (at && !/^https?:/i.test(at.url())) at = at.parentFrame()
+    return at?.url() ?? ''
+  }
+
+  function where(bot, { ref } = {}, signal) {
+    return call(bot, signal, async (tab) => ({ url: frameUrl((await element(tab, ref)).frame) }))
+  }
+
+  function about(bot, { ref, key } = {}, signal) {
+    return call(bot, signal, async (tab) => {
+      const page = opened(tab)
+      const pressing = key === undefined ? undefined : /enter$/i.test(String(key)) ? 'enter' : 'other'
+      let target = null
+      let frame = page.mainFrame()
+      if (ref !== undefined) ({ element: target, frame } = await element(tab, ref))
+      else if (pressing) {
+        // Follow the focus down through frames.
+        for (let depth = 0; depth < 5; depth++) {
+          const focused = (await frame.evaluateHandle(inPage, { mode: 'focused' })).asElement()
+          const inner = await focused?.contentFrame()
+          target = focused
+          if (!inner) break
+          frame = inner
+          target = null
+        }
+      } else throw new Refuse('Name a ref or a key.')
+      const found = target
+        ? await target.evaluate(inPage, { mode: 'about', key: pressing })
+        : await frame.evaluate(inPage, { mode: 'about' })
+      if (!found.total && frame !== page.mainFrame())
+        found.total = (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
+      const say = (text) => clip(maskKeys(hide(text), () => '[a key]'), 200)
+      return {
+        label: say(found.label),
+        role: found.role,
+        form: say(found.form),
+        url: address(page.url()),
+        total: say(found.total),
+      }
+    })
+  }
+
+  async function perform(tab, move, signal) {
+    const page = opened(tab)
+    const stop = () => {
+      if (signal?.aborted) throw new Refuse(CANCELLED)
+    }
+    const kind = move?.do
+    if (kind === 'press') {
+      const key = String(move.key ?? '')
+      stop()
+      try {
+        await page.keyboard.press(key === ' ' ? 'Space' : key)
+      } catch (error) {
+        if (/Unknown key/i.test(error.message)) throw new Refuse('There is no key by that name. Use Enter, Tab, Escape, ArrowDown and the like.')
+        throw error
+      }
+      return
+    }
+    if (!['click', 'type', 'choose', 'upload', 'download'].includes(kind)) throw new Refuse('There is no such move.')
+    const { element: target, frame } = await element(tab, move.ref)
+    stop()
+    if (kind === 'click') {
+      await target.click().catch(unclickable)
+    } else if (kind === 'type') {
+      const value = String(move.value ?? '')
+      if (move.secret) {
+        if (!value) throw new Refuse('That saved value is empty.')
+        const url = frameUrl(frame)
+        if (!move.origin || !url || new URL(url).origin !== move.origin) throw new Refuse(STALE, 409)
+        if (typed.size >= 200) typed.delete(typed.values().next().value)
+        typed.add(value)
+        await target.evaluate(inPage, { mode: 'remember' })
+      }
+      try {
+        await target.fill(value)
+      } catch {
+        // Never the error itself: it repeats what was being typed.
+        throw new Refuse('That could not be typed into. Look again and pick a text box.')
+      }
+      if (move.submit) {
+        stop()
+        await target.press('Enter')
+      }
+    } else if (kind === 'choose') {
+      if ((await target.evaluate((el) => el.tagName)) !== 'SELECT')
+        throw new Refuse('That is not a drop-down list. Click it and pick from what appears.')
+      const option = String(move.option ?? '')
+      const value = await target.evaluate((el, wanted) => {
+        const fold = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase()
+        const options = Array.from(el.options)
+        return (options.find((o) => fold(o.label) === fold(wanted)) ?? options.find((o) => o.value === wanted))?.value ?? null
+      }, option)
+      if (value === null) throw new Refuse('That list has no such choice. Look again for the choices.')
+      await target.selectOption({ value })
+    } else if (kind === 'upload') {
+      const name = String(move.name || 'file').split('/').pop()
+      const file = {
+        name,
+        mimeType: MIME[name.split('.').pop().toLowerCase()] ?? 'application/octet-stream',
+        buffer: Buffer.from(String(move.base64 ?? ''), 'base64'),
+      }
+      if (file.buffer.length > MAX_FILE) throw new Refuse('That file is over 25 MB.')
+      if (await target.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file')) await target.setInputFiles(file)
+      else {
+        const chooser = page.waitForEvent('filechooser', { timeout: actionMs }).catch(() => null)
+        await target.click().catch(unclickable)
+        const found = await chooser
+        if (!found) throw new Refuse('Clicking that did not ask for a file. Look again.')
+        await found.setFiles(file)
+      }
+    } else return download(tab, target)
+  }
+
+  function unclickable(error) {
+    if (error?.name !== 'TimeoutError') throw error
+    throw new Refuse('That could not be clicked. It may be disabled or covered by something. Look again.')
+  }
+
+  async function download(tab, target) {
+    const { promise, resolve } = Promise.withResolvers()
+    tab.wantsDownload = resolve
+    let timer
+    try {
+      await target.click().catch(unclickable)
+      const file = await Promise.race([
+        promise,
+        new Promise((done) => (timer = setTimeout(done, loadMs))),
+      ])
+      if (!file) throw new Refuse('Clicking that did not download a file. Look again.')
+      const path = await file.path().catch(() => {
+        throw new Refuse('The download failed. Try again.')
+      })
+      try {
+        if (statSync(path).size > MAX_FILE) throw new Refuse('That download is over 25 MB.')
+        return { name: file.suggestedFilename(), base64: readFileSync(path).toString('base64') }
+      } finally {
+        await file.delete().catch(() => {})
+      }
+    } finally {
+      clearTimeout(timer)
+      tab.wantsDownload = undefined
+    }
+  }
+
+  function act(bot, move, signal) {
+    return queued(bot, signal, move?.do === 'download' ? downloadMs : callMs, async (tab) => {
+      await refusedCheck(tab)
+      const file = await perform(tab, move, signal)
+      await settle(tab)
+      await refusedCheck(tab)
+      const page = await snapshot(tab)
+      return file ? { ...page, file } : page
+    })
+  }
+
+  // A picture is read by the model, so keys and typed values are blurred while it is taken.
+  function shot(bot, signal) {
+    return call(bot, signal, async (tab) => {
+      await refusedCheck(tab)
+      const { rows, page } = await read(tab)
+      const secret = rows.filter((row) => row.holds && (findKeys(row.holds).length || hide(row.holds) !== row.holds))
+      try {
+        for (const row of secret) await row.element.evaluate(inPage, { mode: 'hide' })
+        return { base64: (await page.screenshot({ type: 'png' })).toString('base64') }
+      } finally {
+        for (const row of secret) await row.element.evaluate(inPage, { mode: 'unhide' }).catch(() => {})
+      }
+    })
+  }
+
+  // The one way a key leaves the page: to the app, which saves it. Never to a model.
+  function key(bot, { ref } = {}, signal) {
+    return call(bot, signal, async (tab) => {
+      const entry = await element(tab, ref)
+      const { field, text } = await entry.element.evaluate(inPage, { mode: 'read' })
+      const keys = findKeys(text)
+      if (keys.length === 1) return { value: text.slice(...keys[0]) }
+      if (!keys.length && text && (field || !/\s/.test(text))) return { value: text }
+      throw new Refuse('That has no single key on it. Look again and name the one that shows the key.')
+    })
+  }
+
+  // With start, proves Chromium and its sandbox work.
+  async function health({ start } = {}) {
+    if (start) {
+      const running = await context()
+      const page = await running.newPage()
+      await page.close()
+      if (![...tabs.values()].some((tab) => isOpen(tab) || tab.busy)) await closeBrowser()
+    }
+    return { ok: true, tabs: [...tabs.values()].filter(isOpen).length }
+  }
+
+  async function close() {
+    for (const tab of tabs.values()) forget(tab)
+    await closeBrowser()
+  }
+
+  return { open, look, where, about, act, shot, key, health, close }
+}
+
+// ---- The socket ----
+
+const routes = {
+  '/open': (web, body, signal) => web.open(body.bot, body.url, signal),
+  '/look': (web, body, signal) => web.look(body.bot, body, signal),
+  '/where': (web, body, signal) => web.where(body.bot, body, signal),
+  '/about': (web, body, signal) => web.about(body.bot, body, signal),
+  '/act': (web, body, signal) => web.act(body.bot, body.move, signal),
+  '/shot': (web, body, signal) => web.shot(body.bot, signal),
+  '/key': (web, body, signal) => web.key(body.bot, body, signal),
+  '/health': (web, body) => web.health(body),
+}
+// An upload of 25 MB in base64, and room for the rest.
+const MAX_REQUEST = 36 * MB
+
+async function parse(req) {
+  const chunks = []
+  let bytes = 0
+  // Too much is still read to the end, so the caller gets the reply instead of a broken pipe.
+  for await (const chunk of req) if ((bytes += chunk.length) <= MAX_REQUEST) chunks.push(chunk)
+  if (bytes > MAX_REQUEST) throw new Refuse('The request is too large.')
+  let body
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw new Refuse('The request is not valid JSON.')
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refuse('The request must be a JSON object.')
+  return body
+}
+
+export function createWebServer(web) {
+  return createServer(async (req, res) => {
+    const gone = new AbortController()
+    res.once('close', () => {
+      if (!res.writableFinished) gone.abort()
+    })
+    let status = 200
+    let reply
+    let body
+    try {
+      const route = Object.hasOwn(routes, req.url) ? routes[req.url] : undefined
+      if (!route) throw new Refuse('There is no such action.', 404)
+      if (req.method !== 'POST') throw new Refuse('Use POST.', 405)
+      body = await parse(req)
+      reply = await route(web, body, gone.signal)
+    } catch (error) {
+      if (error instanceof Refuse) {
+        status = error.status
+        reply = { error: error.message }
+      } else {
+        // The first line only, and nothing at all when a value was being typed.
+        const detail = body?.move?.secret ? '' : String(error?.message).split('\n')[0].slice(0, 300)
+        console.error('Browser request failed.', req.url, error?.name, detail)
+        status = 500
+        reply = { error: 'The browser could not do that. Look again.' }
+      }
+    }
+    if (res.destroyed) return
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
+  })
+}
+
+// True when this process can connect to a listener on 127.0.0.1, which the unit forbids.
+async function loopbackReachable() {
+  const probe = createNetServer((socket) => socket.destroy())
+  await new Promise((done, fail) => probe.once('error', fail).listen(0, '127.0.0.1', done))
+  try {
+    return await new Promise((done) => {
+      const socket = connect({ host: '127.0.0.1', port: probe.address().port })
+      const finish = (reached) => {
+        socket.destroy()
+        done(reached)
+      }
+      socket.setTimeout(1500, () => finish(false))
+      socket.once('connect', () => finish(true)).once('error', () => finish(false))
+    })
+  } finally {
+    probe.close()
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.umask(0o077)
+  const socket = process.env.RGOS_WEB_SOCKET_PATH || '/run/rgos-web/web.sock'
+  const state = process.env.RGOS_WEB_STATE || '/var/lib/rgos-web'
+  if (process.platform === 'linux' && userInfo().username === 'rgos-web' && (await loopbackReachable())) {
+    console.error('Web pages could reach services on this server. The browser will not start.')
+    process.exit(78)
+  }
+  const { chromium } = await import('playwright-core')
+  const web = createWeb({
+    chromium,
+    profile: join(state, 'profile'),
+    downloads: join(state, 'downloads'),
+    // The full Chromium in headless mode, not the headless shell.
+    launch: { channel: 'chromium' },
+  })
+  const server = createWebServer(web)
+  if (process.env.LISTEN_FDS === '1' && process.env.LISTEN_PID === String(process.pid)) server.listen({ fd: 3 })
+  else {
+    rmSync(socket, { force: true })
+    server.listen(socket, () => chmodSync(socket, 0o660))
+  }
+  for (const name of ['SIGTERM', 'SIGINT'])
+    process.once(name, async () => {
+      setTimeout(() => process.exit(0), 5000).unref()
+      await web.close()
+      process.exit(0)
+    })
+}
