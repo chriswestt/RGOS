@@ -164,6 +164,13 @@ try {
     }
     async function choose(name) {
       const target = menu.getByRole('menuitem', { name, exact: true })
+      // Less common chat tools wait behind "More tools".
+      const more = menu.getByRole('menuitem', { name: 'More tools', exact: true })
+      await expect(menu.getByRole('menuitem').first()).toBeVisible()
+      if (!(await target.isVisible()) && (await more.isVisible())) {
+        await reach(more, 'ArrowDown')
+        await press('Enter')
+      }
       await reach(target, 'ArrowDown')
       await press('Enter')
       await expect(menu).toHaveCount(0)
