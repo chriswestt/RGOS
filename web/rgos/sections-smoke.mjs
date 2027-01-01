@@ -91,12 +91,27 @@ const action = async (p, name, label) => {
   await chat(p, name).press('Shift+F10')
   await p.getByRole('menuitem', { name: label, exact: true }).click()
 }
+// A section's own button holds Rename, the moves and Delete.
+const sectionAction = async (p, name, label, press = 'click') => {
+  await chat(p, 'Section actions for ' + name)[press]()
+  await p.getByRole('menuitem', { name: label, exact: true })[press]()
+}
 async function shot(p, name) {
   await p.evaluate(() => document.fonts.ready)
   assert.deepEqual(
     await p
       .locator('html,.workspace,.rail-list,.rp-popup,.rp-body,.rp-form,.rs-head,.rs-order,.rs-choices')
-      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((e) => e.className)),
+      .evaluateAll((els) =>
+        els
+          .filter((el) => {
+            // A phone's open chat list pushes the chat off to the side, where it is
+            // clipped. That must never leave the workspace itself scrolled.
+            if (el.matches('.workspace.drawer-open'))
+              return getComputedStyle(el).overflowX !== 'hidden' || el.scrollLeft !== 0
+            return el.scrollWidth > el.clientWidth + 1
+          })
+          .map((e) => e.className),
+      ),
     [],
   )
   if (process.env.RGOS_SCREENSHOTS)
@@ -141,26 +156,27 @@ try {
   await expect(chat(p, 'Mira').locator('small')).toHaveText('Final cut Watch now with sound')
   await expect(chat(p, 'Launch team').locator('small')).toHaveText('Approved for Friday')
   await expect(p.getByRole('heading', { name: 'Final cut' })).toBeVisible()
-  await chat(p, 'New section').click()
-  await create(p, 'Editing', ['Mira', 'Launch team'])
+  // A new section starts from a chat's menu, with that chat already in it.
+  await action(p, 'Mira', 'Move to new section')
+  await create(p, 'Editing', ['Launch team'])
   await expect(members(q, 'Editing')).toHaveCount(2)
   await action(p, 'Quinn', 'Move to section')
   await inPanel(p, 'New section').click()
   await expect(inPanel(p, 'Quinn')).toHaveAttribute('aria-pressed', 'true')
   await create(p, 'Research', ['Jun'])
   await expect(members(q, 'Research')).toHaveCount(2)
-  await chat(p, 'Edit section Editing').click()
+  await sectionAction(p, 'Editing', 'Rename')
   await nameInput(p).fill('  RESEARCH  ')
   await inPanel(p, 'Save changes').click()
   await expect(panel(p).getByRole('alert')).toContainText('already exists')
   await nameInput(p).fill('Production')
   await inPanel(p, 'Save changes').click()
   await expect(members(q, 'Production')).toHaveCount(2)
-  await chat(p, 'Manage sections').click()
-  await inPanel(p, 'Move Research up').click()
-  await expect(inPanel(p, 'Move Research up')).toBeDisabled()
+  await sectionAction(p, 'Research', 'Move up')
+  await chat(p, 'Section actions for Research').click()
+  await expect(p.getByRole('menuitem', { name: 'Move up', exact: true })).toBeDisabled()
   await shot(p, 'manager')
-  await inPanel(p, 'Close').click()
+  await p.keyboard.press('Escape')
   assert.deepEqual((await list(p)).slice(0, 4), ['Quinn', 'Jun', 'Mira', 'Launch team'])
   await action(p, 'Nell', 'Move to section')
   await inPanel(p, 'Production').click()
@@ -168,16 +184,17 @@ try {
   await action(p, 'Nell', 'Move to section')
   await inPanel(p, 'No section').click()
   await expect(members(q, 'Production')).toHaveCount(2)
-  await action(p, 'Avery', 'Pin chat')
-  await action(p, 'Mira', 'Pin chat')
+  await action(p, 'Avery', 'Pin')
+  await action(p, 'Mira', 'Pin')
   await expect(members(p, 'Pinned chats')).toHaveCount(2)
   await expect(members(q, 'Production')).toHaveCount(1)
-  await action(p, 'Mira', 'Unpin chat')
+  await action(p, 'Mira', 'Unpin')
   await expect(members(q, 'Production')).toHaveCount(2)
   await action(p, 'Launch team', 'Hide from sidebar')
   await expect(members(q, 'Production')).toHaveCount(1)
-  await chat(p, 'Hidden chats').click()
-  await inPanel(p, 'Unhide Launch team').click()
+  // Hidden chats open in place at the foot of the list.
+  await nav(p).getByRole('button', { name: 'Expand Hidden Bots', exact: true }).click()
+  await action(p, 'Launch team', 'Unhide')
   await expect(members(q, 'Production')).toHaveCount(2)
   await chat(p, 'Collapse Research').click()
   await expect(chat(q, 'Expand Research')).toBeVisible()
@@ -208,20 +225,19 @@ try {
   await expect(chat(p, 'Expand Research')).toHaveAccessibleDescription(/Paused tasks/)
   await chat(q, 'Expand Research').click()
   await expect(chat(p, 'Jun').locator('.paused')).toBeVisible()
-  await chat(p, 'Edit section Production').click()
+  await sectionAction(p, 'Production', 'Rename')
   await inPanel(p, 'Remove section').click()
   await inPanel(p, 'Cancel').click()
   await inPanel(p, 'Remove section').click()
   // This confirmation must not remove a section renamed in another tab.
-  await chat(q, 'Manage sections').click()
-  await inPanel(q, 'Edit section Production').click()
+  await sectionAction(q, 'Production', 'Rename')
   await nameInput(q).fill('Post production')
   await inPanel(q, 'Save changes').click()
   await expect(group(q, 'Post production')).toBeVisible()
   await inPanel(p, 'Remove section').click()
   await expect(panel(p).getByRole('alert')).toContainText('another tab')
   await inPanel(p, 'Close').click()
-  await chat(p, 'Edit section Post production').click()
+  await sectionAction(p, 'Post production', 'Rename')
   await inPanel(p, 'Remove section').click()
   await inPanel(p, 'Remove section').click()
   await expect(group(q, 'Post production')).toHaveCount(0)
@@ -241,10 +257,10 @@ try {
   await prepare(phone)
   const m = await phone.newPage()
   await m.goto(origin)
-  await expect(chat(m, 'New section')).toBeVisible()
-  await chat(m, 'New section').tap()
-  await create(m, 'Design', ['Mira', 'Launch team'])
-  await chat(m, 'Edit section Design').tap()
+  await chat(m, 'Mira').press('Shift+F10')
+  await m.getByRole('menuitem', { name: 'New section', exact: true }).tap()
+  await create(m, 'Design', ['Launch team'])
+  await sectionAction(m, 'Design', 'Rename', 'tap')
   await nameInput(m).fill('An extra long section name for narrow phones')
   await panel(m).getByRole('searchbox').fill('Jun')
   await inPanel(m, 'Jun').tap()
@@ -253,12 +269,15 @@ try {
   await expect(members(m, 'An extra long section name for narrow phones')).toHaveCount(3)
   await shot(m, 'phone')
   await m.setViewportSize({ width: 320, height: 568 })
-  await chat(m, 'Manage sections').tap()
+  await chat(m, 'Section actions for An extra long section name for narrow phones').tap()
+  await expect(m.getByRole('menuitem', { name: 'Rename', exact: true })).toBeInViewport()
   await shot(m, 'small')
-  await inPanel(m, 'Close').tap()
+  await m.keyboard.press('Escape')
   await chat(m, 'Collapse An extra long section name for narrow phones').tap()
   await expect(chat(m, 'Jun')).toHaveCount(0)
   await m.reload()
+  // A phone reopens on the chat, with the list one step back.
+  await button(m, 'Conversations').tap()
   await expect(chat(m, 'Expand An extra long section name for narrow phones')).toBeVisible()
   await chat(m, 'Expand An extra long section name for narrow phones').tap()
   await chat(m, 'Jun').tap()
