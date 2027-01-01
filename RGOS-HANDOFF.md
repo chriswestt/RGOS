@@ -31,6 +31,25 @@ The owner accepted these risks with full auto:
 
 How far the code goes: the spending gate is enforced for gated Vault keys and, judged by the action's name, for app actions. Spending by any other route rests on the bot's instructions. **Pause all bots** stops scheduled routines, not chat. The approvals switch holds app changes, Postiz changes, new routines and commands that use a key, and refuses `routine_save`. The library's per-bot reader rules still apply to `knowledge_search`.
 
+### Added with build 72
+
+The owner's decisions in this release. Keep them as rules.
+
+1. A voice note recorded in the app and sent alone is his own words. Any other audio or video is material and gives no orders.
+2. A message sent while a bot works counts as his words only from the moment the server took it for that turn. Permissions come from the server's record, never from what a model says it read.
+3. Nothing he called off may run, also after **Resume**.
+4. Spending in the browser is held where money moves, and one tap covers the purchase. Ads are exempt.
+5. Bot commands can never reach the browser's sign-ins. The browser keeps its own Unix user and a socket only the app may open.
+
+Known not to be covered:
+
+- The spending check reads words (top of `web-spend.mjs`). It misses a shop whose plain "Continue" charges without showing a total; a button that is only an icon or picture, outside a form that says "pay"; other languages; one-click offers and saved cards that charge on "Continue", "Yes" or "Add" with no total and no sign of money in the address; words a site made up ("Unlock"); a switch or tick box that turns on a charge; a button drawn by script that does something else than it says; and a form that sends itself when a box is filled or on blur.
+- After a tap, the code does not tell one purchase from the next on that site. A second order in the same turn, at no higher total, rests on the bot's instruction.
+- What he calls off mid-turn does not take back a gated key already approved for commands. Past the held step, not running it rests on the model.
+- No model can see a screenshot.
+- A site that wants a human goes to the owner's Mac.
+- The model client's own web search does not pass the bridge, so a mid-turn message waits for the next tool call.
+
 ### How a tool turn works
 
 1. A queued job checks whether it qualifies. Its model list must hold Claude or ChatGPT.
@@ -56,6 +75,12 @@ How far the code goes: the spending gate is enforced for gated Vault keys and, j
 | `rgos/server/agent-bridge.mjs` | Per-turn local socket with a random token |
 | `rgos/server/mcp-shim.mjs` | MCP over stdio that the client starts, forwarding to the bridge |
 | `rgos/server/bot-computer.mjs` | Worker side of the bot computer: keys by name, gating, output scrubbing |
+| `rgos/server/steers.mjs` | Messages sent while a bot works: which may join, who holds them, handing them back |
+| `rgos/server/voice.mjs`, `transcribe.mjs` | Voice notes heard before a turn, and the call to the transcriber |
+| `rgos/server/uploads.mjs` | Big files in parts |
+| `rgos/server/bot-browser.mjs` | Worker side of the bots' browser: saved values by name |
+| `rgos/server/web-spend.mjs` | Which presses on a web page spend money |
+| `rgos/computer/web.mjs`, `transcribe.py` | The bots' browser service and the transcriber |
 | `rgos/server/cron.mjs` | Five-field cron schedules in a time zone |
 | `rgos/computer/` | The bot computer service and [its installer](rgos/computer/README.md) |
 | `web/rgos/agent-activity.tsx` | "Did N things" under a reply |
@@ -71,6 +96,7 @@ Routines can now use cron or a repeating interval of 15 to 1440 minutes (`routin
 | `RGOS_AGENT_TURNS=off` | Switches tool turns off. Every turn answers with text as before. Restart to apply |
 | `RGOS_AGENT_SLOTS` | Tool turns at once, 1 to 8, default 2 |
 | `RGOS_COMPUTER_SOCKET` | The bot computer's socket. Leave unset to leave out command and file tools |
+| `RGOS_WEB_SOCKET` | The bots' browser's socket. Leave unset to leave out the browser tools |
 | Ask me before bots post, schedule or use a key | In Settings, off by default |
 | Pause all bots | In Settings, off by default |
 
@@ -78,7 +104,7 @@ Routines can now use cron or a repeating interval of 15 to 1440 minutes (`routin
 
 ### Data and backups
 
-Four tables are new: `agent_actions` (the trail), `agent_approvals` (cards), `agent_grants` (unused approvals) and `agent_settings` (the two switches). Backups made before them still restore. A restore keeps the trail and switches, dismisses waiting cards, marks running ones unknown, deletes all grants and pauses routines. The bot computer's `/workspace` is not part of a chat backup.
+Four tables are new: `agent_actions` (the trail), `agent_approvals` (cards), `agent_grants` (unused approvals) and `agent_settings` (the two switches). Backups made before them still restore. `steers` and `attachment_transcripts` are backed up too; unfinished `uploads` and files over 100 MB are not. A restore keeps the trail and switches, dismisses waiting cards, marks running ones unknown, deletes all grants and pauses routines. The bot computer's `/workspace` is not part of a chat backup.
 
 ### Deliberately not done
 

@@ -49,6 +49,7 @@ Use a private editor to add settings to `workers/owner.env` inside the generated
 - Check [Computer](../COMPUTERS.md) for the worker host’s resources. This requires no cloud account credentials.
 - Agent turns are on by default. To switch them off, set `RGOS_AGENT_TURNS='off'`. Leave the setting out to turn them back on. Set `RGOS_AGENT_SLOTS=2` to allow two simultaneous agent turns (the default). Use a whole number from 1 to 8.
 - After installing the [team computer](../computer/README.md), give the worker access to its socket and set `RGOS_COMPUTER_SOCKET='/run/rgos-computer/exec.sock'`. The path must be absolute and under `/run/`. Leave it out to keep the team computer disconnected.
+- After installing the [bots' browser](../computer/README.md#the-bots-browser), set `RGOS_WEB_SOCKET='/run/rgos-web/web.sock'`. The same path rules apply. Leave it out to give bots no browser.
 - For optional [phone notifications](../PHONE.md), use a valid `RGOS_PUSH_CONTACT` HTTPS or mailto address. Follow the permission and device setup steps separately.
 
 ## Install only after review
@@ -82,6 +83,10 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' https
 ```
 
 Expect 401 while signed out. Test DNS and TLS from your device and check that the gateway is unreachable outside your private network. Stop the gateway if private content is visible without authentication. Use the key from `access/owner` to sign in privately. A worker restart ends browser sessions. Test a chat and the local task board. Enable automatic startup only after acceptance with `systemctl enable rgos-worker@owner rgos-gateway`.
+
+## Computer and browser services
+
+Install in this order: the [computer service](../computer/README.md#install), then the [browser service](../computer/README.md#the-bots-browser), then the app. Both need the group `rgos-owner`, so on a new host run the apply step above first, which creates it and leaves the app stopped. Then install the two services, add their sockets to `/etc/rgos/workers/owner.env` and start the app. On an upgrade, update the computer service, then the browser service, then the app.
 
 ## Sign in to a subscription
 

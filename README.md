@@ -41,7 +41,9 @@ Open [RGOS](http://127.0.0.1:4317). If RGOS already runs on this Mac, use one co
 
 Your chats and memory live in your local data folder, normally `~/.rgos/data`. Signing in on another machine or cloning this repo does not transfer accounts, notes or chats. Keep secrets, personal notes and databases out of Git.
 
-Open **Vault** in the sidebar or **Chat tools → Shared vault** in any chat to organize logins, payment references, contacts and environment secrets. All bots on this installation share the entry names and connected actions. [Vault setup and recovery](rgos/VAULT.md)
+Attach files up to 4 GB each. Files over 100 MB are not in backups. With the [bot computer](rgos/computer/README.md) installed, a voice note sent on its own counts as your message.
+
+Open **Settings → Vault** or **Chat tools → Shared vault** in any chat to organize logins, payment references, contacts and environment secrets. All bots on this installation share the entry names and connected actions. [Vault setup and recovery](rgos/VAULT.md)
 
 ## Verify a checkout
 

@@ -4,7 +4,7 @@
 
 1. Finish active tasks and let this copy of RGOS start its own worker. Choose **RGOS → Private host → Create encrypted backup…**. Pick a new file outside the app's data folder.
 2. Save a unique random password in a password manager that you can reach if you lose this Mac. Use 16–256 characters on one line. Spaces matter. RGOS cannot reset the password.
-3. Choose **Verify backup…** and open your file. Compare the counts. Keep another verified copy on a separate protected drive. A backup stored only on this Mac can disappear with it.
+3. Choose **Verify backup…** and open your file. Compare the counts. Files over 100 MB are not in a backup. The receipt says how many. After a restore they show as not available. Keep another verified copy on a separate protected drive. A backup stored only on this Mac can disappear with it.
 4. To test recovery, choose **Restore a copy…** and select a private local folder outside cloud sync. RGOS creates a new **RGOS Recovery …** folder. It contains **decrypted** data. Protect that folder as carefully as the original.
 
 The running installation stays in place. The app pauses routines and interrupted tasks in the restored copy. It does not start the copy, replay actions or merge histories. Restore only your own trusted archives.
@@ -19,8 +19,8 @@ Computer status follows the worker that opens the restored installation. All bot
 
 | Included | Keep separately |
 | --- | --- |
-| Bots, roles, groups, chats, saved skills, documents, local task history and routines | Account logins, Keychain, provider tools, connection settings, mobile pairing, push subscriptions and host configuration |
-| Attachments saved to messages | Pending uploads, device drafts, unsent edits and external files |
+| Bots, roles, groups, chats, saved skills, documents, local task history and routines | Account logins, Keychain, provider tools, connection settings, mobile pairing, push subscriptions, host configuration, the bot computer's files and the bots' browser sign-ins |
+| Attachments saved to messages, up to 100 MB each | Files over 100 MB, pending uploads, device drafts, unsent edits and external files |
 | Imported notes, recall exclusions and references to connected memory | The connected Optimal Engine, its sealing keys and its records |
 
 An archive can contain sensitive content you pasted in chat, historical receipts, excluded messages and file contents. An exclusion limits recall. It leaves the original conversation in history. Later changes, including new exclusions, will be missing from older copies.
@@ -48,6 +48,6 @@ node server/backup.mjs restore --file "$file" --into "$vault/recovered" --passwo
 
 Use `--stdin` for a secret supplied through a private pipe. Never put a password on the command line, in chat or in a script. A successful command returns the inventory with `ok` set to true. An error returns a nonzero exit status. A new archive needs a filesystem that supports hard links. Retry when the worker is quiet if data changes during capture.
 
-The helper checks the current chat and task schemas and [copies live SQLite databases](https://nodejs.org/docs/latest-v24.x/api/sqlite.html#sqlitebackupsourcedb-path-options). It streams an [archive](https://github.com/mafintosh/tar-stream) through [age passphrase encryption](https://github.com/FiloSottile/typage). Verification reads the whole file, checks both databases and matches the attachment inventory to actual files. It cannot confirm the contents are the ones you intended to keep.
+The helper checks the current chat and task schemas and [copies live SQLite databases](https://nodejs.org/docs/latest-v24.x/api/sqlite.html#sqlitebackupsourcedb-path-options). It streams an [archive](https://github.com/mafintosh/tar-stream) through [age passphrase encryption](https://github.com/FiloSottile/typage). Verification reads the whole file, checks both databases and matches the attachment inventory to the files it carries. An attached file that is lost from the data folder, not deleted in the app, fails the backup. Put it back from an earlier backup or delete it in the chat. It cannot confirm the contents are the ones you intended to keep.
 
 Allow room for two database copies, the archive and 1 GiB of working space. Verification needs room to unpack the whole archive. Private temporary folders contain plaintext during the operation. A crash or power cut may leave one behind. Keep the temporary and destination volumes private and encrypted. Check for incomplete recovery folders before relying on a copy.

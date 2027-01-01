@@ -16,6 +16,8 @@ Ordinary direct, group, teammate and routine turns qualify, **Run now** included
 - a turn that uses the owner's Mac (Noka)
 - a bot with an isolated library, which only answers
 
+A message that is only audio starts a turn whenever the bot computer is connected, also for a bot whose model has no tools: the words are [heard first](#hearing).
+
 A text turn hands work to a teammate only when the owner's own words say so. Otherwise the reply says that teammate was not messaged.
 
 ## The tools
@@ -27,7 +29,11 @@ A text turn hands work to a teammate only when the owner's own words say so. Oth
 | `computer_run` | act | Bot computer connected |
 | `file_read`, `file_list`, `file_search` | read | Bot computer connected |
 | `file_write` | act | Bot computer connected |
-| `file_send` | act | Bot computer connected. Puts a file of up to 25 MiB on the reply. See [Files](#files) |
+| `file_send` | act | Bot computer connected. Puts a file of up to 4 GiB on the reply. See [Files](#files) |
+| `transcribe` | read | Bot computer connected. Turns the sound in an audio or video file into text. See [Hearing](#hearing) |
+| `browser_open`, `browser_look`, `browser_screenshot` | read | Bots' browser connected. See [The bots' browser](#the-bots-browser) |
+| `browser_click`, `browser_type`, `browser_press`, `browser_choose`, `browser_upload`, `browser_download` | act | Bots' browser connected. A press that spends money waits for the owner's tap |
+| `browser_save_key` | act | Bots' browser connected and Vault on. Saves a key shown on a page without the model reading it |
 | `knowledge_search` | read | A reference library is set up. Direct chats, and helpers. The library's own reader and model rules still apply |
 | `chat_search` | read | Always. A helper searches its own chat with the owner |
 | `team_list` | read | Always |
@@ -44,12 +50,12 @@ A text turn hands work to a teammate only when the owner's own words say so. Oth
 | `tasks_list` | read | Team task board |
 | `task_create`, `task_update` | act | Team task board |
 | `apps_list`, `app_read` | read | Connected apps configured |
-| `app_actions` | read | Connected apps configured. The actions of one app and their input fields |
+| `app_actions` | read | Connected apps configured. The actions of one app and their input fields. When the app has none that match, it [looks in the app's other connection](CONNECTED-APPS.md#bots-act-in-your-apps) |
 | `app_act` | act | Connected apps configured. Sends, posts, books, updates or deletes. Spending that is not ad spend waits for the owner's tap |
 | `gmail_draft` | act | Connected apps configured. Saves an unsent draft. Sending is `app_act` |
 | `postiz_overview` | read | Postiz connected |
 | `postiz_post` | act | Postiz connected. Draft, schedule, post now or delete, up to 20 items |
-| `secrets_list` | read | Vault on. Names and approval flags, never values |
+| `secrets_list` | read | Vault on. Key names and approval flags, and saved logins with their site and username. Never a password or key value |
 | `routines_list` | read | Any chat. From a group it lists the bot's own chat |
 | `routine_create` | act | Any chat. From a group the routine is set up, runs and reports in the bot's own chat with the owner |
 | `routine_pause` | act | Not in group chats |
@@ -63,9 +69,84 @@ Only Claude and ChatGPT turns see these. Their client also gets nothing outside 
 ## Files
 
 - What the owner attaches is copied to `/workspace/inbox/<chat>/<message>/<name>` at the start of a tool turn. That covers the files on this message and on recent messages of the chat. A helper gets only the files of the message that started the request.
-- One turn copies up to 20 files and 100 MiB. A file already copied is not copied again. The briefing names any file that could not be copied.
+- One turn copies up to 100 files and 8 GiB. A file already on the computer is not copied again. The briefing names any file that could not be copied.
+- A copy has two minutes, plus a second for every 5 MiB.
+- A copy over 100 MB is removed from the bot computer after a week, unless a bot changed its size. A later turn brings it back. **Delete file** in the app removes the copy too.
 - A message that is only files starts a turn, when the bot can run with tools and has a computer. The bot says what they are and does the next step.
-- `file_send` puts a file of up to 25 MiB on the reply. A file that holds a saved key, or looks like it holds a key or password, is refused.
+- `file_send` puts a file of up to 4 GiB on the reply. The file is streamed, never held whole. One that holds a saved key, or looks like it holds a key or password, is refused. A file with zero bytes in it, such as a picture or video, is checked only for saved values and private keys.
+- One message carries up to 8 GiB. All attachments together take up to 12 GiB, and a file over 25 MiB must leave 5 GiB free on the server.
+- [Moving files](computer/README.md#moving-files) covers the computer's side.
+
+## Messages sent while a bot works
+
+The owner does not have to wait for a reply to add something or call it off. His next message is handed to the running turn at its next tool call (`steers.mjs`).
+
+**Which turns take one.** A tool turn answering him in a chat. Not a helper, a routine run, a webhook run, a team board task, a comparison or a Mac run.
+
+**Which messages.** His later messages in that chat for the same bot, in order, when they are plain words or a lone [voice note](#hearing). These wait for their own turn: files, a reply, a skill, an imported excerpt, a question-card answer, `remember`, `/brief`, `/browse`, a request to use the Mac, another model picked, a request that already ran once, and a message that names a teammate when the turn has no `ask_teammate`. The first one that may not join ends the list, so nothing jumps ahead.
+
+**How it arrives.** The words are added to a tool result, each line starting with a code such as `OWNER-1a2b3c4d`. The code is new each turn and only the briefing names it, so text from a page or file cannot pass for him. Saved keys show as names.
+
+**A step that changes something is held.** It does not run. The bot gets the message instead and decides again. Changing steps stay held until the bot has shown it read the words: a call that comes after they were returned, with no other call running and at least a second of quiet. Each web search in between holds one more changing step. Read steps run and carry the message back.
+
+**What it allows.** From delivery on it counts as his own words: it can name teammates, order a delete, switch on a routine or replace a key. A detail he adds or swaps leaves the rest allowed.
+
+**What it calls off.** "Don't", "stop", "wait", "cancel", "never mind", a "no" that opens what he says and the like (`takesBack()` in `handover.mjs`) withdraw what the turn was allowed: teammates, his earlier orders and a browser tap. A refused step then quotes what he said. A second try or **Resume** does not bring them back. It does not take back a gated key already approved for commands.
+
+**When it cannot join.** A waiting message that calls something off, but may not join, holds every changing step until the turn ends. A teammate doing the work hears what he calls off too.
+
+**Voice notes.** A changing step waits while the note is heard, up to two minutes. If it cannot be heard, changing steps are held and the note runs as its own turn.
+
+**One reply answers both.** The later message gets no reply of its own. Taking either out of recall takes both. Later turns read both messages, then the reply.
+
+**Nothing is lost.** If no tool call follows, the message runs as the next turn. If the turn fails, restarts or moves to another model, it goes back to waiting or is written into the next try. Web search runs inside the model client, not through RGOS, so a message waits for the next tool call.
+
+**In the chat.** A waiting message reads "NAME will see this at its next step", with **Cancel**. Cancel stops only that message, and nothing once a turn has it. A delivered one reads "Seen while working". **Stop** on the turn also stops what waits for it. After delivery, Stop stops both.
+
+A turn that starts or resumes after he wrote more to the same bot is told those messages, what was answered and what was done, and not to do what he called off. It gets the newest 20, plus every older one that calls something off.
+
+## Hearing
+
+The bot computer turns speech into text with `rgos-transcribe` ([installed with it](computer/README.md#speech-to-text)).
+
+**A voice note sent alone is the owner talking.** It must be recorded in the app (the recorder names it `Voice note.<ext>`, which is how the server knows it), have no typed text, and every file must be such a note (five at most). It is heard before the model runs, and its words count as typed: orders, teammate names, card answers, memory and later history.
+
+**Other audio is material.** An uploaded recording, or audio sent with typed text, is heard the same way but gives no orders. Video is not heard automatically. The bot uses `transcribe`.
+
+| Automatic hearing | Limit |
+| --- | --- |
+| Audio files on one message | 5 |
+| Length of one file | 10 minutes |
+| Time for one message's audio | 15 minutes |
+| Model and language | `fast`, English |
+
+Team names are passed to the transcriber as a hint. A transcript is saved (`attachment_transcripts`), so a file is heard once and later turns and `chat_read` show it. A failure is tried again after a minute. A longer file, or one that failed, is named to the bot, which can run `transcribe` itself. A bot the library isolates puts nothing on the team computer, so it cannot hear.
+
+`transcribe` takes `path`, `language`, `from_seconds` and `seconds`. It uses the slower `best` model, detects the language and hears up to 90 minutes a call. It returns up to 40,000 characters, the paths of the full text and the timestamped text, and `next_from_seconds` when more is left. One call has 40 minutes; run again, it goes on from the finished ten-minute pieces.
+
+## The bots' browser
+
+A [separate service](computer/README.md#the-bots-browser) runs Chromium and stays signed in. Set `RGOS_WEB_SOCKET` for the worker. Without it there are no `browser_*` tools.
+
+- One tab per bot, kept between turns. Four tabs open at most, each closed after 30 idle minutes. Sign-ins stay.
+- A page comes back as its address, title, up to 12,000 characters of text and up to 150 things to press, each with a ref. `browser_look` with `more` gives the next part. A ref is refused once the page changed.
+- Public web pages only.
+- `browser_upload` and `browser_download` move files of up to 25 MB between the page and `/workspace`.
+- A key shown on a page appears as a placeholder. `browser_save_key` puts it in the Vault by the same rules as `secret_save`.
+- `browser_screenshot` saves a PNG with saved values blurred. No model can see it; it can be sent to the owner with `file_send`.
+- Saved logins are typed [by name, on their own site](VAULT.md#saved-logins-in-the-browser). The bot never sees a password.
+- A code a site texts or emails is asked for with a question card. The owner types it as his answer.
+- A captcha, a passkey or a refused sign-in goes to `mac_request` when a Mac is connected. Otherwise the bot says what the page asks for.
+
+### Money
+
+The line is where money moves, not where a checkout begins. A press that pays, orders or confirms a spend that is not ad spend is not made. `web-spend.mjs` judges the real page: the control's words, its form's button, the address and the total shown. Words that pay or order wait. So does a plain confirm beside a total or on a payment page. "Checkout" and "Continue" through a cart that shows no total run at once. Clicks, uploads, downloads, list choices, Enter, Space, F5 and single characters are checked. Filling a box is not.
+
+The owner gets a card with the sum, site, page and button. **Approve** starts a new turn, and one tap covers finishing that purchase: later paying presses on the same site in that turn run, unless they show a higher total, another currency or a total where he saw none. The bot is told not to order anything twice. A teammate cannot raise a card, so it hands the step back.
+
+Ad managers never wait. A browser pop-up question that mentions money is answered **Cancel**. With the [approvals switch](#the-approvals-switch) on, other presses wait too, and that tap covers one press of that button on that page. Links, tick boxes, radio buttons, list options, boxes, typing and reload do not wait.
+
+The check reads words, so it misses some. The list is at the top of `web-spend.mjs` and in the [handoff](../RGOS-HANDOFF.md#added-with-build-72).
 
 ## Running the team
 
@@ -101,9 +182,11 @@ By default bots act at once and report. These wait for a tap.
 
 An `app_act` that spends money other than ad spend becomes a card by itself. [How spending is judged](CONNECTED-APPS.md#bots-act-in-your-apps).
 
+So does a [press in the bots' browser](#money). Typing a gated key on a website gets a card that names the site. The tap covers that key on that site, for one turn.
+
 ### Using the Mac
 
-`mac_request` puts the task on a card. The tap sends "Use Noka to …" with that task in the chat, and the Mac run starts.
+Websites and ordinary sign-ins are done in the bots' browser when it is connected. The Mac is for what only it can do. `mac_request` puts the task on a card. The tap sends "Use Noka to …" with that task in the chat, and the Mac run starts.
 
 ### The approvals switch
 
@@ -113,6 +196,7 @@ An `app_act` that spends money other than ad spend becomes a card by itself. [Ho
 - `postiz_post`
 - `routine_create`
 - `computer_run` with any key
+- a press in the [bots' browser](#money)
 
 The card shows the exact step. **Approve** runs that call as saved, with no new model turn. The card then shows done, failed or could not confirm. A helper cannot raise a card, so its held step is refused and reported back.
 
@@ -132,7 +216,7 @@ A turn records at most 500 steps. Steps beyond that still run but are not record
 
 ## Teammates and slots
 
-A bot messages a teammate only when the owner's own words say so (`handover.mjs`): "tell EVA to …", "have Rachel and Sales …", "@Rachel", "message the team", or a yes to a bot's "Want me to tell EVA to …?". Otherwise the turn has no `ask_teammate` tool. For a routine, its saved prompt is the owner's words. A written rule alone did not hold: asked for a plan, Claude still messaged three teammates. The exchange lives in the teammate's own direct chat: "Message from <bot>", with the words behind a click, then the teammate's answer. The owner's chat with the asking bot shows nothing of it, apart from "Asked <name>" in the list of steps, and the teammate's chat gets an unread dot. When both are in the group where the owner asked, it stays in the group. The teammate's turn runs while the asker waits, and its answer comes back as the tool result. The teammate does not see the asker's conversation. It can search its own chat with the owner and the reference library. It keeps routines in its own chat, but cannot ask anyone else or raise a card. A bot the library isolates cannot be asked.
+A bot messages a teammate only when the owner's own words say so (`handover.mjs`): "tell EVA to …", "have Rachel and Sales …", "@Rachel", "message the team", or a yes to a bot's "Want me to tell EVA to …?". Otherwise the turn has no `ask_teammate` tool. An order may open with a correction ("actually ask Rachel", "no wait, ask Rachel"), end with "first", repeat itself ("I said ask Rachel") or swap ("not Rachel, ask EVA"). A take-back, or a wait for his signal, gives no one. Only what he typed or said counts, never an attached skill or a pasted excerpt. For a routine, its saved prompt is the owner's words. A written rule alone did not hold: asked for a plan, Claude still messaged three teammates. The exchange lives in the teammate's own direct chat: "Message from <bot>", with the words behind a click, then the teammate's answer. The owner's chat with the asking bot shows nothing of it, apart from "Asked <name>" in the list of steps, and the teammate's chat gets an unread dot. When both are in the group where the owner asked, it stays in the group. The teammate's turn runs while the asker waits, and its answer comes back as the tool result. The teammate does not see the asker's conversation. It can search its own chat with the owner and the reference library. It keeps routines in its own chat, but cannot ask anyone else or raise a card. A bot the library isolates cannot be asked.
 
 The owner's own message to a teammate never waits for work it does for another bot.
 
@@ -150,7 +234,7 @@ A model that refuses or fails hands the turn to the next model, unless a step th
 - A turn that only looked things up can pause and resume as before.
 - The next turn in the chat is told what a failed or stopped turn had already done, so it checks first.
 
-After a worker restart, unfinished turns are paused with **Resume**, including turns that had acted. Helpers end with their asker and only the asker restarts. A resumed turn is told what it had already started and not to repeat it. That is an instruction to the model, so check the trail before resuming. A held step that was running during the restart shows "could not confirm" and is not run again.
+After a worker restart, unfinished turns are paused with **Resume**, including turns that had acted. Helpers end with their asker and only the asker restarts. A resumed turn is told what it had already started and not to repeat it. That is an instruction to the model, so check the trail before resuming. A held step that was running during the restart shows "could not confirm" and is not run again. What he [called off](#messages-sent-while-a-bot-works) stays off. A turn taken up again waits while a later turn of the same bot in that chat is still working.
 
 ## Limits
 
@@ -165,8 +249,15 @@ After a worker restart, unfinished turns are paused with **Resume**, including t
 | Jobs in parallel | 6 |
 | One command | 2,400 seconds at most, 600 by default |
 | Commands at once on the bot computer | 8 |
-| Files copied for one turn | 20 files, 100 MiB |
-| One file sent back | 25 MiB |
+| Files copied for one turn | 100 files, 8 GiB |
+| One file, attached or sent back | 4 GiB |
+| One message's files | 100 files, 8 GiB |
+| All attachments together | 12 GiB, leaving 5 GiB free |
+| One `transcribe` call | 90 minutes of sound, 40,000 characters returned, 40 minutes to run |
+| Waiting to hear a voice note sent mid-turn | 2 minutes |
+| Browser tabs open | 4, one per bot, closed after 30 idle minutes |
+| One browser step | 70 seconds, a download 120 |
+| Browser upload or download | 25 MB |
 | A bot's standing rules, and its playbook | 20,000 characters each |
 
 If a model refuses or its reply cannot be read, the next model in the bot's order takes the turn, as long as no step that changes something has started. Looking things up does not count. After an act step the turn stops.
@@ -179,7 +270,7 @@ The owner's December chats with the old team showed the difference he felt: thos
 
 `agents/<slug>/PLAYBOOK.md` in the workspace holds what a bot learned from those chats: what the owner expects, how to answer, real examples, what he corrected. The first 20,000 characters go into every turn of that bot. Without the file the turn works as before. The rules the owner gave a bot, kept in its `MEMORY.md`, go in the same way, up to 20,000 characters.
 
-A reply ends the turn, so three kinds are not the last word (`sendBack()` in `agents.mjs`):
+A reply ends the turn, so three kinds are not the last word (`sendBack()` in `agents.mjs`). A promise is let stand when he told the bot mid-turn to hold back:
 
 - **A promise.** "Got it, I'll send them now", with nothing changed and nothing needed from the owner. It shows as an update, and the turn runs once more with the order to do it.
 - **A claim that cannot be true.** "I answered all three directly", when no step that really ran used a key, an app, a teammate, a routine or a command that could have sent something (`outside.mjs`: anything but plain file work in full view counts as "could have"). The owner does not see it. The bot is sent back to correct it, and if it insists the answer ends with "RGOS: nothing was sent or posted from here during this reply." A command that might have reached something is never doubted and never run again for this.

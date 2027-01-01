@@ -39,7 +39,18 @@ Choose the microphone button or **Chat tools → Record voice note**. If your br
 2. Listen, edit the optional transcript or choose **Retake**. If transcription is unavailable or stops early, add the words yourself.
 3. Choose **Attach note**. The audio joins your draft and any transcript follows the existing text. Review the destination, text and files before **Send**.
 
-The recording stays with the chat on the private RGOS host after sending. An audio-only message with no draft text requires no model request. If your draft includes text, the bot receives that text. Voice notes work in direct chats and groups. In a group, review any dictated member mentions before sending.
+The recording stays with the chat on the private RGOS host after sending. Voice notes work in direct chats and groups. In a group, review any dictated member mentions before sending.
+
+## What a bot does with a voice note
+
+With a [bot computer](computer/README.md#speech-to-text) connected, the server turns the note into text before the bot answers. This uses a model on your own server, not your browser's speech service.
+
+- **A note sent alone is you talking.** Record it in the app and send it with no typed text. The bot treats the words like a typed message, orders included. A bot whose model has no tools answers it too.
+- **Audio with typed text, or any other recording,** is material. The bot reads it and takes no orders from it. Your typed text is the message, including a live transcript you attached.
+- **While a bot works,** a lone note can [reach it mid-task](AGENTS-MODE.md#messages-sent-while-a-bot-works).
+- Notes over ten minutes are not heard automatically. The bot can transcribe them itself. Transcripts may contain mistakes.
+
+Without a bot computer, an audio-only message stays in the chat and no model runs. [Limits](AGENTS-MODE.md#hearing).
 
 ## Device checks
 

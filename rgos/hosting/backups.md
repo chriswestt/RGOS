@@ -1,6 +1,6 @@
 # Optional nightly backups
 
-The [private host installer](README.md) leaves backups off. This setup is for the default `owner` worker on a dedicated Linux host. The [service](rgos-backup.service) reads `/var/lib/rgos-owner/data` with a read-only mount and verifies each new encrypted archive locally. It has no network access. Keep separate recovery plans for host configuration, provider logins and external services.
+The [private host installer](README.md) leaves backups off. This setup is for the default `owner` worker on a dedicated Linux host. The [service](rgos-backup.service) reads `/var/lib/rgos-owner/data` with a read-only mount and verifies each new encrypted archive locally. It has no network access. Files over 100 MB are not in a backup. The receipt says how many. After a restore they show as not available. An attached file that is lost, not deleted, fails the backup, and the journal says how many are missing. Keep separate recovery plans for host configuration, provider logins and external services.
 
 ## Set up once
 

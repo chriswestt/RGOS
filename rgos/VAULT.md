@@ -1,6 +1,6 @@
 # Shared vault
 
-Open **Vault** in the sidebar or **Chat tools → Shared vault** in a chat. Choose **Add item**, select a category and enter a display name that is safe for agents to see. Use search to find entries by name, website, variable or account information. Select an entry to edit or remove it. When editing, leave the masked field empty to keep its saved value.
+Open **Settings → Vault** or **Chat tools → Shared vault** in a chat. Choose **Add item**, select a category and enter a display name that is safe for agents to see. Use search to find entries by name, website, variable or account information. Select an entry to edit or remove it. When editing, leave the masked field empty to keep its saved value.
 
 | Category | What you can save |
 | --- | --- |
@@ -23,11 +23,28 @@ Detection cannot recognize every secret. An unlabeled password looks like ordina
 
 For Hetzner, use a [Read token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/), choose **Connect Hetzner server status**, and enter the numeric server ID. RGOS checks that server with Hetzner before saving. In a chat, ask for its status using the entry name. With a single connected server, mentioning Hetzner also works. The worker performs a fixed GET request and passes the power state to the model. If multiple entries match, use a distinct label.
 
-For a Composio project, edit `COMPOSIO_API_KEY` and choose **Connect all Composio profiles** to enable the [connected apps directory](CONNECTED-APPS.md). For Postiz, paste `POSTIZ_API_KEY`. For a self-hosted Postiz also paste `POSTIZ_API_URL=https://your-postiz.example/api`. Bots then see your channels and queue live. They can prepare drafts, scheduled posts, posts for now and deletions. A [tool turn](AGENTS-MODE.md) does these at once and lists them under the reply. With **Ask me before bots post, schedule or use a key** switched on, and in text turns, each shows the exact account, time, caption and media with an **Approve** button, and nothing changes in Postiz before you tap it. Attach an image or video up to 25 MB to your message, or give a public link.
+For a Composio project, edit `COMPOSIO_API_KEY` and choose **Connect all Composio profiles** to enable the [connected apps directory](CONNECTED-APPS.md). For Postiz, paste `POSTIZ_API_KEY`. For a self-hosted Postiz also paste `POSTIZ_API_URL=https://your-postiz.example/api`. Bots then see your channels and queue live. They can prepare drafts, scheduled posts, posts for now and deletions. A [tool turn](AGENTS-MODE.md) does these at once and lists them under the reply. With **Ask me before bots post, schedule or use a key** switched on, and in text turns, each shows the exact account, time, caption and media with an **Approve** button, and nothing changes in Postiz before you tap it. Attach an image or video up to 1 GB to your message, or give a public link.
 
 Ask “How is our server doing?” for live memory, disk and uptime of the machine RGOS runs on. This is read-only. Commands run only on the separate [bot computer](computer/README.md), when it is installed.
 
-Env secrets can also be used in bot commands, as below. Other entries have no live action until RGOS has a connector for that service. RGOS uses variable names as references and keeps their values out of prompts and model clients. Models can see labels, categories, variable names and the default preference. The vault does not include passwords, token values, account details, payment digits or contact fields in agent prompts. Signed-in owner devices can view non-secret fields. The owner and bots can list names, and the owner can remove an entry after confirmation. Removing an entry does not revoke the credential at its provider. The vault has no reveal endpoint. Choose names that are safe to share with all enabled models. Prior model replies may still contain labels and past status results.
+Env secrets can also be used in bot commands, and logins and Env secrets can be typed into websites, both as below. Payment and contact entries have no live action. RGOS uses variable names as references and keeps their values out of prompts and model clients. Models can see labels, categories, variable names, the site of a login and the default preference. A bot that lists the Vault also gets each login's username. Passwords, token values, payment details and contact fields are not put in agent prompts. Signed-in owner devices can view non-secret fields. The owner and bots can list names, and the owner can remove an entry after confirmation. Removing an entry does not revoke the credential at its provider. The vault has no reveal endpoint. Choose names that are safe to share with all enabled models. Prior model replies may still contain labels and past status results.
+
+## Saved logins in the browser
+
+Bots sign in with a saved login in their [own browser](AGENTS-MODE.md#the-bots-browser). The bot names the login by its label. The worker looks up the password and hands it to the page. Each turn tells the bot up to 20 logins by label and site.
+
+A password is typed only into a password box on an `https` page or frame of its own site, with no port in the address:
+
+| Saved website | Typed on |
+| --- | --- |
+| `example.com` or `www.example.com` | `example.com`, and sign-in names under it such as `www.`, `login.`, `accounts.`, `auth.`, `id.`, `sso.`, `app.` or `admin.` (the full list is `signInNames` in `vault.mjs`) |
+| `shop.example.com` | `shop.example.com` only |
+
+A login with no website, an IP address or a name without a dot cannot be typed. Add the website to the login first.
+
+An Env secret can be typed by its variable name on any `https` page. A [gated one](#ask-me-before-a-bot-uses-this-key) first puts up a card that names the site, and the tap covers that key on that site only.
+
+A typed value shows to the bot as `[the saved value]` or its Vault name, and is blurred in screenshots. Bot commands cannot be given a login's password, and cannot reach the browser.
 
 ## Keys in bot commands
 

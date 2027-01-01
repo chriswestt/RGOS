@@ -12,9 +12,13 @@ Bots can have two different computers. Do not mix them up.
 
 The bots' own computer is the `rgos-computer` service on the server. Bots use it freely: they run commands, keep shared knowledge and skills and write their own notes. It has its own Unix user, cannot read the app's data and cannot reach the app. It can use the internet. Vault keys reach a command [by name](VAULT.md#keys-in-bot-commands).
 
-A command may run for up to 2,400 seconds, 600 by default, and eight can run at once. Binary files move to and from the computer in 1 MiB pieces, up to 100 MiB per file. This carries [your attachments in and files back](AGENTS-MODE.md#files). The installer adds `poppler-utils` for reading PDFs. On a computer installed earlier, run the installer again.
+A command may run for up to 2,400 seconds, 600 by default, and eight can run at once. Files are [streamed](computer/README.md#moving-files) to and from the computer, up to 4 GiB each. This carries [your attachments in and files back](AGENTS-MODE.md#files). The installer adds `poppler-utils` for reading PDFs and a [transcriber](computer/README.md#speech-to-text) for audio and video. On a computer installed earlier, run the installer again.
 
 [Install, update and isolation](computer/README.md). Then set `RGOS_COMPUTER_SOCKET` for the worker. Without it, bots have no command or file tools.
+
+# Bots' browser
+
+The `rgos-web` service on the same server runs Chromium for the bots. It stays signed in. It has its own Unix user, and bot commands can neither read its sign-ins nor connect to it. [Install it](computer/README.md#the-bots-browser), then set `RGOS_WEB_SOCKET` for the worker. [What bots do with it](AGENTS-MODE.md#the-bots-browser).
 
 # Shared computer
 
@@ -28,7 +32,7 @@ There is no separate computer key, rental or per-bot assignment. Moving the work
 
 # Your own Mac
 
-Any bot with Claude or ChatGPT can use your Mac when you ask. It looks at the screen, moves the mouse and types, through the computer controller from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA). The bot thinks with the subscription it already has. There is no extra API key, Docker or virtual machine.
+Any bot with Claude or ChatGPT can use your Mac when you ask. Websites do not need it when the [bots' browser](AGENTS-MODE.md#the-bots-browser) is installed. It looks at the screen, moves the mouse and types, through the computer controller from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA). The bot thinks with the subscription it already has. There is no extra API key, Docker or virtual machine.
 
 ## Connect
 
