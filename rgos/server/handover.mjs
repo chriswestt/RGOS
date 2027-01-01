@@ -94,24 +94,47 @@ function topic(list, at, tells) {
   if (word === 'if' || word === 'when') return others.has(then)
   return tells && toThem.has(word) && then !== undefined
 }
-// "… after I approve" inside it is still his hold.
+// A wait he must lift is still his, however far into the message it sits: "… once
+// you hear from me", "… when I tell you", "… ill do it". "When she's back" is hers.
 const holding = set('if when once until unless after')
-const consent = set('approve approval confirm say give ok okay sign decide agree go back green')
-const held = (list) => list.some((word, i) => holding.has(word) && his.has(list[i + 1]) && list.slice(i + 2, i + 5).some((next) => consent.has(next)))
+const leave = set('ok okay approval yes go')
+const waiters = set("i i've ive i'm im i'll we we've we're we'll")
+const asking = set("what what's whats how whether why who where")
+const heard = phrases('you hear from me|you hear back from me|hear back from me')
+const signed = phrases('approves|signs off|says so|gives the ok|gives the okay|gives an ok|gives the go ahead|gives the green light')
+const mineNow = phrases("ill do it|i'll do it|i got it|ima do it|imma do it|or don't")
+const idle = set('lol bro man dude haha')
+function held(content) {
+  let end = content.length
+  while (end && idle.has(content[end - 1])) end--
+  // "Tell Bea I got it" is the message itself. After something else it is him taking the job back.
+  if (mineNow.some((phrase) => end > phrase.length && starts(content, end - phrase.length, phrase))) return true
+  // "Ask her what happens if I cancel" puts the condition in the question.
+  const question = asking.has(content[0])
+  let waiting = false
+  return content.some((word, i) => {
+    waiting ||= holding.has(word)
+    return take(content, i, heard) > 0 || (holding.has(word) && content[i + 1] === 'my' && leave.has(content[i + 2])) || (waiting && take(content, i, signed) > 0) || (!question && holding.has(word) && waiters.has(content[i + 1]))
+  })
+}
 const tails = phrases(
   ",|ok|okay|pls|plz|please|lol|lmao|haha|thanks|thank you|thx|ty|now|right now|right away|rn|asap|today|tonight|tomorrow|already|again|too|also|as well|thing|real quick|quick|quickly|" +
     "bro|man|dude|bruh|goddamn|damn|dammit|fuck|fucking|ffs|jesus|christ|idiot|you idiot|dumbass|you dumbass|asshole|twice|for me|go|do it|about it|about that|so we know|so you know|" +
-    "when you can|when you get a sec|when you get a chance|when you get a minute|no rush|no excuses|no exceptions|no bullshit|don't bother me|don't bother me with it|why didn't you|why didnt you|why haven't you|why havent you",
+    "when you can|when you get a sec|when you get a chance|when you get a minute|no rush|no excuses|no exceptions|no bullshit|don't bother me|don't bother me with it|why didn't you|why didnt you|why haven't you|why havent you|" +
+    "and tell me what she says|tell me what she says|and let me know|let me know|let me know when done|and let me know when done|and report back|report back|and get back to me|get back to me|" +
+    "its urgent|it's urgent|it is urgent|i need it today|we need it|and you didnt|and you didn't|and you didnt do it|and you didn't do it",
 )
 // "… then post it": the bot's own next step.
-const halts = set("not don't dont no never nothing stop cancel wait hold if unless my i i'll ill")
+const halts = set("not don't dont no never nothing stop cancel wait hold pause save first if unless when before or my i i'll ill")
 function harmless(list) {
   for (let at = 0; at < list.length; ) {
     if ((list[at] === 'then' || list[at] === 'and') && at + 1 < list.length) {
       let i = at + 1
       if (list[i] === 'then') i++
-      const own = (works.has(list[i]) && list[i] !== 'stop') || starts(list, i, ['tell', 'me']) || starts(list, i, ['let', 'me', 'know'])
-      if (own) return !list.slice(i).some((word) => halts.has(word))
+      // "… then tell me when she answers" waits on her, not on him.
+      const report = starts(list, i, ['tell', 'me']) || starts(list, i, ['let', 'me', 'know'])
+      const own = report || (works.has(list[i]) && !halts.has(list[i]))
+      if (own && !list.slice(i).some((word) => halts.has(word) && !(report && word === 'when'))) return true
     }
     const step = take(list, at, tails)
     if (!step) return false
@@ -135,11 +158,16 @@ function stands(list, at, tells) {
 // "Got this text." and "Bob texted." are none of these.
 const chatter = set("no nope nah naw wait actually ok okay yes yeah forget that it never mind nevermind nvm scratch cancel stop hold on up shit fuck fucking bro man dude wtf ugh omg um oh hmm just lol damn goddamn sorry my bad i changed , what did say")
 const complaints = set('useless wrong behind slow broken dumb stupid sucks terrible worthless late')
+// Words that point at a text he has in front of him, not at the bot.
+const shown = set('this here from what sent sends read reading listen words text email')
 function talk(read, { list, question }) {
+  const pasted = list.some((word) => shown.has(word))
+  if (starts(list, list.indexOf('this'), ['this', 'is'])) return false
   if (read.order(list, opens(list, read).at, question)) return !list.some((word) => waits.has(word))
   if (list.every((word) => chatter.has(word))) return true
+  if (pasted) return false
   if (negations.has(list[0])) return !list.some((word) => waits.has(word) || his.has(word) || word === 'yet')
-  return list.length <= 8 && list.some((word) => complaints.has(word)) && !list.some((word) => reported.has(word))
+  return list.length <= 8 && !list.includes('message') && !list.includes('got') && list.some((word) => complaints.has(word)) && !list.some((word) => reported.has(word))
 }
 // A plain order is taken back only by what his last clause says.
 const takeaways = new Set(
@@ -150,7 +178,7 @@ function pulled(list) {
   return takeaways.has(clause.join(' ')) || ['lol no', 'lol jk'].includes(list.slice(-2).join(' '))
 }
 // Said after the order, and no part of it: cut so a newer reading can see past it.
-const asideEnds = phrases('goddamn|you idiot|idiot|dumbass|twice|ok|okay|pls|lol|real quick|so we know|as well')
+const asideEnds = phrases("goddamn|you idiot|idiot|dumbass|twice|ok|okay|pls|lol|real quick|so we know|as well|and you didnt|and you didn't|and you didnt do it|and you didn't do it")
 function trim(list) {
   let end = list.length
   for (let cut = true; cut; ) {
@@ -357,6 +385,7 @@ function reader(roster, members) {
       return (works.has(then) || ['worry', 'forget', 'be', 'reply', 'touch', 'wait', 'stop'].includes(then)) && list.slice(0, to.next).some((word) => telling.has(word)) ? late() : undefined
     }
     const on = next === 'and' && carries(list, to.next + 1)
+    if (!on && ['and', 'its', "it's", 'let'].includes(next) && harmless(list.slice(to.next))) return late()
     return to && (next === undefined || follows.has(next) || on) ? to : undefined
   }
 

@@ -570,3 +570,29 @@ test('a take-back in the last clause shuts a plain order too, and his words to t
   for (const text of ['ask EVA to post. and actually ask Rachel too', 'ask EVA to post. actually also ask Rachel', 'ask EVA to post. actually ask Rachel as well'])
     assert.deepEqual(who(text), ['EVA', 'Rachel'], text)
 })
+
+test('a wait he must lift hides in no message to a teammate', () => {
+  for (const wait of [
+    'ill do it', "i'll do it", 'i got it', 'ima do it', 'when I tell you', 'if I text you', "after I've checked", 'once you hear from me',
+    'once the boss approves', 'until we talk', 'unless I am there', "when I'm back", 'after you hear back from me', 'once Dave signs off',
+    'when he says so', 'if the client gives the ok',
+  ])
+    assert.deepEqual(who('actually ask Rachel about it ' + wait), [], wait)
+  for (const text of [
+    'actually tell Rachel to post only with my ok', 'actually tell Rachel not to post until friday', "actually ask Rachel to do it when she's back",
+    'actually ask Rachel what happens if I cancel',
+  ])
+    assert.deepEqual(who(text), ['Rachel'], text)
+  for (const tail of [
+    'and tell me what she says', 'and let me know', 'and report back', 'and get back to me', 'let me know when done', 'its urgent', "it's urgent",
+    'I need it today', 'we need it', 'asap', 'right now',
+  ])
+    assert.deepEqual(who('actually ask Rachel, ' + tail), ['Rachel'], tail)
+  for (const tail of ['and tell me what she says', 'and let me know', 'and report back', 'and get back to me', 'let me know when done', 'its urgent', 'I need it today', 'we need it', 'asap', 'right now'])
+    assert.deepEqual(who('actually ask Rachel ' + tail), ['Rachel'], 'no comma: ' + tail)
+  for (const text of ['actually ask Rachel about it after my ok', 'actually ask Rachel about it or dont', 'actually ask Rachel, and let me know first', 'actually ask Rachel then pause',
+    'got a dumb text. no ask Rachel', 'dont listen to this. no ask Rachel', 'tell EVA this is what bob sent. no ask Rachel'])
+    assert.deepEqual(who(text), [], text)
+  assert.deepEqual(who('actually ask Rachel. then tell me when she answers'), ['Rachel'])
+  for (const text of ['I said ask Rachel and you didnt', "I told you to ask Rachel and you didn't"]) assert.deepEqual(who(text), ['Rachel'], text)
+})
