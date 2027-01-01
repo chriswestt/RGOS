@@ -188,7 +188,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
   async function action(input, valid) {
     if (input.action === 'list') return list(load())
     if (!valid()) throw Error()
-    if (input.action === 'absorb') return absorb(input.text, valid)
+    if (input.action === 'absorb') return absorb(input.text, valid, input.asked)
     const before = load()
     if (input.action === 'remove') {
       const item = findCurrent(before, input)
@@ -288,12 +288,12 @@ export function createVault({ directory, key, fetcher = fetch }) {
   // The owner pasted a key into a chat. Save it straight away, name it from
   // what they wrote and hand back the message without the value. A new key for
   // a name already in use replaces the old one, as pasting it was the request.
-  async function absorb(text, valid) {
+  async function absorb(text, valid, asked) {
     if (typeof text !== 'string' || !text || text.length > 32000) throw Error()
     if (hasPrivateKey(text))
       fail('Private key files don’t fit in a chat message. Add it in Vault as a single line instead.')
     const saved = []
-    const secrets = findSecrets(text)
+    const secrets = findSecrets(text, asked)
     for (const row of load())
       if (row.value?.length >= 8 && !isAddress(row.value) && text.includes(row.value) && !secrets.some((s) => s.value === row.value))
         secrets.push({ value: row.value })
@@ -417,6 +417,6 @@ export function createVault({ directory, key, fetcher = fetch }) {
     names,
     values,
     containsSecret,
-    absorb: (text) => absorb(text, () => true),
+    absorb: (text, asked) => absorb(text, () => true, asked),
   }
 }

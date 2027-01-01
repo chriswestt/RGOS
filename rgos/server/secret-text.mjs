@@ -23,6 +23,10 @@ const labeled =
   /\b(api[ _-]?key|access[ _-]?token|client[ _-]?secret|token|secret|password|passcode|passwd)\b[ \t]*(:|=|is\b)[ \t]*["'`]?([^\s"'`]+)/gi
 const bearer = /\bBearer[ \t]+([^\s"'`]{12,})/gi
 const opaque = /(?:^|[^\w/.=-])([A-Za-z0-9_-]{24,200}|eyJ[\w-]+\.[\w-]+\.[\w-]+)(?![\w-])/g
+// A login token gives itself away by its shape, so it needs no cue word.
+const jwt = /(?<![\w-])eyJ[\w-]{7,}\.eyJ[\w-]{7,}\.[\w-]{10,}(?![\w-])/g
+const variableAsked = /^[A-Za-z_][A-Za-z0-9_]{1,79}$/
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const cue = /\b(?:key|token|secret|credential|password|api)s?\b/i
 const example = /^(?:\$|<|\{|\[|your[_-]|my[_-]|x{3,}|\.{3}|\*+|placeholder|example$)/i
 const placeholder = /\[[A-Za-z0-9_]{1,96} saved in Vault\]/g
@@ -59,9 +63,16 @@ function service(text, start, end) {
     .toUpperCase()
 }
 
+// The variable names a bot just asked the owner for. Anything odd is ignored.
+const askedNames = (asked) =>
+  Array.isArray(asked) && asked.length <= 8 && asked.every((n) => typeof n === 'string' && variableAsked.test(n))
+    ? [...new Set(asked.map((n) => n.toUpperCase()))]
+    : []
+
 // Every distinct secret in a message, with the best name RGOS can give it.
-export function findSecrets(input) {
+export function findSecrets(input, asked) {
   if (typeof input !== 'string' || !input) return []
+  const names = askedNames(asked)
   // Saved references are not secrets. Keep offsets stable for naming.
   const text = input.replace(placeholder, (s) => ' '.repeat(s.length))
   const found = new Map()
@@ -106,16 +117,41 @@ export function findSecrets(input) {
     if ((alone || strong) && !example.test(value) && !/^(?:bearer|https?:)/i.test(value))
       add(value, m.index + m[0].lastIndexOf(value), undefined, password ? 'PASSWORD' : /token/i.test(m[1]) ? 'TOKEN' : 'API_KEY')
   }
+  for (const m of text.matchAll(jwt)) add(m[0], m.index)
   for (const m of text.matchAll(opaque)) {
     const at = m.index + m[0].indexOf(m[1])
     const near = text.slice(Math.max(0, at - 90), at) + ' ' + text.slice(at + m[1].length, at + m[1].length + 60)
-    if (mixed(m[1]) && (m[1].length === 64 || cue.test(near))) add(m[1], at)
+    // After a bot asks for a key a bare token is one, unless it is plainly an id, a file or part of a link.
+    const expected = () =>
+      names.length > 0 &&
+      m[1].length >= 24 &&
+      !uuid.test(m[1]) &&
+      !/^\.[A-Za-z0-9]/.test(text.slice(at + m[1].length)) &&
+      !/:\/\/\S*$/.test(text.slice(0, at))
+    if (mixed(m[1]) && (m[1].length === 64 || cue.test(near) || expected())) add(m[1], at)
   }
   // Keep the longest match where one value contains another.
   const all = [...found.values()]
-  return all.filter((a) => !all.some((b) => b !== a && b.value.length > a.value.length && b.value.includes(a.value)))
+  const secrets = all.filter((a) => !all.some((b) => b !== a && b.value.length > a.value.length && b.value.includes(a.value)))
+  nameAsAsked(secrets, names)
+  return secrets
 }
-export const hasSecret = (text) =>
-  typeof text === 'string' && (privateKey.test(text) || findSecrets(text).length > 0)
+// A lone unnamed secret is the one the bot asked for.
+function nameAsAsked(secrets, names) {
+  const unnamed = secrets.filter((s) => !s.named)
+  if (unnamed.length !== 1) return
+  const [secret] = unnamed
+  let matches = names
+  if (names.length > 1) {
+    // The guessed service picks between several names.
+    const guess = secret.variable?.slice(0, -secret.kind.length - 1)
+    matches = guess ? names.filter((n) => n.startsWith(guess + '_')) : []
+  }
+  // A name already written out for another value would be overwritten.
+  if (matches.length !== 1 || secrets.some((s) => s.named && s.variable === matches[0])) return
+  Object.assign(secret, { variable: matches[0], named: true })
+}
+export const hasSecret = (text, asked) =>
+  typeof text === 'string' && (privateKey.test(text) || findSecrets(text, asked).length > 0)
 export const hasPrivateKey = (text) => typeof text === 'string' && privateKey.test(text)
 export const savedReference = (variable) => '[' + variable + ' saved in Vault]'

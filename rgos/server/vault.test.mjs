@@ -501,3 +501,20 @@ test('Vault usage notes survive rotation, show alongside names and never accept 
   const [cleared] = await save({ note: '' }, { id: rotated.id, revision: rotated.revision })
   assert.equal(cleared.fields.note, undefined)
 })
+
+test('a bare pasted key is saved, under the name the bot asked for', async (t) => {
+  const jwt = ['eyJ' + 'a1B2'.repeat(20), 'eyJ' + 'c3D4'.repeat(60), 'e5F6'.repeat(11)].join('.')
+  const said = jwt + '\n\n\nHere it is!'
+  const vault = createVault(setup(t))
+  const result = await vault.absorb(said, ['TWENTY_API_KEY'])
+  assert.equal(result.text, '[TWENTY_API_KEY saved in Vault]\n\n\nHere it is!')
+  assert.equal(vault.secret('TWENTY_API_KEY').value, jwt)
+  const unasked = createVault(setup(t))
+  assert.equal((await unasked.absorb(said)).text, '[API_KEY saved in Vault]\n\n\nHere it is!')
+  assert.equal(unasked.secret('API_KEY').value, jwt)
+  // The owner endpoint passes the asked names on too.
+  const token = 'q7R8'.repeat(10)
+  const viaAction = await vault.action({ action: 'absorb', text: token, asked: ['OTHER_API_KEY'] }, valid)
+  assert.equal(viaAction.text, '[OTHER_API_KEY saved in Vault]')
+  assert.equal(vault.secret('OTHER_API_KEY').value, token)
+})
