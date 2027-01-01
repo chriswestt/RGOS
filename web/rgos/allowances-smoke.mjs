@@ -52,6 +52,7 @@ const accounts = () => ({
 })
 const services = {
   runtime,
+  computer: () => ({ configured: true, host: 'Hetzner', name: 'Test', memory: 1000, available: 500, cores: 1, os: 'Linux', uptime: 60 }),
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
   push: { publicKey: null, hasDevices: () => false },
   subscribe(f) {

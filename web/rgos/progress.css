@@ -169,3 +169,39 @@
   vertical-align: -0.1em;
   background: var(--sender-focus, var(--blue));
 }
+
+/* Fit the primary controls to the actual chat column, including split views. */
+@container (min-width: 420px) {
+  .send-area .composer:not(:has(.recipient, .reply-draft)) {
+    flex-wrap: nowrap;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 7px;
+    border-radius: 22px;
+  }
+  .send-area .composer:not(:has(.recipient, .reply-draft)) textarea {
+    flex: 1;
+    order: 0;
+    width: auto;
+    min-height: 28px;
+    padding: 3px 2px;
+  }
+  .send-area .composer:not(:has(.recipient, .reply-draft)) .chip {
+    min-height: 28px;
+  }
+  .send-area .composer:not(:has(.recipient, .reply-draft)) .compose-circle {
+    width: 28px;
+    height: 28px;
+  }
+}
+@container (max-width: 615px) {
+  .composer .select-model:not(.override) span:not(.auto-mark) {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  .send-area .composer:not(:has(.recipient, .reply-draft)) .compose-circle {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}

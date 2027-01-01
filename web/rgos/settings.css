@@ -94,13 +94,13 @@
 }
 @media (min-width: 760px) {
   .rp-popup.rp-settings {
-    width: min(776px, 100%);
+    width: min(900px, 100%);
   }
   .rp-settings .rp-rail {
-    width: 194px;
+    width: clamp(194px, 24vw, 216px);
     padding: 21px 12px;
     gap: 4px;
-    background: color-mix(in srgb, var(--surface) 50%, var(--panel));
+    background: var(--panel);
   }
   .rp-settings .pref-rail-title {
     display: block;
@@ -125,7 +125,9 @@
     display: block;
   }
   .rp-settings .rp-rail button[aria-current] {
-    font-weight: 550;
+    background: var(--hover);
+    color: var(--text);
+    font-weight: 500;
   }
   .rp-settings .rp-rail .pref-find-button {
     margin-bottom: 10px;

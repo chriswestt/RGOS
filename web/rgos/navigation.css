@@ -21,12 +21,15 @@
   flex-shrink: 1;
   padding: 0 4px;
 }
-.who .who-toggle > svg {
-  flex-shrink: 0;
-  color: var(--muted);
+.who .who-toggle strong {
+  font-size: 14px;
+  letter-spacing: 0;
+  font-weight: 450;
 }
-.who .who-toggle[aria-expanded='true'] > svg {
-  transform: rotate(180deg);
+@media (hover: hover) and (pointer: fine) {
+  .chat-head:not(:hover, :focus-within) :is(.quick-files, .head-end > button:first-child:not(:only-child)) {
+    opacity: 0;
+  }
 }
 .who .who-avatar:hover,
 .who .who-toggle:hover {

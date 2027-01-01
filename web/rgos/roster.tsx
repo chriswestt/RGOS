@@ -12,7 +12,6 @@ import {
   FolderPlus,
   Folders,
   Mail,
-  MoreHorizontal,
   Pause,
   Pencil,
   Pin,
@@ -160,7 +159,7 @@ export function RosterList({
 }) {
   const [peek] = useState(() => Tooltip.createHandle<Thread>())
   const [menu] = useState(() => Menu.createHandle<Thread>())
-  const { list, hidden, placement, change, pinned: pins, groups, rest, sections, update } = roster
+  const { hidden, placement, change, pinned: pins, groups, rest, sections, update } = roster
   const [dialog, open] = useState<SectionDialog>()
   const [warning, warn] = useState('')
   const [showHidden, disclose] = useState(false)
@@ -246,7 +245,7 @@ export function RosterList({
           <Tooltip.Trigger
             handle={peek}
             payload={t}
-            disabled={expanded}
+            disabled={expanded && !pinned}
             delay={0}
             {...press}
             id={'roster-chat-' + t.id}
@@ -256,12 +255,12 @@ export function RosterList({
             data-unread={unread.has(t.id) || undefined}
             aria-label={t.title}
             aria-description={description || undefined}
-            title={expanded ? [t.title, description].filter(Boolean).join(' · ') : undefined}
+            title={expanded && !pinned ? t.title : undefined}
             aria-current={t.id === current ? 'page' : undefined}
             onClick={() => visit(t.id)}
           >
             <span className="portrait">
-              <Portrait thread={t} bots={state.bots} size={expanded ? 36 : 30} />
+              <Portrait thread={t} bots={state.bots} size={expanded && pinned ? 60 : expanded ? 36 : 32} />
               {pinned && <Pin className="pinned" size={15} />}
               {running && !stuck && <i aria-label="Working" className="busy-ring" />}
               {!running && !!queued && !stuck && <Clock3 size={16} className="queued" aria-hidden />}
@@ -302,6 +301,11 @@ export function RosterList({
   }
   return (
     <nav className="rail-list" aria-label="Chat list">
+      {!!pins.length && (
+        <div className="rs-block rs-pins" role="group" aria-label="Pinned chats">
+          {pins.map(row)}
+        </div>
+      )}
       {groups.length ? (
         <>
           <button
@@ -318,12 +322,6 @@ export function RosterList({
               </>
             )}
           </button>
-          {!!pins.length && (
-            <div className="rs-block" role="group" aria-label="Pinned chats">
-              {expanded && <div className="rs-label">Pinned</div>}
-              {pins.map(row)}
-            </div>
-          )}
           {groups.map(({ section: s, chats }) => {
             const active = chats.some((t) => t.id === current)
             const alerts = chats.filter((t) => unread.has(t.id)).length
@@ -370,7 +368,7 @@ export function RosterList({
                       title="Edit section"
                       onClick={() => open({ mode: 'edit', section: s })}
                     >
-                      <MoreHorizontal size={16} />
+                      <Settings2 size={15} />
                     </button>
                   )}
                 </div>
@@ -387,7 +385,7 @@ export function RosterList({
         </>
       ) : (
         <>
-          {list.map(row)}
+          {rest.map(row)}
           <button
             className="rs-manage"
             aria-label="New section"
@@ -433,7 +431,7 @@ export function RosterList({
               title="Manage hidden chats"
               aria-label="Hidden chats"
             >
-              <MoreHorizontal size={16} />
+              <Settings2 size={15} />
             </button>
           </div>
           {showHidden && hidden.map(row)}
@@ -472,10 +470,10 @@ export function RosterList({
           placement={placement}
         />
       )}
-      <Tooltip.Root handle={peek} disabled={expanded} disableHoverablePopup>
+      <Tooltip.Root handle={peek} disableHoverablePopup>
         {({ payload: t }) =>
           t &&
-          !expanded && (
+          (!expanded || placement[t.id] === 'pinned') && (
             <Tooltip.Portal>
               <Tooltip.Positioner side="right" sideOffset={8} collisionPadding={6} className="rail-peek-pos">
                 <Tooltip.Popup role="tooltip" className="rail-peek">

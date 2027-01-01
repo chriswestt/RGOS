@@ -555,9 +555,14 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
     }
   }, [thread?.title, state.phoneAlerts])
   const navigation = useRef({ index: 0, last: 0 })
-  function select(id: string, focus?: MessageFocus) {
+  function select(id: string, focus?: MessageFocus, fromRoster = false) {
     if (id) clearThreadUnread(id)
-    if (id !== thread?.id) setDetailsFor(undefined)
+    if (id !== thread?.id) {
+      // Keep the docked inspector alongside the new chat. A phone sheet closes on navigation.
+      setDetailsFor((open) =>
+        fromRoster && open && id && matchMedia('(min-width: 1180px)').matches ? { id } : undefined,
+      )
+    }
     deferAlert(undefined)
     const path = chatPath(id, focus?.id, focus?.page)
     if (location.pathname + location.hash !== path) {
@@ -733,6 +738,9 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
               {expanded ? (
                 <>
                   <Mark />
+                  <button className="icon rail-search" aria-label="Search" title={'Search · ' + mod + 'K'} onClick={showNew}>
+                    <Search size={18} />
+                  </button>
                   {!mobile && (
                     <button
                       aria-label="Collapse sidebar"
@@ -748,12 +756,6 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
                 </>
               ) : null}
             </div>
-            {expanded && (
-              <button className="rail-search" onClick={showNew}>
-                <Search size={16} />
-                Search<kbd>{mod}K</kbd>
-              </button>
-            )}
             <RosterList
               state={state}
               roster={roster}
@@ -763,7 +765,7 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
               last={last}
               unread={unread}
               unsent={unsent}
-              select={select}
+              select={(id) => select(id, undefined, true)}
               openHidden={openHidden}
               expanded={expanded}
             />
@@ -1044,6 +1046,29 @@ function Workspace({ state: known, refresh }: { state: Snapshot; refresh: () => 
   )
 }
 function App() {
+  useLayoutEffect(() => {
+    // iOS resizes the visual viewport while the layout viewport stays full height.
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const style = document.documentElement.style
+    const fit = () => {
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        style.setProperty('--visible-height', viewport.height + 'px')
+        style.setProperty('--visible-top', viewport.offsetTop + 'px')
+      } else {
+        style.removeProperty('--visible-height')
+        style.removeProperty('--visible-top')
+      }
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+    }
+  }, [])
+
   const [state, set] = useState<Snapshot>()
   const [login, lock] = useState<false | 'phone' | 'owner'>(false)
   const [error, showError] = useState('')

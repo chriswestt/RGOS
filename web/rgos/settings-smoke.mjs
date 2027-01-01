@@ -211,7 +211,8 @@ try {
       const start = [...chat.querySelectorAll('.apps-link,.mobile-only')].find((e) => e.clientWidth)
       return {
         overlap: who.right > end.left || (start && start.getBoundingClientRect().right > who.left) || false,
-        covered: header.bottom > rect('.stream').top,
+        // The floating header fades over history. The first message at scrollTop 0 must clear it.
+        covered: header.bottom > rect('.stream').top + parseFloat(getComputedStyle(chat.querySelector('.stream')).paddingTop) + 1,
       }
     })
     assert.deepEqual(issues, { overlap: false, covered: false })
