@@ -10,8 +10,37 @@
 //   "Add" on a page whose address says nothing of money and shows no total;
 // - words of its own a site made up ("Let's go", "Make it mine", "Unlock");
 // - a switch or tick box that turns a charge on by itself (auto top-up);
-// - a button drawn by script that says one thing and does another.
+// - a button drawn by script that says one thing and does another;
+// - a form that sends itself when a box is filled, or on blur with Tab: filling
+//   a box is never checked.
 import { ads } from './app-spend.mjs'
+
+// ---- The keys a bot may press ----
+
+const modifier = /^(shift|control|ctrl|alt|meta|controlormeta|cmd|command|option|super)(?:left|right)?$/i
+const named = 'Tab Escape Backspace Delete ArrowUp ArrowDown ArrowLeft ArrowRight Home End PageUp PageDown F5'.split(' ')
+export const keyRefused = 'That key is not available. Use look and click instead.'
+// One reading of a key, used both to judge it and to send it. Nothing when the
+// key is not available: any chord but Shift+Tab, and any name not listed.
+export function parseKey(input) {
+  let rest = String(input ?? '')
+  const held = []
+  for (let found; (found = /^([^+]+)\+(?=[\s\S])/.exec(rest)) && modifier.test(found[1].trim()); rest = rest.slice(found[0].length))
+    held.push(found[1].trim().toLowerCase().replace(/(?:left|right)$/, ''))
+  const word = rest.length > 1 ? rest.trim() : rest
+  let name
+  if (/^(?:[\r\n]|\r\n|enter|return|numpadenter)$/i.test(word) || /^[\r\n]+$/.test(rest)) name = 'Enter'
+  else if (/^(?: |space|spacebar)$/i.test(word)) name = 'Space'
+  else name = named.find((key) => key.toLowerCase() === word.toLowerCase()) ?? (/^[^\p{C}\p{Z}]$/u.test(word) ? word : undefined)
+  if (!name || (held.length && !(name === 'Tab' && held.every((each) => each === 'shift')))) return
+  return {
+    // As it is sent to the page.
+    key: held.length ? 'Shift+Tab' : name,
+    name,
+    // False for the keys that only move about or take away.
+    presses: name === 'F5' || name === 'Enter' || name === 'Space' || !named.includes(name),
+  }
+}
 
 // ---- Ads never wait ----
 
@@ -213,6 +242,8 @@ function judge({ label, role, tag, type, form, url, total, key }, named, worded)
   const really = element === 'option' || (/^(?:input|label)$/.test(element) && /^(?:checkbox|radio)$/.test(input))
   const enter = /^(?:enter|return|numpadenter)$/i.test(String(key ?? ''))
   if (really && !enter) return no
+  // In a box any other key only types.
+  if (typing && key && !enter) return no
   // The control's own words count only when it is something you press.
   const own = typing || really ? '' : text
   // "Cancel" or "Edit" inside a payment form does not send it.

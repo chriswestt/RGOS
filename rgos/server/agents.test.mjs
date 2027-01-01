@@ -2883,6 +2883,8 @@ async function browserService() {
     seen: [],
     // Thrown by the next press.
     broken: '',
+    // The moves as they arrived, token and all.
+    sent: [],
   }
   const page = (text = 'Your order') => ({ url: s.url, title: 'Checkout', text, items: ['[e1] button "Place order"', '[e2] button "Sign in"', '[e3] textbox "Password"'], more: false })
   const plain = (message) => Object.assign(Error(message), { expose: true })
@@ -2896,6 +2898,7 @@ async function browserService() {
       return found ?? { label: '', role: '', form: '', url: s.url, total: '' }
     },
     async act(bot, move, ctx) {
+      s.sent.push(move)
       let value = move.text
       if (move.secret !== undefined) {
         const got = await secret(move.secret, s.url, ctx).catch((error) => {
@@ -2957,7 +2960,7 @@ test('a purchase waits for a tap, and the tap covers one matching press', async 
   assert.equal(reply.approval.summary, 'Spend money: press “Place order” on amazon.com')
   assert.equal(
     reply.approval.details,
-    'This would place an order on amazon.com for $45.10.\nSite: amazon.com\nButton: “Place order”\nTotal on the page: Order total: $45.10\nApproving lets this bot press that button once.',
+    'This would place an order on amazon.com for $45.10.\nSite: amazon.com\nPage: /gp/buy/spc\nPage title: Checkout\nButton: “Place order”\nTotal on the page: Order total: $45.10\nApproving lets this bot press that button once.',
   )
   f.play = async ({ run }) => {
     got = await run((call) => each(call, [click('e2'), click('e1'), click('e1')]))
@@ -3228,4 +3231,65 @@ test('a teammate stops at a paying press and hands it back in one sentence', asy
     assert.match(answer.text, /“Pressing “Place order” on amazon\.com \(Order total: \$45\.10\) needs the owner’s approval, so open it in your own browser and do that step there\.”/)
   }
   assert.equal(web.moves.length, 0)
+})
+
+const notThere = 'That key is not available. Use look and click instead.'
+
+test('every spelling of Enter and Space is judged, and chords never reach the page', async (t) => {
+  const web = await browserService()
+  web.about = { Enter: order, Space: order, a: order, F5: order }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  const press = (key) => ['browser_press', { key }]
+  const pressing = ['Enter', 'enter', 'ENTER', '\n', '\r', '\r\n', 'Return', 'NumpadEnter', ' ', 'Space', 'spacebar', 'a', 'F5']
+  const refused = ['Shift+\n', 'Control+\r', 'control+Enter', 'ControlLeft+Enter', 'ControlOrMeta+Enter', 'Meta+\n', 'Alt+ ', 'shift+enter', 'ShiftRight+Space', 'Shift+a', 'Control+a', 'F12', 'Insert', 'a+b']
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => each(call, [...refused, ...pressing].map(press)))), 'Card.')
+  await f.ask('press the damn thing')
+  for (const [i, answer] of got.slice(0, refused.length).entries()) assert.equal(answer.text, notThere, JSON.stringify(refused[i]))
+  for (const [i, answer] of got.slice(refused.length).entries()) assert.match(answer.text, /nothing was pressed/i, JSON.stringify(pressing[i]))
+  assert.equal(web.seen.length, pressing.length)
+  assert.equal(web.moves.length, 0)
+  // Keys that only move about run at once, and a letter in a box is only a letter.
+  web.about = { a: { ...order, label: 'Name', role: 'textbox', tag: 'input', form: 'Place order' } }
+  web.seen.length = 0
+  f.play = async ({ run }) => ((got = await run((call) => each(call, ['Escape', 'shift+tab', 'arrowdown', 'a'].map(press)))), 'Ok.')
+  await f.ask('move around')
+  assert.deepEqual(web.moves.map((m) => m.key), ['Escape', 'Shift+Tab', 'ArrowDown', 'a'])
+  assert.deepEqual(web.seen.filter((step) => step.startsWith('about')), ['about a'])
+})
+
+test('an approval is for that page, and a stale element is refused without using it up', async (t) => {
+  const web = await browserService()
+  const url = 'https://www.amazon.com/gp/product/cable?x=1'
+  web.about = { e1: { ...order, url, total: '', token: 'seal-1' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('buy the cable')
+  const card = (await f.messages(runId)).find((m) => m.botId).approval
+  assert.match(card.details, /Page: \/gp\/product\/cable\n/)
+  let got
+  f.play = async ({ run }) => {
+    web.about = { e1: { ...order, url: 'https://www.amazon.com/gp/product/television', total: '', token: 'seal-2' } }
+    got = [await run((call) => call(...click('e1')))]
+    web.about = { e1: { ...order, url: url + '&y=2', total: '', token: 'seal-3' } }
+    web.broken = 'The page changed. Look again.'
+    got.push(await run((call) => call(...click('e1'))))
+    got.push(await run((call) => call(...click('e1'))))
+    return 'Done.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.match(got[0].text, /nothing was pressed/i)
+  assert.match(got[1].text, /The page changed\. Look again\..*still stands/)
+  assert.equal(got[2].ok, true)
+  assert.deepEqual(web.sent.map((m) => m.token), ['seal-3', 'seal-3'])
+})
+
+test('the Enter after typing carries what was judged', async (t) => {
+  const web = await browserService()
+  web.about = { Enter: { label: 'Sign in', role: 'button', url: 'https://example.com', total: '', token: 'seal-9' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call('browser_type', { ref: 'e3', text: 'x', submit: true })), 'Ok.')
+  await f.ask('sign in')
+  assert.deepEqual(web.sent.at(-1), { do: 'press', key: 'Enter', token: 'seal-9' })
 })

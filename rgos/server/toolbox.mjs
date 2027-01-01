@@ -10,6 +10,7 @@ import { mailboxAddress } from './gmail-drafts.mjs'
 import { mayLeave } from './outside.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { veiler } from './veil.mjs'
+import { keyRefused, parseKey } from './web-spend.mjs'
 import { transcribe } from './transcribe.mjs'
 import { FILE_MAX } from './attachment-size.mjs'
 
@@ -1270,6 +1271,7 @@ const tools = [
 // What each ref on the last page is called, so a step can be named in words.
 function seen(ctx, page) {
   ctx.pageNames ??= new Map()
+  if (page.title !== undefined) ctx.pageTitle = page.title
   for (const item of page.items ?? []) {
     const [, ref, name] = /^\[([^\]]+)\][^"]*"(.*?)"/.exec(item) ?? []
     if (ref) ctx.pageNames.set(ref, name)
@@ -1285,7 +1287,7 @@ export const siteOf = (url) => {
 }
 // The items come before the text, so a cut never loses what can be pressed.
 function onPage(ctx, { url, title, text: words, items, more, path: file }, summary) {
-  seen(ctx, { items })
+  seen(ctx, { items, title })
   return done({ url, title, ...(file && { saved_to: file }), more, items, text: words }, summary)
 }
 // A step on the page. `out` marks one that may have sent something.
@@ -1355,11 +1357,14 @@ tools.push(
   tool(
     'browser_press',
     'act',
-    'Press a key on your page, such as Enter, Tab, Escape or ArrowDown.',
+    'Press one key on your page: Enter, Space, Tab, Shift+Tab, Escape, Backspace, Delete, an arrow, Home, End, PageUp, PageDown, F5 or a single character. No other combinations.',
     object({ key: text(40) }, ['key']),
     browsing,
-    (deps, ctx, { key }) =>
-      move(deps, ctx, { do: 'press', key: /^[\r\n]$/.test(key) ? 'Enter' : key }, `Pressed ${short(key, 20)}`, /enter$|space$|^\s$/i.test(key)),
+    (deps, ctx, { key }) => {
+      const parsed = parseKey(key)
+      if (!parsed) return fail(keyRefused, 'Did not press that key')
+      return move(deps, ctx, { do: 'press', key: parsed.key }, `Pressed ${parsed.key}`, parsed.name === 'Enter' || parsed.name === 'Space')
+    },
   ),
   tool(
     'browser_choose',
