@@ -159,16 +159,21 @@ try {
     assert.equal(await page.evaluate(() => window.voicesFixture?.installed), true)
   }
   const button = (name, root = page) => root.getByRole('button', { name, exact: true })
-  const panel = page.locator('#chat-details')
+  // The details panel only picks a voice. Speed and preview are on the bot's page.
+  const panel = page.locator('.bot-page')
+  const details = page.locator('#chat-details')
   const voice = panel.getByRole('combobox', { name: 'Voice', exact: true })
   const speed = panel.getByRole('combobox', { name: 'Speed', exact: true })
   const log = () => page.evaluate(() => window.voicesFixture.log)
   const open = async () => {
     await page.locator('#details-toggle').click()
+    await details
+      .getByRole('button', { name: /^(Bot settings page|All settings)$/ })
+      .click()
     await expect(voice).toBeVisible()
   }
   const close = async () => {
-    await button('Close', panel).click()
+    await button('Close bot settings', panel).click()
     await expect(panel).toHaveCount(0)
   }
   async function read(name, factor) {
@@ -180,7 +185,7 @@ try {
   }
   async function snap(label) {
     await voice.scrollIntoViewIfNeeded()
-    assert.ok(await page.locator('.bot-voice').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    assert.ok(await panel.locator('.bot-voice').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
     if (process.env.RGOS_SCREENSHOTS)
       await page.screenshot({
         path: process.env.RGOS_SCREENSHOTS + '/bot-voice-' + label + '.png',
