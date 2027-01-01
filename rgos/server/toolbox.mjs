@@ -11,6 +11,7 @@ import { mayLeave } from './outside.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { veiler } from './veil.mjs'
 import { transcribe } from './transcribe.mjs'
+import { FILE_MAX } from './attachment-size.mjs'
 
 const contentLimit = 60000
 const summaryLimit = 140
@@ -145,40 +146,82 @@ function reason(error) {
 
 // ---- tool behaviour
 
-const sendLimit = 25 * 1024 ** 2
+// A file is read for keys in windows of about this much, each starting with the
+// end of the one before. A saved value is at most 8192 characters, so the
+// overlap holds any one of them whole.
+const scanStep = 1024 ** 2
+const scanOverlap = 64 * 1024
 
-// A file that carries a key never goes into the chat.
-function carriesKey(outbox, data) {
-  const words = data.toString('utf8')
-  if (outbox.saved(words) || hasPrivateKey(words)) return true
-  // Bytes of a picture or video look like a key by chance, so only text is read for the rest.
-  if (data.includes(0)) return false
-  // In pieces, so a long file cannot stall the server.
-  for (let at = 0; at < words.length; at += 100000) if (outbox.secret(words.slice(at, at + 101000))) return true
-  return false
+// Passes a file on while reading it for keys. A file that carries one never goes
+// into the chat: the stream fails, so nothing of it is kept.
+async function* scanned(outbox, chunks, found) {
+  let held = []
+  let waiting = 0
+  let tail = Buffer.alloc(0)
+  let looks = false
+  let binary = false
+  const stop = () => {
+    found.key = true
+    throw Error('The file holds a key.')
+  }
+  const look = () => {
+    const window = Buffer.concat([tail, ...held])
+    held = []
+    waiting = 0
+    tail = Buffer.from(window.subarray(-scanOverlap))
+    binary ||= window.includes(0)
+    const words = window.toString('utf8')
+    if (outbox.saved(words) || hasPrivateKey(words)) stop()
+    // Bytes of a picture or video look like a key by chance, so only text is read for the rest.
+    if (binary) return
+    for (let at = 0; at < words.length && !looks; at += 100000) looks = !!outbox.secret(words.slice(at, at + 101000))
+  }
+  try {
+    for await (const chunk of chunks) {
+      held.push(chunk)
+      waiting += chunk.length
+      if (waiting >= scanStep) look()
+      yield chunk
+    }
+    if (waiting) look()
+    if (looks && !binary) stop()
+  } catch (error) {
+    // Kept, because whoever is saving the file may report only that it could not.
+    found.error = error
+    throw error
+  }
 }
 
 async function fileSend(deps, ctx, args) {
   const name = (args.name ?? args.path.split('/').filter(Boolean).pop() ?? '').trim()
   const big = () =>
     fail(
-      'Not sent. That file is larger than 25 MiB. Compress it or split it into parts, then send those.',
-      'Did not send a file over 25 MiB',
+      'Not sent. That file is larger than 4 GiB. Compress it or split it into parts, then send those.',
+      'Did not send a file over 4 GiB',
     )
-  let data
-  try {
-    ;({ data } = await deps.computer.take({ path: args.path, max: sendLimit }, ctx.signal))
-  } catch (error) {
-    if (!ctx.signal?.aborted && error?.expose && /too (big|large)|larger than|MiB|\bMB\b/i.test(error.message)) return big()
-    throw error
-  }
-  if (data.length > sendLimit) return big()
-  if (deps.outbox.secret(name) || carriesKey(deps.outbox, data))
-    return fail(
+  const keyed = () =>
+    fail(
       'Not sent. This file holds a key or password, and those never go into the chat. Take it out and send a clean copy.',
       'Did not send a file that holds a key',
     )
-  await deps.outbox.add(ctx, name, data)
+  if (deps.outbox.secret(name)) return keyed()
+  let file
+  try {
+    file = await deps.computer.open({ path: args.path, max: FILE_MAX }, ctx.signal)
+    const found = {}
+    try {
+      await deps.outbox.add(ctx, name, { size: file.size, source: scanned(deps.outbox, file.stream, found) })
+    } catch (error) {
+      if (found.key) return keyed()
+      throw found.error ?? error
+    }
+  } catch (error) {
+    if (error?.holdsKey) return keyed()
+    if (!ctx.signal?.aborted && (error?.tooBig || (error?.expose && /over 4 GB/.test(error.message)))) return big()
+    throw error
+  } finally {
+    file?.close?.()
+  }
   // It has reached him, so saying so is true.
   ctx.reach?.()
   return done(`Sent. ${name} is attached to your reply.`, `Sent the file ${short(name, 100)}`)
@@ -772,12 +815,12 @@ const tools = [
   tool(
     'file_send',
     'act',
-    'Give the owner a file from your computer. It is attached to your reply in this chat. Up to 25 MiB.',
+    'Give the owner a file from your computer. It is attached to your reply in this chat. Up to 4 GiB.',
     object(
       { path: path('The file, relative to /workspace or absolute.'), name: text(200, 'The file name he sees. Default: the name in the path.') },
       ['path'],
     ),
-    (deps) => !!deps.outbox && !!deps.computer?.take,
+    (deps) => !!deps.outbox && !!deps.computer?.open,
     fileSend,
   ),
   tool(

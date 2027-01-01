@@ -248,8 +248,8 @@ test('the default transport posts JSON over a unix socket and maps errors', asyn
       if (req.url === '/read') return res.writeHead(400).end('{"error":"That file is not text."}')
       if (req.url === '/write') return res.writeHead(500).end('oops')
       if (req.url === '/list') return res.end('not json')
-      // How a service from before /take answers.
-      if (req.url === '/take') return res.writeHead(404).end('{"error":"There is no such action."}')
+      // How a service from before /take and the streams answers.
+      if (req.url === '/take' || req.url === '/streams') return res.writeHead(404).end('{"error":"There is no such action."}')
       if (req.url === '/search') return res.end('"' + 'a'.repeat(2 * 1024 * 1024) + '"')
       // /health never answers, so the caller has to stop it.
     })

@@ -688,3 +688,78 @@ test('transcribe gives the bot the plain reason when it fails', async () => {
   assert.equal(result.content, 'Hearing is not set up on the bots’ computer yet.')
   assert.equal(result.summary, 'Could not transcribe a.m4a')
 })
+
+// A file on the computer in the chunks given, and a store that keeps it only when all of it arrived.
+function sending(chunks, { looks = () => false } = {}) {
+  const saved = 'sk_' + 'live_' + 'k9L8'.repeat(8)
+  const kept = []
+  let closed = 0
+  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const { call } = setup({
+    computer: {
+      async open() {
+        async function* stream() {
+          yield* chunks
+        }
+        return { size, stream: stream(), close: () => closed++ }
+      },
+    },
+    outbox: {
+      saved: (words) => words.includes(saved),
+      secret: looks,
+      async add(ctx, name, { size, source }) {
+        const got = []
+        try {
+          for await (const chunk of source) got.push(chunk)
+        } catch {
+          // A store says only that it could not.
+          throw Object.assign(Error('Could not save the file. Check RGOS storage.'), { expose: true })
+        }
+        kept.push({ name, size, data: Buffer.concat(got) })
+      },
+    },
+  })
+  return { saved, kept, closed: () => closed, send: () => call('file_send', { path: 'out/final cut.mp4' }) }
+}
+const inPieces = (data, step) =>
+  Array.from({ length: Math.ceil(data.length / step) }, (_, i) => data.subarray(i * step, (i + 1) * step))
+
+test('file_send streams the file on as it is', async () => {
+  const data = Buffer.alloc(3 * 1024 ** 2, 'x')
+  const f = sending(inPieces(data, 65536))
+  const result = await f.send()
+  assert.equal(result.ok, true, result.content)
+  assert.equal(f.kept[0].name, 'final cut.mp4')
+  assert.equal(f.kept[0].size, data.length)
+  assert.ok(f.kept[0].data.equals(data))
+  assert.equal(f.closed(), 1)
+})
+
+test('a key cut in two by a chunk border or a window border is caught and nothing is kept', async () => {
+  const head = 'sk_' + 'live_' + 'k9L8'.repeat(8)
+  // Inside one window, across its end, and far into a long file, with binary bytes around it.
+  for (const at of [100000 - 7, 1024 ** 2 - 7, 3 * 1024 ** 2 - 20]) {
+    const data = Buffer.alloc(4 * 1024 ** 2, at % 2 ? 0 : 'a')
+    data.write(head, at)
+    const f = sending(inPieces(data, at === 100000 - 7 ? 100000 : 65536))
+    const result = await f.send()
+    assert.equal(result.ok, false)
+    assert.match(result.content, /Not sent\. This file holds a key or password/)
+    assert.equal(f.kept.length, 0)
+  }
+  const pem = Buffer.from('a'.repeat(1024 ** 2 - 5) + '-----BEGIN OPENSSH PRIVATE KEY-----\n')
+  const f = sending(inPieces(pem, 1000))
+  assert.match((await f.send()).content, /holds a key/)
+  assert.equal(f.kept.length, 0)
+})
+
+test('what only looks like a key counts in text, not in a picture or video', async () => {
+  const looks = (words) => words.includes('password=')
+  const text = Buffer.from('a'.repeat(2 * 1024 ** 2) + ' password=hunter22 ' + 'b'.repeat(2 * 1024 ** 2))
+  const plain = sending(inPieces(text, 65536), { looks })
+  assert.match((await plain.send()).content, /holds a key/)
+  assert.equal(plain.kept.length, 0)
+  // A zero byte anywhere, even after the match, marks it as not text.
+  const video = sending(inPieces(Buffer.concat([text, Buffer.alloc(10)]), 65536), { looks })
+  assert.equal((await video.send()).ok, true)
+})

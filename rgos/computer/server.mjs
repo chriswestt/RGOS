@@ -1,10 +1,12 @@
 // The bots' computer: shell commands and workspace files, served on a unix socket by its own unix user.
 // Node built-ins only. The app passes just the keys requested for one command.
 import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, stat, statfs as diskStats } from 'node:fs/promises'
 import { connect, createServer as createNetServer } from 'node:net'
 import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { userInfo } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -13,6 +15,15 @@ import { fileURLToPath } from 'node:url'
 const MB = 1024 * 1024
 const CHUNK = MB
 const MAX_FILE = 100 * MB
+// Streamed files. This file is installed on its own, so the sizes are written out
+// here; a test holds them to server/attachment-size.mjs.
+const FILE_MAX = 4 * 1024 * MB
+const BIG_FILE = 100 * MB
+// What an arriving file must leave free on the workspace disk.
+const FREE_MIN = 3 * 1024 * MB
+// A big copy in the inbox is cleared after a week. The app copies it again when a bot needs it.
+const DAY = 24 * 60 * 60 * 1000
+const INBOX_KEEP = 7 * DAY
 const HEAD = 20_000
 const TAIL = 40_000
 const TOOLS = ['rg', 'ffmpeg', 'python3', 'node', 'git', 'jq']
@@ -154,6 +165,7 @@ function integer(value, fallback, min, max, name) {
 
 export function createComputer({
   workspace, tmp = '/tmp', maxRunning = 8, rg = true, processes = dedicated && linuxProcesses,
+  freeMin = FREE_MIN, statfs = diskStats,
 }) {
   if (lstatSync(resolve(workspace)).isSymbolicLink()) throw Error('The workspace cannot be a symbolic link.')
   const running = new Set()
@@ -161,6 +173,8 @@ export function createComputer({
   let commands = 0
   let active = 0
   let alone = false
+  // Bytes promised to files still arriving, so two of them cannot take the same room.
+  let incoming = 0
 
   const baseEnv = (home = workspace) => ({ PATH, HOME: home, LANG: 'C.UTF-8', TERM: 'dumb', WORKSPACE: workspace })
 
@@ -423,6 +437,121 @@ export function createComputer({
     }
   }
 
+  // One whole file as raw bytes. It arrives in a .part file beside its place and
+  // is renamed only when every byte is there and its SHA-256 agrees.
+  async function putStream(req, res, query, expects) {
+    const size = Number(query.get('size') || NaN)
+    if (!Number.isSafeInteger(size) || size < 0) throw new Refuse('size must be a whole number of at least 0.')
+    if (size > FILE_MAX) throw new Refuse('That file would be over 4 GB.', 413)
+    const input = query.get('path')
+    // The same path rules as put.
+    const target = async () => {
+      const found = await confine(workspace, input)
+      const info = await stat(found.path).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (info && !info.isFile()) throw new Refuse('That path is not a file.')
+      return found
+    }
+    const { root, path } = await target()
+    const disk = await statfs(root)
+    if (disk.bavail * disk.bsize - incoming - size < freeMin)
+      throw new Refuse('The computer’s disk is nearly full. Delete some big files on it first.', 507)
+    incoming += size
+    let left = size
+    const part = join(dirname(path), `.rgos-${randomUUID()}.part`)
+    let file
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      file = await open(part, 'wx', 0o666)
+      // Only now is the caller told to send, so a refusal costs no bytes.
+      if (expects) res.writeContinue()
+      const hash = createHash('sha256')
+      let got = 0
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        got += chunk.length
+        if (got > size) throw new Refuse('More arrived than was announced.')
+        hash.update(chunk)
+        await file.writeFile(chunk)
+        incoming -= chunk.length
+        left -= chunk.length
+      }
+      const sha256 = hash.digest('hex')
+      if (!req.complete || got !== size || req.trailers['x-rgos-sha256'] !== sha256)
+        throw new Refuse('The file arrived damaged. Try again.', 422)
+      await file.sync()
+      await file.close()
+      // A command may have moved a folder while the file was arriving.
+      if ((await target()).path !== path) throw new Refuse('That path changed while the file was arriving.')
+      await rename(part, path)
+      return { path: relative(root, path), bytes: got, sha256 }
+    } finally {
+      incoming -= left
+      await file?.close().catch(() => {})
+      await rm(part, { force: true })
+    }
+  }
+
+  // One whole file as raw bytes, its SHA-256 after the last of them.
+  async function takeStream(body, res, signal) {
+    const { path } = await confine(workspace, body.path)
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) throw new Refuse('That is not a file.')
+      if (info.size > FILE_MAX) throw new Refuse('That file is over 4 GB.', 413)
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'x-rgos-size': info.size, Trailer: 'x-rgos-sha256' })
+      const hash = createHash('sha256')
+      let at = 0
+      while (at < info.size) {
+        const data = Buffer.allocUnsafe(Math.min(CHUNK, info.size - at))
+        const { bytesRead } = await file.read(data, 0, data.length, at)
+        if (!bytesRead) break
+        const piece = data.subarray(0, bytesRead)
+        hash.update(piece)
+        at += bytesRead
+        if (!res.write(piece)) await once(res, 'drain', { signal })
+      }
+      // A file being rewritten would otherwise arrive stitched from two versions.
+      const now = await file.stat()
+      if (at !== info.size || now.size !== info.size || now.mtimeMs !== info.mtimeMs) return res.destroy()
+      res.addTrailers({ 'x-rgos-sha256': hash.digest('hex') })
+      res.end()
+    } finally {
+      await file.close()
+    }
+  }
+
+  // Clears big inbox copies a week old, and half files left by a service that
+  // was stopped mid-way. Links are never followed.
+  async function sweepInbox(now = Date.now()) {
+    const inbox = join(await realpath(workspace), 'inbox')
+    if (!(await lstat(inbox).catch(() => {}))?.isDirectory()) return 0
+    const inside = (folder) => readdir(folder, { withFileTypes: true }).catch(() => [])
+    let removed = 0
+    // inbox/<chat>/<message>/<file>, which is where the app puts them.
+    for (const chat of await inside(inbox)) {
+      if (!chat.isDirectory()) continue
+      for (const message of await inside(join(inbox, chat.name))) {
+        if (!message.isDirectory()) continue
+        const folder = join(inbox, chat.name, message.name)
+        for (const entry of await inside(folder)) {
+          if (!entry.isFile()) continue
+          const full = join(folder, entry.name)
+          const info = await lstat(full).catch(() => {})
+          if (!info?.isFile()) continue
+          const age = now - info.mtimeMs
+          const half = /^\.rgos-.*\.part$/.test(entry.name)
+          if ((age > INBOX_KEEP && info.size > BIG_FILE) || (half && age > DAY)) {
+            await rm(full, { force: true })
+            removed++
+          }
+        }
+      }
+    }
+    return removed
+  }
+
   async function list(body) {
     const depth = integer(body.depth, 1, 1, 3, 'depth')
     const { root, path } = await confine(workspace, body.path || '.')
@@ -543,7 +672,7 @@ export function createComputer({
     return { ok: true, workspace, tools: Object.fromEntries(TOOLS.map((tool) => [tool, found.has(`found:${tool}`)])) }
   }
 
-  const routes = { '/run': run, '/read': read, '/write': write, '/put': put, '/take': take, '/list': list, '/search': search, '/health': health }
+  const routes = { '/run': run, '/read': read, '/write': write, '/put': put, '/take': take, '/list': list, '/search': search, '/health': health, '/streams': () => ({ streams: true }) }
 
   async function parse(req) {
     const chunks = []
@@ -574,7 +703,7 @@ export function createComputer({
     return new Refuse('The computer could not do that.', 500)
   }
 
-  const server = createServer(async (req, res) => {
+  async function handle(req, res, expects) {
     const gone = new AbortController()
     res.once('close', () => {
       if (!res.writableFinished) gone.abort()
@@ -582,23 +711,47 @@ export function createComputer({
     let status = 200
     let reply
     try {
+      const url = new URL(req.url, 'http://computer')
+      const sending = url.pathname === '/put-stream'
+      if (expects && !sending) res.writeContinue()
       const route = Object.hasOwn(routes, req.url) ? routes[req.url] : undefined
-      if (!route) throw new Refuse('There is no such action.', 404)
+      if (!sending && !route && req.url !== '/take-stream') throw new Refuse('There is no such action.', 404)
       if (req.method !== 'POST') throw new Refuse('Use POST.', 405)
-      const body = await parse(req)
-      const call = () => route(body, gone.signal)
-      if (route === health || route === search) {
-        const timeoutMs = route === health ? 10_000 : 30_000
-        reply = await schedule({ helper: true, signal: gone.signal, timeoutMs }, call)
-      } else reply = await call()
+      if (sending) reply = await putStream(req, res, url.searchParams, expects)
+      else {
+        const body = await parse(req)
+        if (req.url === '/take-stream') return await takeStream(body, res, gone.signal)
+        const call = () => route(body, gone.signal)
+        if (route === health || route === search) {
+          const timeoutMs = route === health ? 10_000 : 30_000
+          reply = await schedule({ helper: true, signal: gone.signal, timeoutMs }, call)
+        } else reply = await call()
+      }
     } catch (error) {
+      // Bytes have gone out already: breaking off is the only way left to say no.
+      if (res.headersSent || req.aborted) return res.destroy()
       const refusal = explain(error)
       status = refusal.status
       reply = { error: refusal.message }
+      // What is still on its way is read and dropped. A caller waiting to be told to send never does.
+      if (expects) res.shouldKeepAlive = false
+      req.resume()
     }
     if (res.destroyed) return
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
+  }
+  const server = createServer((req, res) => handle(req, res, false))
+  server.on('checkContinue', (req, res) => handle(req, res, true))
+  // A 4 GB file on a slow disk takes longer than the five minutes Node allows a request.
+  server.requestTimeout = 0
+  const sweep = () => sweepInbox().catch((error) => console.error('Inbox cleanup failed.', error.code || error.name))
+  let sweeping
+  server.once('listening', () => {
+    sweep()
+    sweeping = setInterval(sweep, DAY / 4).unref()
   })
+  server.once('close', () => clearInterval(sweeping))
+  server.sweepInbox = sweepInbox
   // Detached children survive this process unless they are killed on the way out.
   server.killAll = () => running.forEach(killGroup)
   return server

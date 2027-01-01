@@ -1931,18 +1931,38 @@ async function filing(t, { put, ...options } = {}) {
   const puts = []
   const machine = {
     ...computer(),
-    async put({ path, data }) {
-      if (put) await put(path)
+    async put({ path, size, source }, signal) {
+      if (put) await put(path, size, signal)
+      const got = []
+      for await (const chunk of source()) got.push(chunk)
       puts.push(path)
-      disk.set(path, data)
-      return { bytes: data.length }
+      disk.set(path, Buffer.concat(got))
+      return { bytes: size }
+    },
+    async has(path) {
+      return disk.has(path)
+    },
+    async open({ path, max }) {
+      const { data } = await this.take({ path, max })
+      return { size: data.length, stream: Readable.from([data]), close() {} }
     },
     async take({ path, max }) {
       const data = disk.get(path)
       if (!data) throw Object.assign(Error('No such file: ' + path), { expose: true })
-      if (data.length > max) throw Object.assign(Error('That file is too big to fetch.'), { expose: true })
+      if (data.length > max) throw Object.assign(Error('That file is too large to move.'), { expose: true, tooBig: true })
       return { data }
     },
+  }
+  // The big-file calls, made from the small ones where the store does not have them yet.
+  attachments.open ??= async (id) => {
+    const data = await attachments.read(id)
+    return { id, size: data.length, stream: () => Readable.from([data]) }
+  }
+  attachments.addStream ??= async ({ messageId, name, size, source }) => {
+    const got = []
+    for await (const chunk of source) got.push(chunk)
+    assert.equal(Buffer.concat(got).length, size)
+    return attachments.add(messageId, name, Buffer.concat(got))
   }
   const f = await team(t, { attachments, botComputer: machine, ...options })
   // After the runtime has closed.
@@ -2003,6 +2023,78 @@ test('a file that cannot be copied is named, and the turn goes on', async (t) =>
   assert.deepEqual(f.calls[0].prompt.match(inboxPath).length, 1)
 })
 
+test('a remembered copy that is gone is copied again', async (t) => {
+  const f = await filing(t)
+  f.play = async () => 'Looked.'
+  await f.ask('cut this', { attachmentIds: [await f.attach('raw.mp4')] })
+  const [path] = f.puts
+  await f.ask('and now??')
+  assert.equal(f.puts.length, 1)
+  // Cleared off the computer a week later.
+  f.disk.delete(path)
+  await f.ask('do that fuckin clip again')
+  assert.deepEqual(f.puts, [path, path])
+  assert.deepEqual(f.calls.at(-1).prompt.match(inboxPath), [path])
+})
+
+test('a file that was deleted is named with why, and the others still arrive', async (t) => {
+  const f = await filing(t)
+  const open = f.attachments.open
+  let gone
+  f.attachments.open = async (id) => {
+    if (id === gone) throw Object.assign(Error('You deleted this file.'), { expose: true })
+    return open(id)
+  }
+  f.play = async () => 'Looked.'
+  gone = await f.attach('old.mov')
+  await f.ask('open these', { attachmentIds: [gone, await f.attach('good.txt')] })
+  assert.match(f.calls[0].prompt, /Could not be copied to your computer: old\.mov \(You deleted this file\.\)/)
+  assert.equal(f.calls[0].prompt.match(inboxPath).length, 1)
+})
+
+// A stored file of any size, as far as the copy can tell.
+const sized = (f, size) => {
+  const list = f.attachments.list
+  f.attachments.list = (messageId) => list(messageId).map((file) => ({ ...file, size }))
+  f.attachments.open = async (id) => ({ id, size, stream: () => Readable.from([Buffer.from('x')]) })
+}
+
+test('a turn copies past the old 100 MiB, up to 8 GiB, and gives a big file longer', async (t) => {
+  const waits = []
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms) => (waits.push(ms), timeout(ms)))
+  const f = await filing(t)
+  sized(f, 3 * 1024 ** 3)
+  f.play = async () => 'Looked.'
+  await f.ask('cut these', { attachmentIds: [await f.attach('a.mp4'), await f.attach('b.mp4'), await f.attach('c.mp4')] })
+  assert.equal(f.puts.length, 2)
+  assert.match(f.calls[0].prompt, /c\.mp4 \(too much for one turn\)/)
+  // Two minutes, and the time 3 GiB takes at 5 MiB a second.
+  assert.equal(waits.filter((ms) => ms === 120000 + 615000).length, 2)
+})
+
+test('a small file keeps two minutes, and one turn takes more than 20 files', async (t) => {
+  const waits = []
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms) => (waits.push(ms), timeout(ms)))
+  const f = await filing(t)
+  f.play = async () => 'Looked.'
+  const ten = async (from) => {
+    const ids = []
+    for (let i = from; i < from + 10; i++) ids.push(await f.attach(i + '.txt'))
+    return ids
+  }
+  await f.ask('read these', { attachmentIds: await ten(0) })
+  await f.ask('n these', { attachmentIds: await ten(10) })
+  // All cleared off the computer, so the next turn copies 30.
+  f.disk.clear()
+  f.puts.length = 0
+  await f.ask('all of them', { attachmentIds: await ten(20) })
+  assert.equal(f.puts.length, 30)
+  assert.ok(waits.includes(121000))
+  assert.ok(!f.calls.at(-1).prompt.includes('too much for one turn'))
+})
+
 test('files sent with no words start a turn that opens them', async (t) => {
   const f = await filing(t)
   f.play = async () => 'Two photos.'
@@ -2023,7 +2115,8 @@ test('files sent with no words start a turn that opens them', async (t) => {
 test('a bot sends a file back, and a file that may not go is refused plainly', async (t) => {
   const f = await filing(t, { vault: { names: () => [], containsSecret: (text) => text.includes('vault-value-123456') } })
   f.disk.set('agents/alex/out.txt', Buffer.from('the finished script'))
-  f.disk.set('big.mov', Buffer.alloc(25 * 1024 ** 2 + 1))
+  // Over what a file may be, without making one that big.
+  f.disk.set('big.mov', { length: 5 * 1024 ** 3 })
   f.disk.set('keys.txt', Buffer.from('token is vault-value-123456'))
   f.disk.set('id_rsa', Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n'))
   f.disk.set('clip.bin', Buffer.concat([Buffer.from([0]), Buffer.from('vault-value-123456')]))
@@ -2036,7 +2129,7 @@ test('a bot sends a file back, and a file that may not go is refused plainly', a
       return 'I sent you the script.'
     })
   const runId = await f.ask('Send me the script.')
-  assert.match(answers['big.mov'].text, /larger than 25 MiB\. Compress it or split it/)
+  assert.match(answers['big.mov'].text, /larger than 4 GiB\. Compress it or split it/)
   assert.match(answers['gone.txt'].text, /No such file: gone\.txt/)
   for (const path of ['keys.txt', 'id_rsa', 'clip.bin']) {
     assert.equal(answers[path].ok, false)

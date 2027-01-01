@@ -1,6 +1,7 @@
 // A bot's turn with tools. The model's CLI calls the toolbox through a
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
+import { MESSAGE_MAX, MIB } from './attachment-size.mjs'
 import { handedTo } from './handover.mjs'
 import { deletes, switchesOn, when } from './bot-orders.mjs'
 import { reads, spends } from './app-spend.mjs'
@@ -924,8 +925,9 @@ export function createAgents({
     outbox: attachments?.add && {
       saved: (value) => !!vault?.containsSecret?.(value),
       secret: (value) => secretLike(value),
-      async add(ctx, name, data) {
-        await attachments.add(ctx.job.messageId, name, data)
+      // `source` is the file's bytes in order, so a big one is never held whole.
+      async add(ctx, name, { size, source }) {
+        await attachments.addStream({ messageId: ctx.job.messageId, name, size, source })
         notify({ type: 'progress', runId: ctx.job.runId, threadId: ctx.job.threadId })
       },
     },
@@ -1137,6 +1139,8 @@ export function createAgents({
   const copying = new Map()
   const soon = (work, ms = 120000) =>
     Promise.race([work, new Promise((done) => setTimeout(done, ms).unref?.())])
+  // Two minutes for any file, and more for a big one as if the disk wrote 5 MB a second.
+  const copyTime = (size) => 120000 + Math.ceil((size || 0) / (5 * MIB)) * 1000
   // The rules the owner gave this bot, kept in its own memory file.
   const rules = new Map()
   const playbooks = new Map()
@@ -1388,23 +1392,37 @@ export function createAgents({
           for (const file of wanted) {
             const name = secretLike(file.name) ? 'file-' + file.id.slice(0, 8) : file.name
             const key = 'inbox:' + file.id
-            await soon(copying.get(file.id))
+            await soon(copying.get(file.id), copyTime(file.size))
             let path = one('SELECT value FROM agent_settings WHERE name=?', key)?.value
+            // A big copy is cleared off the computer after a while, so a remembered path is looked at first.
+            if (path && computer.has) {
+              const there = await computer.has(path, AbortSignal.any([signal, AbortSignal.timeout(10000)])).catch(() => false)
+              if (signal.aborted) throw signal.reason
+              if (!there) path = undefined
+            }
             if (!path) {
-              if (copies >= 20 || bytes + file.size > 100 * 1024 ** 2) {
+              if (copies >= 100 || bytes + file.size > MESSAGE_MAX) {
                 uncopied.push(name + ' (too much for one turn)')
                 continue
               }
+              let source
+              try {
+                source = await attachments.open(file.id)
+              } catch (error) {
+                uncopied.push(name + ' (' + (error?.expose ? error.message : 'the file is gone') + ')')
+                continue
+              }
               copies++
-              bytes += file.size
+              bytes += source.size
               // Two files of one message may share a name.
               const same = attachments.list(file.messageId).filter((other) => other.name === file.name)
               const twin = same.findIndex((other) => other.id === file.id)
               path = `/workspace/inbox/${file.chat}/${file.messageId}/${twin ? twin + 1 + '-' : ''}${name}`
               progress('Copying your files')
+              // A computer that hangs must not hold the turn: the file is named as not copied.
+              const late = AbortSignal.timeout(copyTime(source.size))
               const put = (async () => {
-                // A computer that hangs must not hold the turn: the file is named as not copied.
-                await computer.put({ path, data: await attachments.read(file.id) }, AbortSignal.any([signal, AbortSignal.timeout(120000)]))
+                await computer.put({ path, size: source.size, source: () => source.stream() }, AbortSignal.any([signal, late]))
                 write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', key, path)
               })()
               copying.set(file.id, put.catch(() => {}))
@@ -1412,7 +1430,8 @@ export function createAgents({
                 await put
               } catch (error) {
                 if (signal.aborted) throw signal.reason
-                uncopied.push(name + ' (' + (error?.expose ? error.message : 'the copy did not work') + ')')
+                const why = late.aborted ? 'the copy took too long' : error?.expose ? error.message : 'the copy did not work'
+                uncopied.push(name + ' (' + why + ')')
                 continue
               } finally {
                 copying.delete(file.id)
