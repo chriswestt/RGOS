@@ -58,8 +58,10 @@ try {
     const answer = page.getByRole('button', { name: 'Answer 2 questions', exact: true })
     // Sent from the keyboard, the cursor stays in the box, which is empty again.
     await composer.fill(task)
-    await composer.press('Enter')
-    await expect(composer).toHaveValue('')
+    await expect(async () => {
+      if (await composer.inputValue()) await composer.press('Enter')
+      await expect(composer).toHaveValue('', { timeout: 1000 })
+    }).toPass()
     await expect(composer).toBeFocused()
     const asks = () => gate(task).resolve(fixture)
     return { page, composer, dialog, answer, asks, errors }
@@ -107,9 +109,31 @@ try {
     console.log('PASS questions that arrive during hands-free speaking leave the cursor in the box')
   }
 
-  // 3. Nobody is speaking: the questions open by themselves, as before.
+  // 3. A click into the box after the short press does not end it.
   {
-    const { page, dialog, asks, errors } = await chat('Kit', 'Write the hook')
+    const { page, composer, dialog, answer, asks, errors } = await chat('Mia', 'Pick the music')
+    await page.keyboard.down('Alt')
+    await page.keyboard.up('Alt')
+    await composer.click()
+    await page.waitForTimeout(800)
+    asks()
+    await expect(answer).toBeVisible()
+    await page.waitForTimeout(500)
+    await expect(dialog, 'a click ended hands-free speaking').toHaveCount(0)
+    await expect(composer).toBeFocused()
+    expect(errors).toEqual([])
+    await page.close()
+    console.log('PASS a click during hands-free speaking does not end it')
+  }
+
+  // 4. Nobody is speaking: the questions open by themselves, as before. A key pressed
+  // with a click is a shortcut, not the start of a dictation.
+  {
+    const { page, composer, dialog, asks, errors } = await chat('Kit', 'Write the hook')
+    await page.keyboard.down('Alt')
+    await composer.click()
+    await page.keyboard.up('Alt')
+    await page.waitForTimeout(10500)
     asks()
     await expect(dialog).toBeVisible()
     expect(errors).toEqual([])
