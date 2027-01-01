@@ -977,6 +977,7 @@ async function joined(t, options = {}) {
     ...options,
   })
   d.ran = computer.ran
+  d.computer = computer
   await d.bot()
   d.use = async (turn, ...calls) => shim(turn.hooks.tools.mcp, calls)
   d.turn = async (n) => {
@@ -1171,4 +1172,208 @@ test('end to end: his message during a scheduled run waits and runs right after'
   assert.match(own.prompt, /Current task: dont send anything today/)
   own.done('Noted.')
   await d.when(mine, 'done')
+})
+
+// The model's calls as a CLI sends them: one server process for the turn, every
+// call with its own id, several out at once when they were chosen together.
+function session(t, mcp) {
+  const child = spawn(mcp.command, mcp.args, { env: mcp.env })
+  t.after(() => child.kill())
+  const waiting = new Map()
+  let buffer = ''
+  let next = 0
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    const lines = (buffer + chunk).split('\n')
+    buffer = lines.pop()
+    for (const line of lines) {
+      const message = JSON.parse(line)
+      waiting.get(message.id)?.(message)
+    }
+  })
+  const request = (method, params) =>
+    new Promise((resolve) => {
+      const id = ++next
+      waiting.set(id, resolve)
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  const ready = request('initialize', { protocolVersion: '2025-11-25' })
+  return async ([name, args = {}]) => {
+    await ready
+    const { result } = await request('tools/call', { name, arguments: args })
+    return { ok: !result.isError, text: result.content[0].text }
+  }
+}
+const slow = ['file_read', { path: '/workspace/a.txt' }]
+// A computer whose files take a while to read.
+async function slowDesk(t, ms = 1300) {
+  const d = await joined(t)
+  d.computer.read = async () => (await delay(ms), { text: 'x' })
+  return d
+}
+// One after another with no pause, as a CLI runs the calls of one answer.
+async function inRow(call, steps) {
+  const answers = []
+  for (const step of steps) answers.push(await call(step))
+  return answers
+}
+
+test('a send chosen before he said no never runs, whatever stands between', async (t) => {
+  for (const batch of [
+    [look, slow, run('send-1')],
+    [run('send-1'), slow, run('send-2')],
+    [slow, run('send-1'), slow, run('send-2'), look, run('send-3')],
+  ]) {
+    const d = await slowDesk(t)
+    await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    await d.say('no wait dont send that')
+    const call = session(t, turn.hooks.tools.mcp)
+    const answers = await inRow(call, batch)
+    assert.deepEqual(d.ran, [])
+    // Every held step shows him again.
+    for (const [i, step] of batch.entries())
+      if (step[0] === 'computer_run') assert.equal(turn.notes(answers[i]).length, 1)
+    // After it has thought about it, the bot does as it decides.
+    await read()
+    assert.equal((await call(run('ls'))).ok, true)
+    assert.deepEqual(d.ran, ['ls'])
+    d.app.close()
+  }
+})
+
+test('ten calls at once: no step among them changes anything', async (t) => {
+  const d = await slowDesk(t, 100)
+  await d.say('send the invoices')
+  const turn = await d.turn(1)
+  await d.say('stop')
+  const call = session(t, turn.hooks.tools.mcp)
+  const all = [look, slow, run('1'), run('2'), slow, run('3'), look, run('4'), run('5'), run('6')]
+  await Promise.all(all.map(call))
+  assert.deepEqual(d.ran, [])
+})
+
+test('a web search of the client’s own in the batch is no proof he was read', async (t) => {
+  const d = await joined(t)
+  await d.say('send the invoice')
+  const turn = await d.turn(1)
+  await d.say('stop')
+  const call = session(t, turn.hooks.tools.mcp)
+  await call(look)
+  turn.hooks.tools.onEvent({ name: 'web_search' })
+  await read()
+  assert.equal((await call(run('send'))).ok, false)
+  assert.deepEqual(d.ran, [])
+})
+
+for (const [name, path] of [['a pause', false], ['a restart', true]])
+  test(`resumed after ${name}, the bot knows what he said since, and its first step waits`, async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'rgos-steer-'))
+    t.after(() => rmSync(folder, { recursive: true, force: true }))
+    const file = join(folder, 'chat.sqlite')
+    let d = await joined(t, { path: file })
+    const first = await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    const second = await d.say('no wait dont send that')
+    await d.use(turn, look)
+    let call = 1
+    if (path) {
+      d.app.close()
+      const computer = machine()
+      const next = desk(t, { path: file, botComputer: computer })
+      Object.assign(next, { ran: computer.ran, use: d.use, threadId: d.threadId })
+      d = next
+      call = 0
+    } else {
+      turn.fail('quota')
+      const own = await d.call(++call)
+      own.done('OK, not sending.')
+      await d.when(second, 'done')
+    }
+    await d.app.action({ type: 'resume', runId: first.runId })
+    const again = await d.call(++call)
+    assert.match(again.prompt, /the owner wrote these in this chat, in order\..*no wait dont send that/)
+    assert.match(again.prompt, path ? /Not answered yet/ : /OK, not sending\./)
+    const [held] = await d.use(again, ['update_owner', { text: 'On it.' }], run('send-invoice')).then((a) => a.slice(1))
+    assert.equal(held.ok, false)
+    assert.match(held.text, /no wait dont send that/)
+    assert.deepEqual(d.ran, [])
+  })
+
+test('a teammate doing the send hears “dont” before it', async (t) => {
+  const d = await joined(t)
+  await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+  await d.say('tell Rachel to send the invoice to bob')
+  const turn = await d.turn(1)
+  const asking = session(t, turn.hooks.tools.mcp)(toRachel)
+  const helper = await d.call(2)
+  helper.code = /a line starting with (OWNER-\w+) is what the owner just told/.exec(helper.prompt)?.[1]
+  const said = await d.say('no wait dont send that')
+  const call = session(t, helper.hooks.tools.mcp)
+  const held = await call(run('rachel-send'))
+  assert.equal(held.ok, false)
+  assert(held.text.includes(helper.code + ' no wait dont send that'))
+  assert.equal((await d.look()).owner(said).steer, 'seen')
+  assert.equal((await call(run('rachel-send'))).ok, false)
+  assert.deepEqual(d.ran, [])
+  helper.done('Not sent.')
+  // The bot that asked reads it with the answer, and its own send waits too.
+  assert.match((await asking).text, /Not sent\.[\s\S]*no wait dont send that/)
+})
+
+test('“dont send it” holds the send from behind a message that cannot join', async (t) => {
+  for (const ahead of [{ model: 'chatgpt' }, { text: '[Skill · Short]\nbe short' }]) {
+    const d = await joined(t)
+    await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    const { text = 'here is the other one', ...extra } = ahead
+    await d.say(text, extra)
+    const said = await d.say('dont send it')
+    const [sent, again] = await d.use(turn, run('send-invoice'), run('send-invoice'))
+    assert.match(sent.text, /hold on/)
+    assert.equal(again.ok, false)
+    assert.deepEqual(d.ran, [])
+    assert.equal((await d.look()).owner(said).steer, undefined)
+    d.app.close()
+  }
+})
+
+test('after he takes it back, or says anything that is not plainly more, a deletion needs his words again', async (t) => {
+  for (const [words, kept] of [
+    ['actually nah forget about it', false],
+    ['no, leave her', false],
+    ['changed my mind', false],
+    ['abort that shit', false],
+    ['she was useless anyway', false],
+    ['also check the notes', true],
+  ]) {
+    const d = await joined(t)
+    await d.app.action({ type: 'createBot', name: 'EVA', order: ['claude'] })
+    await d.say('Yes, delete the EVA bot.')
+    const turn = await d.turn(1)
+    await d.say(words)
+    await d.use(turn, look)
+    await read()
+    const [gone] = await d.use(turn, ['bot_delete', { teammate: 'EVA' }])
+    assert.equal(gone.ok, kept, words)
+    d.app.close()
+  }
+})
+
+test('a teammate named mid-turn is still open after a tap on the card', async (t) => {
+  const d = await joined(t)
+  await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+  await d.app.action({ type: 'createBot', name: 'EVA', order: ['claude', 'chatgpt'] })
+  const first = await d.say('tell EVA to check it')
+  const turn = await d.turn(1)
+  await d.say('also tell Rachel to pay it')
+  await d.use(turn, look)
+  await read()
+  await d.use(turn, ['request_approval', { summary: 'Pay the invoice', details: 'Acme, $5' }])
+  turn.done('Waiting for your tap.')
+  const state = await d.when(first, 'done')
+  const card = state.replies(first).find((m) => m.approval)
+  await d.app.action({ type: 'approveRequest', messageId: card.id })
+  const after = await d.call(2)
+  assert.match(after.prompt, /let you message \["Rachel","EVA"\]|let you message \["EVA","Rachel"\]/)
 })

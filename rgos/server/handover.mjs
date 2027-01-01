@@ -573,6 +573,20 @@ function before(read, self, earlier, reply) {
   return new Set()
 }
 
+// Whether a message sent while a bot works calls anything off. It leans yes:
+// a wrong yes holds one step, a wrong no sends what he said not to.
+const callsOff = set('no nope nah naw not wait stop cancel abort halt hold nvm nevermind scratch forget leave skip drop actually instead undo nobody')
+export function takesBack(text) {
+  const all = words(String(text ?? '').slice(-longest))
+  return (
+    drop(all) ||
+    sentences(all).some(({ list }) => {
+      const said = list.filter((word, i) => !(word === 'forget' && list[i - 1] === "don't") && !(word === "don't" && list[i + 1] === 'forget'))
+      return takenBack(said, 0) || pulled(said) || said.some((word) => callsOff.has(word) || negations.has(word))
+    })
+  )
+}
+
 /**
  * @param text the owner's message, or the saved words of their routine
  * @param roster the whole team, the answering bot included

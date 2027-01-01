@@ -28,6 +28,8 @@ export function createSteers(db, {
   spoken = () => undefined,
   // Starts hearing one.
   hear = () => {},
+  // False for what RGOS wrote for him: a schedule, the line after a tap.
+  typed = () => true,
   // A message was taken or handed back outside any other change.
   changed = () => {},
 } = {}) {
@@ -170,6 +172,21 @@ export function createSteers(db, {
   return {
     // The owner's later messages that may join this turn, oldest first.
     waiting,
+    // Everything he has waiting in this chat, also behind a message that may not
+    // join. None of it is taken; it may still call something off.
+    behind(job) {
+      if (!steerable(job)) return []
+      return many(
+        `SELECT r.id AS runId,r.requestId,m.id,m.text FROM runs mine
+          JOIN runs r ON r.threadId=mine.threadId AND r.rowid>mine.rowid AND r.status='working'
+          JOIN messages m ON m.runId=r.id AND m.botId IS NULL
+          WHERE mine.id=? AND EXISTS(SELECT 1 FROM jobs WHERE runId=r.id AND parent IS NULL AND state='queued')
+          ORDER BY r.rowid`,
+        job.runId,
+      )
+        .filter((row) => typed({ id: row.runId, requestId: row.requestId }))
+        .map((row) => ({ id: row.id, text: row.text || spokenWords(db, row.id) }))
+    },
     // Starts hearing the next voice note that may join. Called when something
     // happens, never to answer a question about the queue.
     listen(job) {

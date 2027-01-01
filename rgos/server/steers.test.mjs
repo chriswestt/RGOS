@@ -104,3 +104,15 @@ test('a message that may not join queues, and so does everything after it', () =
   f.send(4, 'after it')
   assert.deepEqual(f.texts(), ['same model is fine'])
 })
+
+test('everything he has waiting is seen, also behind a message that cannot join, and none of it is taken', () => {
+  const f = fixture({ typed: (run) => run.id !== 'r4' })
+  f.send(2, 'try it on gpt', { model: 'chatgpt' })
+  f.send(3, 'dont send it')
+  f.send(4, 'a routine prompt that says stop')
+  assert.deepEqual(f.texts(), [])
+  assert.deepEqual(f.steers.behind(f.job).map(({ text }) => text), ['try it on gpt', 'dont send it'])
+  assert.equal(f.state(3), 'queued')
+  f.live.length = 0
+  assert.deepEqual(f.steers.behind(f.job), [])
+})

@@ -251,6 +251,7 @@ export function createRuntime({
   const steers = createSteers(db, {
     jobs: () => (closed ? [] : [...active.values()].flatMap((item) => (item.steer ? [item.steer] : []))),
     plain: plainMessage,
+    typed: (run) => !agents.internal(run.requestId) && !one('SELECT 1 FROM routine_history WHERE requestId=?', run.requestId),
     spoken: spokenNote,
     hear: hearNote,
     changed: (runId, threadId) => notify({ type: 'message', runId, threadId }),

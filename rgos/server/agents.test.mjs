@@ -2546,6 +2546,7 @@ function store() {
       s.queue.unshift(...s.held.splice(0))
     },
     taken: () => [...s.held],
+    behind: () => s.waiting().filter(({ id }) => !s.gone.has(id)),
   }
   return s
 }
@@ -2685,7 +2686,7 @@ test('a step chosen together with the one that carried his message is held too',
   const [read, send] = await f.use([['team_list', {}], ran('send-invoice')])
   assert.deepEqual(note(f, read), [f.code + ' stop'])
   assert.equal(send.ok, false)
-  assert.match(send.text, /before you could have read/)
+  assert.match(send.text, /had not read it/)
   assert.deepEqual(f.machine.ran, [])
 })
 
@@ -2744,8 +2745,8 @@ test('“no don’t ask Rachel, tell EVA” swaps whom the turn may message, in 
     const [, eva, rachel] = await f.use([['team_list', {}], ask('EVA'), ask('Rachel')])
     assert.doesNotMatch(eva.text, /has not told you/, words)
     assert.equal(f.sent[0]?.botId, f.eva.botId, words)
-    // Only a message that takes something back closes Rachel again.
-    assert.equal(rachel.ok === false && /has not told you/.test(rachel.text), /no /.test(words), words)
+    // None of these only adds, so she takes his words again.
+    assert.match(rachel.text, /has not told you/, words)
   }
 })
 
@@ -2772,7 +2773,7 @@ test('deleting and switching on judge a steered message by itself, and “wait�
   assert.equal(kept.ok, false)
   const [early] = await f.use([['routine_switch', { id: 'r1', on: true }]])
   assert.equal(early.ok, false)
-  f.steer.say('turn on Rachel’s Morning report', 'delete Rachel')
+  f.steer.say('turn on Rachel’s Morning report', 'also delete Rachel')
   const [, on, gone, eva] = await f.use([
     ['team_list', {}],
     ['routine_switch', { id: 'r1', on: true }],
