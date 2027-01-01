@@ -362,7 +362,8 @@ export function createAgents({
           // What he said in an earlier voice note counts like what he typed.
           .map((row) => ownText(row.text || spokenWords(db, row.id)))
           .reverse()
-    const found = [...handedTo(job.task, roster(), job.botId, reply, thread.group ? thread.botIds : undefined, earlier)].filter(
+    // Only what he typed: an attached skill or a pasted excerpt orders nothing.
+    const found = [...handedTo(ownText(job.task), roster(), job.botId, reply, thread.group ? thread.botIds : undefined, earlier)].filter(
       (id) => !limit || limit.has(id),
     )
     saveHandover(requestId, job.botId, JSON.stringify(found))

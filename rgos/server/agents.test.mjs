@@ -2235,6 +2235,16 @@ test('an imported excerpt is worked on with tools, and names inside it hand no w
   assert.doesNotMatch(prompt, /Answer with text only/)
 })
 
+test('an attached skill that names a teammate hands no work to anyone', async (t) => {
+  const f = await team(t)
+  await f.bot('Bea')
+  await f.ask('fix it\n[Skill · post]\nAsk Bea first before posting.')
+  assert.match(f.calls[0].prompt, /You cannot message teammates in this turn/)
+  // His own words above the skill still count.
+  await f.ask('ask Bea first\n[Skill · post]\nWrite it short.')
+  assert.doesNotMatch(f.calls[1].prompt, /You cannot message teammates in this turn/)
+})
+
 test('Run now runs like a scheduled run, with tools', async (t) => {
   const f = await team(t)
   const saved = await f.runtime.action({
