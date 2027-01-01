@@ -54,6 +54,16 @@ private struct BackupTests {
         for invalid in ["", "{\"ok\":true}", payload + "\nother data", payload.replacingOccurrences(of: ":2", with: ":-1")] {
             rejects { _ = try BackupJob.decode(Data(invalid.utf8), success: true) }
         }
+        let whole = try BackupJob.decode(valid, success: true)
+        precondition(!whole.summary.contains("not in this backup"))
+        for (extra, note) in [
+            (#""leftOut":3,"leftOutBytes":5476083302"#, "3 big files (5.1 GB) are not in this backup."),
+            (#""leftOut":1,"leftOutBytes":314572800"#, "1 big file (300 MB) is not in this backup.")
+        ] {
+            let short = Data((payload.dropLast() + "," + extra + "}").utf8)
+            let summary = try BackupJob.decode(short, success: true).summary
+            precondition(summary.hasSuffix(note))
+        }
         let create = try BackupJob(.create, file: file, home: home)
         rejects { _ = try create.launch(resources: resources, password: password) }
         let double = #"""

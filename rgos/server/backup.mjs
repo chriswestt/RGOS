@@ -1,6 +1,7 @@
 // Local operator command, never registered on the web server. An ordinary
 // age-encrypted tar contains a format marker, two SQLite snapshots and only
-// attachments referenced by those snapshots. No extractor ever chooses paths.
+// attachments referenced by those snapshots. Big ones are left out. No
+// extractor ever chooses paths.
 import { Encrypter, Decrypter } from 'age-encryption'
 import { pack, extract } from 'tar-stream'
 import { constants, createReadStream, createWriteStream, realpathSync } from 'node:fs'
@@ -23,6 +24,7 @@ import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { FILE_MAX } from './attachment-size.mjs'
 import { snapshotData, verifyData } from './backup-data.mjs'
 
 const databases = ['chat.sqlite', 'tasks.sqlite']
@@ -134,7 +136,7 @@ async function seal(files, path, password) {
     throw err
   }
 }
-async function create(data, file, password, scratch) {
+async function create(data, file, password, scratch, big) {
   const source = resolve(data)
   await privateDir(source)
   const inside = relative(await realpath(source), await realpath(dirname(file)))
@@ -152,7 +154,7 @@ async function create(data, file, password, scratch) {
     if (wal) bytes += wal.size
   }
   await space(scratch, bytes * 2)
-  const { stats, attachments } = await snapshotData(source, scratch)
+  const { stats, attachments } = await snapshotData(source, scratch, { big })
   const files = []
   for (const name of databases) {
     const path = join(scratch, name)
@@ -162,7 +164,7 @@ async function create(data, file, password, scratch) {
   const root = join(source, 'attachments')
   if (attachments.length) await privateDir(root)
   for (const { id, size } of attachments) {
-    check(identifier.test(id) && Number.isSafeInteger(size) && size > 0 && size <= 25 * MiB)
+    check(identifier.test(id) && Number.isSafeInteger(size) && size > 0 && size <= FILE_MAX)
     const path = join(root, id)
     await privateFile(path, size)
     files.push({ name: 'attachments/' + id, path, size })
@@ -182,7 +184,8 @@ async function create(data, file, password, scratch) {
   return stats
 }
 
-async function readEntries(reader, scratch) {
+// Without `keep`, file bytes are only counted: a check needs no room for them.
+async function readEntries(reader, scratch, keep) {
   const files = new Map()
   let ordinal = 0
   for await (const stream of reader) {
@@ -202,8 +205,15 @@ async function readEntries(reader, scratch) {
       path = join(scratch, databases[ordinal - 1])
     } else {
       const id = name.slice('attachments/'.length)
-      check(name === 'attachments/' + id && identifier.test(id) && !files.has(id) && size <= 25 * MiB)
+      check(name === 'attachments/' + id && identifier.test(id) && !files.has(id) && size <= FILE_MAX)
       files.set(id, size)
+      if (!keep) {
+        let got = 0
+        for await (const part of stream) got += part.length
+        check(got === size)
+        ordinal++
+        continue
+      }
       path = join(scratch, 'attachments', id)
     }
     await pipeline(stream, createWriteStream(path, { flags: 'wx', mode: 0o600 }))
@@ -213,10 +223,10 @@ async function readEntries(reader, scratch) {
   check(ordinal >= 3)
   return files
 }
-async function unseal(file, password, scratch) {
+async function unseal(file, password, scratch, keep) {
   const stat = await lstat(file)
   check(stat.isFile() && stat.size > 0, 'Select a trusted local RGOS backup file.')
-  await space(scratch, stat.size)
+  await space(scratch, keep ? stat.size : 0)
   const input = createReadStream(file, { flags: readFlags })
   try {
     const age = new Decrypter()
@@ -225,7 +235,7 @@ async function unseal(file, password, scratch) {
     await mkdir(join(scratch, 'attachments'), { mode: 0o700 })
     const reader = extract()
     // Register the entry consumer before the first bytes can arrive.
-    const collecting = readEntries(reader, scratch)
+    const collecting = readEntries(reader, scratch, keep)
     const incoming = pipeline(Readable.fromWeb(plain), reader)
     try {
       const [, files] = await Promise.all([incoming, collecting])
@@ -241,7 +251,7 @@ async function unseal(file, password, scratch) {
 }
 async function recover(file, password, scratch, into) {
   if (into) await absent(into)
-  const files = await unseal(file, password, scratch)
+  const files = await unseal(file, password, scratch, !!into)
   const { stats, attachments } = await verifyData(scratch, { restore: !!into })
   check(attachments.length === files.size && attachments.every(({ id, size }) => files.get(id) === size))
   if (into) {
@@ -265,7 +275,8 @@ async function recover(file, password, scratch, into) {
   return stats
 }
 
-export async function runBackup({ action, file, data, into, password }) {
+// `bigFile` lets tests leave files out without writing big ones.
+export async function runBackup({ action, file, data, into, password, bigFile }) {
   passphrase(password)
   const pathOk = (p) =>
     typeof p === 'string' &&
@@ -286,7 +297,7 @@ export async function runBackup({ action, file, data, into, password }) {
     const scratch = await temp(into ? dirname(into) : tmpdir(), '.rgos-recovery-')
     try {
       return await (action === 'create'
-        ? create(data, file, password, scratch)
+        ? create(data, file, password, scratch, bigFile)
         : recover(file, password, scratch, into))
     } finally {
       await rm(scratch, { recursive: true, force: true })

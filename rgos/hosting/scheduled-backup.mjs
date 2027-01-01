@@ -23,6 +23,11 @@ function check(ok) {
   if (!ok) throw Error()
 }
 
+export function leftOutNote(count, bytes) {
+  const size = bytes >= GiB ? (bytes / GiB).toFixed(1) + ' GB' : Math.ceil(bytes / 1024 ** 2) + ' MB'
+  return `${count} big ${count === 1 ? 'file' : 'files'} (${size}) ${count === 1 ? 'is' : 'are'} not in this backup.`
+}
+
 function readPassphrase(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -92,7 +97,20 @@ export async function scheduleBackup({ home, directory, credentials }, runBackup
         (key) => Number.isSafeInteger(created[key]) && created[key] >= 0 && created[key] === verified[key],
       ),
     )
-    const receipt = { archive, createdAt, verifiedAt: new Date().toISOString(), bytes: after.size }
+    // Both are absent when every file is in the archive.
+    const { leftOut = 0, leftOutBytes = 0 } = created
+    check(
+      [leftOut, leftOutBytes].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+        leftOut === (verified.leftOut ?? 0) &&
+        leftOutBytes === (verified.leftOutBytes ?? 0),
+    )
+    const receipt = {
+      archive,
+      createdAt,
+      verifiedAt: new Date().toISOString(),
+      bytes: after.size,
+      ...(leftOut && { leftOut, leftOutBytes }),
+    }
     stage = 'Could not publish the verification record. Check backup directory permissions and capacity.'
     const temp = join(directory, '.' + randomUUID() + '.tmp')
     writeFileSync(temp, JSON.stringify(receipt) + '\n', { flag: 'wx', mode: 0o600, flush: true })
@@ -118,7 +136,13 @@ async function main() {
     },
     runBackup,
   )
-  console.log('Verified ' + result.archive + ' at ' + result.verifiedAt)
+  console.log(
+    'Verified ' +
+      result.archive +
+      ' at ' +
+      result.verifiedAt +
+      (result.leftOut ? '. ' + leftOutNote(result.leftOut, result.leftOutBytes) : ''),
+  )
   if (result.lowSpace) console.warn('Less than 5 GiB remains. Check retention and free space.')
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync.native(process.argv[1])).href) {

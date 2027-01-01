@@ -12,9 +12,11 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
+import { BIG_FILE, FILE_MAX } from './attachment-size.mjs'
 import { createPermissions } from './permissions.mjs'
 
 const names = ['chat.sqlite', 'tasks.sqlite']
+const identifier = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const changed = 'RGOS data changed during the backup. Wait for current work to finish and try again.'
 const invalid = 'The backup requires complete, supported RGOS chat and task databases.'
 const fileError = 'A database is missing, linked or incomplete. Check the private data folder and try again.'
@@ -102,6 +104,10 @@ const tasks = {
   work_events: 'seq workspace taskId revision ownerId owner stage agent evidence updatedAt',
   work_receipts: 'workspace memberId requestId fingerprint seq conflict',
 }
+// Which files a snapshot's rows have no bytes for in the archive: big ones are
+// left out, and ones already deleted are gone. Only archives with such a file
+// have this table, and a restore drops it.
+const absentTable = 'id size big'
 const localOnly = new Set([
   'device_drafts',
   'team_deliveries',
@@ -119,6 +125,9 @@ function schema(db, expected, beforeCleanup = false) {
     check(type === 'table' && /^CREATE TABLE\s/i.test(sql))
     tables.add(name)
     if (beforeCleanup && expected === chat && localOnly.has(name)) continue
+    // Progress of unfinished big uploads. It is never read and always dropped,
+    // so its columns do not matter.
+    if (expected === chat && name === 'uploads') continue
     // Retired cross-installation chats remain excluded using only their IDs.
     const marker = expected === chat && name === 'team_requests'
     const hook = expected === chat && Object.hasOwn(hookTables, name)
@@ -126,8 +135,9 @@ function schema(db, expected, beforeCleanup = false) {
     const social = expected === chat && name === 'postiz_plans'
     const avatar = expected === chat && Object.hasOwn(avatarTables, name)
     const agent = expected === chat && Object.hasOwn(agentTables, name)
-    check(marker || hook || removal || social || avatar || agent || Object.hasOwn(expected, name))
-    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : agent ? agentTables[name] : expected[name]).split(' ')
+    const absent = expected === chat && !beforeCleanup && name === 'backup_absent'
+    check(marker || hook || removal || social || avatar || agent || absent || Object.hasOwn(expected, name))
+    const wanted = (marker ? 'runId' : removal ? 'messageId targetId name applied' : social ? 'messageId items status results' : hook ? hookTables[name] : avatar ? avatarTables[name] : agent ? agentTables[name] : absent ? absentTable : expected[name]).split(' ')
     const actual = columns.all(name)
     check(actual.length === wanted.length && actual.every((c) => !c.hidden && wanted.includes(c.name)))
     check(actual.some((c) => c.pk === 1 && c.name === wanted[0]))
@@ -255,7 +265,9 @@ function cleanChat(db, tables) {
   check(
     !db.prepare('SELECT 1 FROM studio_overlays JOIN attachments USING(id) WHERE messageId IS NOT NULL').get(),
   )
-  db.exec(`DROP TABLE IF EXISTS device_drafts;
+  // Before the unclaimed rows go: an unfinished upload may point at one.
+  db.exec(`DROP TABLE IF EXISTS uploads;
+      DROP TABLE IF EXISTS device_drafts;
       DROP TABLE IF EXISTS team_deliveries;
       DROP TABLE IF EXISTS team_sync_preferences;
       DELETE FROM studio_overlays;
@@ -292,6 +304,8 @@ function clean(path, expected) {
 
 function holdWork(db) {
   db.exec(`BEGIN IMMEDIATE;
+    DROP TABLE IF EXISTS uploads;
+    DROP TABLE IF EXISTS backup_absent;
     UPDATE routines SET paused=1,nextAt=NULL,revision=revision+1 WHERE paused<>1 OR nextAt IS NOT NULL;
     UPDATE routine_history SET reason='missed' WHERE reason IS NULL
       AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.requestId=routine_history.requestId);
@@ -331,14 +345,33 @@ function inventory(db, board) {
       )
       .get(),
   )
-  const attachments = db
-    .prepare('SELECT id,size FROM attachments ORDER BY id')
-    .all()
-    .map(({ id, size }) => {
-      check(typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
-      check(Number.isSafeInteger(size) && size > 0 && size <= 25 * 1024 ** 2)
-      return { id, size }
-    })
+  const absent = new Map(
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_absent'").get()
+      ? db.prepare('SELECT id,size,big FROM backup_absent').all().map((row) => [row.id, row])
+      : [],
+  )
+  const attachments = []
+  let gone = 0,
+    leftOut = 0,
+    leftOutBytes = 0
+  for (const { id, size } of db.prepare('SELECT id,size FROM attachments ORDER BY id').all()) {
+    check(typeof id === 'string' && identifier.test(id))
+    const out = absent.get(id)
+    // A deleted file's row may have lost its size.
+    if (out?.big === 0) {
+      check(out.size === (size ?? 0))
+      gone++
+    } else {
+      check(Number.isSafeInteger(size) && size > 0 && size <= FILE_MAX)
+      if (out) {
+        check(out.big === 1 && out.size === size)
+        leftOut++
+        leftOutBytes += size
+      } else attachments.push({ id, size })
+    }
+    absent.delete(id)
+  }
+  check(!absent.size)
   check(
     !board
       .prepare(
@@ -356,7 +389,8 @@ function inventory(db, board) {
     stats: {
       bots: count(db, 'bots'),
       messages: count(db, 'messages'),
-      attachments: attachments.length,
+      attachments: attachments.length + leftOut,
+      ...(leftOut && { leftOut, leftOutBytes }),
       tasks: count(board, 'work_tasks'),
       routines:
         count(db, 'routines') -
@@ -365,6 +399,30 @@ function inventory(db, board) {
           : 0),
       notes: count(db, 'import_permissions'),
     },
+  }
+}
+
+// Note the files the archive will not carry, so a check of the archive can
+// still tell a file left out on purpose from one that got lost.
+function leaveOut(path, root, big) {
+  const db = open(path, false)
+  try {
+    const rows = db.prepare('SELECT id,size FROM attachments').all()
+    // A missing folder is a broken data folder, not a lot of deleted files.
+    check(!rows.length || lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), fileError)
+    const absent = []
+    for (const { id, size } of rows) {
+      if (!identifier.test(id)) continue // The inventory refuses it.
+      if (!lstatSync(join(root, id), { throwIfNoEntry: false })) absent.push([id, size ?? 0, 0])
+      else if (size > big) absent.push([id, size, 1])
+    }
+    if (!absent.length) return
+    db.exec('BEGIN IMMEDIATE; CREATE TABLE backup_absent(id TEXT PRIMARY KEY, size INTEGER, big INTEGER)')
+    const add = db.prepare('INSERT INTO backup_absent VALUES (?,?,?)')
+    for (const row of absent) add.run(...row)
+    db.exec('COMMIT')
+  } finally {
+    db.close()
   }
 }
 
@@ -399,7 +457,7 @@ export function verifyData(scratchDir, { restore = false } = {}) {
   }
 }
 
-export async function snapshotData(sourceDir, scratchDir) {
+export async function snapshotData(sourceDir, scratchDir, { big = BIG_FILE } = {}) {
   check(
     lstatSync(sourceDir).isDirectory() &&
       lstatSync(scratchDir).isDirectory() &&
@@ -409,5 +467,6 @@ export async function snapshotData(sourceDir, scratchDir) {
   await capture(sourceDir, scratchDir)
   clean(join(scratchDir, names[0]), chat)
   clean(join(scratchDir, names[1]), tasks)
+  leaveOut(join(scratchDir, names[0]), join(sourceDir, 'attachments'), big)
   return verifyData(scratchDir)
 }

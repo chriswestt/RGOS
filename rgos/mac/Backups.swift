@@ -34,10 +34,19 @@ struct BackupJob: Sendable {
     struct Receipt: Decodable, Sendable {
         let ok: Bool
         let bots, messages, attachments, tasks, routines, notes: Int
+        // Only sent when big files were left out.
+        let leftOut, leftOutBytes: Int?
 
         var summary: String {
             "Bots · \(bots)     Messages · \(messages)     Attachments · \(attachments)\n" +
-            "Tasks · \(tasks)     Routines · \(routines)     Notes · \(notes)"
+            "Tasks · \(tasks)     Routines · \(routines)     Notes · \(notes)" + leftOutNote
+        }
+
+        private var leftOutNote: String {
+            guard let count = leftOut, count > 0, let bytes = leftOutBytes else { return "" }
+            let size = bytes >= 1 << 30 ? String(format: "%.1f GB", Double(bytes) / Double(1 << 30))
+                : "\((bytes + (1 << 20) - 1) >> 20) MB"
+            return "\n\n\(count) big \(count == 1 ? "file" : "files") (\(size)) \(count == 1 ? "is" : "are") not in this backup."
         }
     }
 
@@ -231,7 +240,7 @@ final class Backups {
         switch job.operation {
         case .create:
             dialog.messageText = "Protect your backup"
-            dialog.informativeText = "Choose a unique password and keep it in your password manager. RGOS can’t recover it.\n\nIncludes chats, bots, tasks, routines and saved attachments. Sign-ins, phone keys, provider settings, browser drafts, Studio projects and connected memory need separate setup."
+            dialog.informativeText = "Choose a unique password and keep it in your password manager. RGOS can’t recover it.\n\nIncludes chats, bots, tasks, routines and saved attachments. Files over 100 MB are left out. Sign-ins, phone keys, provider settings, browser drafts, Studio projects and connected memory need separate setup."
         case .verify:
             dialog.messageText = "Verify this backup?"
             dialog.informativeText = "RGOS will check the backup without changing this Mac’s chats or settings."
