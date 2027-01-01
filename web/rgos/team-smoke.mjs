@@ -8,6 +8,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { openSettings } from './check-ui.mjs'
+import { showMoreOptions } from './check-ui-a.mjs'
 
 const listeners = new Set()
 const accounts = Object.fromEntries(PROVIDERS.map((id) => [id, { ready: id === 'claude' }]))
@@ -83,7 +84,22 @@ try {
   async function team() {
     await page.keyboard.press('Control+,')
     await button(/^(Bot|Bots and groups)$/, dialog.getByRole('navigation')).click()
+    await chartView()
+  }
+  // Bot settings lists the bots; the chart is one row further in.
+  async function chartView() {
+    await button('Team chart').click()
     await expect(dialog.getByRole('heading', { name: 'Team chart' })).toBeVisible()
+  }
+  const botList = () => button('Bots').click()
+  async function add(item) {
+    await button('Add a bot or group').tap()
+    await page.getByRole('menuitem', { name: item }).tap()
+  }
+  async function editBot(who) {
+    await botList()
+    await button(who).tap()
+    await showMoreOptions(page, 'tap')
   }
   async function active(title, content = '') {
     await expect(dialog).toHaveCount(0)
@@ -93,9 +109,11 @@ try {
   await page.goto(origin)
   await openSettings(page, 'tap')
   await button(/^(Bot|Bots and groups)$/, dialog.getByRole('navigation')).click()
-  await expect(chart).toContainText('Create two bots')
-  await expect(button('New group')).toHaveCount(0)
-  await button('New bot').tap()
+  await expect(dialog).toContainText('No bots yet. Choose Add to make one.')
+  await button('Add a bot or group').tap()
+  await expect(page.getByRole('menuitem', { name: /New group/ })).toBeDisabled()
+  await page.getByRole('menuitem', { name: 'New bot' }).tap()
+  await showMoreOptions(page, 'tap')
   await expect(roles.getByRole('button')).toHaveCount(4)
   const options = [
     ['Editor', /video editor/i],
@@ -137,32 +155,36 @@ try {
   await team()
   await expect(dm('Reel reviewer')).toContainText('Claude signed in')
   await expect(dm('Reel reviewer')).toHaveAccessibleDescription(/Post-production lead.*Claude signed in/)
+  await botList()
   await expect(button(/^Reel reviewer/)).toContainText('Post-production lead')
   await expect(dialog).not.toContainText(custom)
+  await chartView()
   await search.fill('replace this brief')
   await expect(dialog.getByRole('status')).toHaveText('No matching bots or groups.')
   await search.fill('  ProDuCtION ')
   await expect(dm('Reel reviewer')).toBeVisible()
   await expect(dm('Reel reviewer')).not.toContainText('Last Claude attempt')
   await expect(button('New group')).toHaveCount(0)
-  await button(/^Reel reviewer/).tap()
+  await editBot(/^Reel reviewer/)
   await expect(roles).toHaveCount(0)
   await expect(brief).toHaveValue(edited)
   await expect(titleField).toHaveValue('Post-production lead')
   await titleField.fill('Motion designer')
-  await button('Save changes').tap()
+  await button('Done').tap()
   await active('Reel reviewer', 'Private review notes')
   await team()
   await expect(dm('Reel reviewer')).toContainText('Motion designer')
   await expect(dialog).not.toContainText('Post-production lead')
-  await button(/^Reel reviewer/).tap()
+  await editBot(/^Reel reviewer/)
   await expect(brief).toHaveValue(edited)
   await titleField.clear()
-  await button('Save changes').tap()
+  await button('Done').tap()
   await active('Reel reviewer', 'Private review notes')
   await team()
   await expect(dm('Reel reviewer').locator('.team-title')).toHaveCount(0)
-  await button('New bot').tap()
+  await botList()
+  await add('New bot')
+  await showMoreOptions(page, 'tap')
   await role('Writer').tap()
   await titleField.fill('Publishing specialist')
   await button('Create').tap()
@@ -190,7 +212,8 @@ try {
   await active('Reel reviewer', 'Private review notes')
   await expect(page).toHaveURL(direct)
   await team()
-  await button('New group').tap()
+  await botList()
+  await add(/New group/)
   await expect(dialog).toHaveAccessibleName('New group')
   await dialog.getByLabel('Group name').fill('Story review')
   await button('Reel reviewer').tap()
@@ -219,12 +242,22 @@ try {
   await expect(chart).not.toContainText('Private provider diagnostic')
   await expect(chart.locator('.team-review')).toHaveCount(0)
   await page.setViewportSize({ width: 320, height: 660 })
-  const tab = (title) => button(title, dialog.getByRole('navigation'))
-  await tab('Connections').tap()
+  // A phone goes back to the list of settings to reach Connections, and
+  // closes Connections to get back to the bots.
+  async function connections() {
+    await button('All settings').tap()
+    await button('Connections', dialog.getByRole('navigation')).tap()
+  }
+  async function backToChart() {
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await team()
+  }
+  await connections()
   await expect(button(/^Claude/)).toContainText('Last attempt · Limit reached')
   await expect(button(/^Claude/).locator('time')).toHaveAttribute('datetime', new Date(ended).toISOString())
   await expect(dialog).not.toContainText('Private provider diagnostic')
-  await tab('Bots').tap()
+  await backToChart()
   await group.scrollIntoViewIfNeeded()
   await chart.evaluate((el) => el.scrollIntoView({ block: 'end' }))
   await capture('phone')
@@ -237,12 +270,12 @@ try {
   await expect(chart).not.toContainText('Completed')
   await expect(chart).not.toContainText('Limit reached')
   await expect(dm('Independent')).toContainText('No allowed provider signed in')
-  await tab('Connections').tap()
+  await connections()
   await expect(button(/^ChatGPT/)).toContainText('Last attempt · Completed')
   await expect(button(/^Gemini/)).toContainText('Not connected')
   await expect(button(/^Gemini/).locator('time')).toHaveAttribute('datetime', new Date(weekAgo).toISOString())
   await capture('attempts')
-  await tab('Bots').tap()
+  await backToChart()
   await dm('Writer').tap()
   await active('Writer', 'Private writing notes')
   await expect(page).toHaveURL(writer)
