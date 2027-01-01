@@ -2,8 +2,8 @@
 """Turns the sound in an audio or video file into text, on the bots' computer.
 
 One JSON object in on stdin, exactly one JSON object out on stdout:
-  {"path": "/workspace/talk.m4a", "language": "en", "from_seconds": 0, "seconds": 5400,
-   "quality": "best", "hint": "Names and terms"}
+  {"path": "/workspace/talk.m4a", "language": "auto", "from_seconds": 0, "seconds": 5400,
+   "quality": "best", "hint": "Names and terms", "wait_seconds": 0, "cache": true}
 Only "path" is required. The text is also saved beside the file, as <file>.transcript.txt and,
 with times, <file>.timestamps.txt. Finished pieces are kept, so a call that was cut off goes on.
 Standard library only.
@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 # Tune here.
@@ -28,6 +29,11 @@ WHISPER_FLAGS = []
 PIECE = 600  # Seconds of audio given to whisper at a time.
 MOST = 5400  # Seconds of audio per call.
 HINT_MOST = 200
+WAIT_MOST = 2400
+# Only files on this computer, and only plain media: nothing that names other files or addresses.
+LOCAL_ONLY = ['-protocol_whitelist', 'file', '-format_whitelist',
+              'aac,ac3,aiff,amr,asf,au,avi,caf,dts,eac3,flac,flv,gif,matroska,webm,mov,mp4,m4a,mp3,mpeg,mpegts,'
+              'mxf,ogg,rm,tta,voc,w64,wav,wv']
 
 ROOTS = ('/workspace', '/tmp')
 SLACK = 0.5  # Shorter than this is not worth another run.
@@ -99,9 +105,17 @@ def seconds_of(value):
     return length if math.isfinite(length) and length > 0 else None
 
 
+def refuse_playlist(real):
+    # A playlist in disguise would have ffmpeg read other files, whatever its name says.
+    with open(real, 'rb') as file:
+        head = file.read(65536).removeprefix(b'\xef\xbb\xbf').lstrip()
+    if head.startswith((b'ffconcat', b'#EXTM3U')):
+        raise Stop('no_audio', 'That file is a list of other files, not sound, so send the sound file itself.')
+
+
 def probe(real):
     program = os.environ.get('RGOS_FFPROBE') or 'ffprobe'
-    out = call('Reading the file', [program, '-v', 'error', '-show_entries',
+    out = call('Reading the file', [program, '-v', 'error', *LOCAL_ONLY, '-show_entries',
                                     'format=duration:stream=codec_type,duration', '-of', 'json', real], real)
     try:
         info = json.loads(out)
@@ -118,7 +132,7 @@ def convert(real, target, start=None, length=None):
     command = [os.environ.get('RGOS_FFMPEG') or 'ffmpeg', '-nostdin', '-v', 'error', '-y']
     if start is not None:
         command += ['-ss', f'{start:.3f}']
-    command += ['-i', real]
+    command += [*LOCAL_ONLY, '-i', real]
     if length is not None:
         command += ['-t', f'{length:.3f}']
     command += ['-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target]
@@ -174,16 +188,18 @@ def open_cache(real, model, language):
     digest = hashlib.sha256(os.fsencode(name)).hexdigest()[:8]
     base = os.path.join(folder, f'.{name[:60]}.{digest}.transcribe')
     info = os.stat(real)
+    made_for = {'size': info.st_size, 'mtime': info.st_mtime_ns,
+                'model': os.path.basename(model), 'language': language}
     version = f'{info.st_size}-{info.st_mtime_ns}-'
-    mine = os.path.join(base, f'{version}{os.path.basename(model)}-{language}')
+    mine = os.path.join(base, f'{version}{made_for["model"]}-{language}')
     os.makedirs(mine, exist_ok=True)
     for entry in os.listdir(base):
         if not entry.startswith(version):
             shutil.rmtree(os.path.join(base, entry), ignore_errors=True)
-    return mine
+    return mine, made_for
 
 
-def read_cache(cache):
+def read_cache(cache, made_for):
     pieces = []
     for entry in os.listdir(cache):
         if not entry.endswith('.json'):
@@ -191,11 +207,19 @@ def read_cache(cache):
         try:
             with open(os.path.join(cache, entry), encoding='utf-8') as file:
                 piece = json.load(file)
-            if piece['to'] > piece['from'] and isinstance(piece['segments'], list):
+            # A piece must say it was made from this very file, and look like one of ours.
+            if (piece['made_for'] == made_for and 0 <= piece['from'] < piece['to'] <= piece['from'] + PIECE
+                    and entry == piece_name(piece['from'], piece['to'])
+                    and all(piece['from'] <= a <= b <= piece['to'] and isinstance(text, str)
+                            for a, b, text in piece['segments'])):
                 pieces.append(piece)
         except (OSError, ValueError, KeyError, TypeError):
             pass
     return sorted(pieces, key=lambda piece: piece['from'])
+
+
+def piece_name(start, end):
+    return f'{round(start * 1000)}-{round(end * 1000)}.json'
 
 
 def missing(pieces, start, end):
@@ -223,31 +247,41 @@ def write_texts(real, pieces):
     save(real + '.timestamps.txt', ''.join(f'[{clock(a)}] {text}\n' for a, _, text in segments))
 
 
-def take_lock():
-    """One transcription at a time. The system drops the lock when its owner dies, however it dies."""
-    path = os.path.join(tempfile.gettempdir(), 'rgos-transcribe.lock')
+def take_lock(quality, wait):
+    """One run at a time for each quality, so a long file never holds up a voice note.
+    The system drops the lock when its owner dies, however it dies."""
+    path = os.path.join(tempfile.gettempdir(), f'rgos-transcribe-{quality}.lock')
     handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666)
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(handle)
-        raise Stop('busy', 'Another file is being transcribed right now, so try again in a few minutes.') from None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(handle)
+                raise Stop('busy', 'Another file is being transcribed right now, so try again in a few minutes.') from None
+            time.sleep(0.2)
     os.ftruncate(handle, 0)
     os.write(handle, f'{os.getpid()}\n'.encode())
     return handle
 
 
-def sweep():
-    # A call stopped at its time limit cannot tidy up. We hold the lock, so these are all old.
+def work_prefix(quality):
+    return f'rgos-transcribe-work-{quality}-'
+
+
+def sweep(quality):
+    # A call stopped at its time limit cannot tidy up. We hold this quality's lock, so these are all old.
     root = tempfile.gettempdir()
     for entry in os.listdir(root):
-        if entry.startswith('rgos-transcribe-'):
+        if entry.startswith(work_prefix(quality)):
             shutil.rmtree(os.path.join(root, entry), ignore_errors=True)
 
 
 def transcribe(request):
     real, name = find(request.get('path'))
-    language = request.get('language') or 'en'
+    language = request.get('language') or 'auto'
     if not isinstance(language, str) or not re.fullmatch(r'auto|[a-z]{2,3}', language.strip().lower()):
         raise Stop('failed', 'language must be a code like en or es, or auto.')
     language = language.strip().lower()
@@ -260,15 +294,20 @@ def transcribe(request):
     hint = ' '.join(hint.replace('\0', ' ').split())[:HINT_MOST]
     start = number(request, 'from_seconds', 0, 0)
     wanted = min(number(request, 'seconds', MOST, 1), MOST)
+    wait = min(number(request, 'wait_seconds', 0, 0), WAIT_MOST)
+    keep = request.get('cache', True)
+    if not isinstance(keep, bool):
+        raise Stop('failed', 'cache must be true or false.')
     model = os.environ.get('RGOS_WHISPER_MODEL') or os.path.join(MODELS, MODEL_FILES[quality])
     if not os.path.isfile(model):
         raise Stop('failed', 'The speech model is not installed on this computer.')
 
-    lock = take_lock()
+    refuse_playlist(real)
+    lock = take_lock(quality, wait)
     try:
-        sweep()
+        sweep(quality)
         duration = probe(real)
-        with tempfile.TemporaryDirectory(prefix='rgos-transcribe-') as work:
+        with tempfile.TemporaryDirectory(prefix=work_prefix(quality)) as work:
             whole = None
             if duration is None:
                 # Recordings made in a browser often do not say how long they are.
@@ -280,8 +319,8 @@ def transcribe(request):
             if start >= duration:
                 raise Stop('failed', f'from_seconds is past the end of the file, which is {duration:.0f} seconds long.')
             end = min(duration, start + wanted)
-            cache = open_cache(real, model, language)
-            pieces = read_cache(cache)
+            cache, made_for = open_cache(real, model, language) if keep else (None, None)
+            pieces = read_cache(cache, made_for) if keep else []
             for a, b in missing(pieces, start, end):
                 wav = os.path.join(work, 'piece.wav')
                 convert(whole or real, wav, a, b - a)
@@ -291,9 +330,10 @@ def transcribe(request):
                 if length is None or length >= 0.1:
                     segments, heard = listen(wav, model, language, hint, real)
                 # whisper's last segment often runs past the sound it was given.
-                piece = {'from': a, 'to': b, 'language': heard, 'segments': [
+                piece = {'from': a, 'to': b, 'made_for': made_for, 'heard': heard, 'segments': [
                     [round(a + s, 3), round(min(a + e, b), 3), text] for s, e, text in segments if a + s < b]}
-                save(os.path.join(cache, f'{round(a * 1000)}-{round(b * 1000)}.json'), json.dumps(piece))
+                if keep:
+                    save(os.path.join(cache, piece_name(a, b)), json.dumps(piece))
                 pieces = sorted([*pieces, piece], key=lambda p: p['from'])
                 write_texts(real, pieces)
             write_texts(real, pieces)
@@ -306,7 +346,7 @@ def transcribe(request):
     if not text and not more:
         raise Stop('no_speech', 'No speech was heard in the file.')
     if language == 'auto':
-        language = next((p['language'] for p in pieces if p['to'] > start and p.get('language')), 'auto')
+        language = next((p['heard'] for p in pieces if p['to'] > start and p.get('heard')), 'auto')
     return {
         'ok': True,
         'duration': round(duration, 2),

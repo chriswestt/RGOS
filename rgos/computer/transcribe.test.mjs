@@ -129,7 +129,7 @@ test('a file becomes text, and both files are saved beside it', async () => {
   const [args] = calls('ffmpeg')
   assert.equal(flag(args, '-ar'), '16000')
   assert.equal(flag(args, '-ac'), '1')
-  assert.deepEqual(readdirSync(join(dir, 'tmp')), ['rgos-transcribe.lock'])
+  assert.deepEqual(readdirSync(join(dir, 'tmp')), ['rgos-transcribe-best.lock'])
 })
 
 test('a very short voice note keeps words whisper timed past its end', async () => {
@@ -154,7 +154,7 @@ test('a call cut off at its time limit goes on instead of starting over', async 
   const reply = run({})
   assert.equal(reply.text, 'hello from 0 hello from 600 hello from 1200')
   assert.deepEqual(calls('whisper-cli').length, 4) // 0, 600 (killed), 600, 1200
-  assert.deepEqual(readdirSync(join(dir, 'tmp')), ['rgos-transcribe.lock'])
+  assert.deepEqual(readdirSync(join(dir, 'tmp')), ['rgos-transcribe-best.lock'])
 })
 
 test('a changed file starts over', async () => {
@@ -279,14 +279,14 @@ test('quality picks the model', async () => {
   assert.deepEqual(calls('whisper-cli').map((a) => flag(a, '-m').split('/').at(-1)), ['ggml-small.bin', 'ggml-small.bin', 'ggml-base.bin'])
 })
 
-test('language is English unless asked, and a hint reaches whisper', async () => {
-  assert.equal(run({}).language, 'en')
+test('the language is detected unless asked for, and a hint reaches whisper', async () => {
   await plan({ heard: 'es' })
-  assert.equal(run({ language: 'auto' }).language, 'es')
+  assert.equal(run({}).language, 'es')
+  assert.equal(run({ language: 'en' }).language, 'en')
   assert.equal(run({ language: 'auto' }).language, 'es') // From the saved piece.
   assert.equal(run({ language: 'FR', hint: `Noka, Hetzner ${'x'.repeat(300)}` }).language, 'fr')
   const all = calls('whisper-cli')
-  assert.deepEqual(all.map((a) => flag(a, '-l')), ['en', 'auto', 'fr'])
+  assert.deepEqual(all.map((a) => flag(a, '-l')), ['auto', 'en', 'fr'])
   assert.deepEqual(all.map((a) => flag(a, '-t')), ['4', '4', '4'])
   assert.ok(!all[0].includes('--prompt'))
   assert.equal(flag(all[2], '--prompt').length, 200)
@@ -302,11 +302,135 @@ test('one at a time: a second call is told to wait, and a dead owner is no obsta
   assert.equal(reply.reason, 'busy')
   assert.ok(Date.now() - before < 10_000)
   await stop() // Killed outright, so its lock file stays behind.
-  assert.ok(existsSync(join(dir, 'tmp', 'rgos-transcribe.lock')))
+  assert.ok(existsSync(join(dir, 'tmp', 'rgos-transcribe-best.lock')))
   await plan({})
   assert.equal(run({}).ok, true)
-  await writeFile(join(dir, 'tmp', 'rgos-transcribe.lock'), '999999\n')
+  await writeFile(join(dir, 'tmp', 'rgos-transcribe-best.lock'), '999999\n')
   assert.equal(run({}).ok, true)
+})
+
+test('a long best job never holds up a fast voice note', async () => {
+  const note = join(dir, 'Voice note.webm')
+  await writeFile(note, 'sound')
+  await plan({ hang_at: 0 })
+  const stop = await hanging({})
+  await plan({}) // The running one already read its plan.
+  const working = () => readdirSync(join(dir, 'tmp')).filter((name) => name.includes('work-best'))
+  const before = working()
+  assert.equal(run({ path: note, quality: 'fast' }).ok, true)
+  assert.deepEqual(working(), before) // The long job's folder was left alone.
+  assert.equal(before.length, 1)
+  await stop()
+})
+
+test('a second fast call waits its turn, and gives up after wait_seconds', async () => {
+  const other = join(dir, 'other.mp3')
+  await writeFile(other, 'sound')
+  await plan({ hang_at: 0 })
+  const stop = await hanging({ quality: 'fast' })
+  await plan({})
+  const began = Date.now()
+  assert.equal(run({ path: other, quality: 'fast', wait_seconds: 1 }).reason, 'busy')
+  assert.ok(Date.now() - began >= 1000)
+
+  const child = spawn('python3', ['-I', script], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  let out = ''
+  child.stdout.on('data', (chunk) => (out += chunk))
+  const done = new Promise((resolve) => child.once('close', resolve))
+  child.stdin.end(JSON.stringify({ path: other, quality: 'fast', wait_seconds: 30 }))
+  await sleep(700)
+  assert.equal(out, '') // Still waiting.
+  await stop()
+  await done
+  assert.equal(parse(out).ok, true)
+})
+
+const cacheFolder = () => join(dir, readdirSync(dir).find((name) => name.endsWith('.transcribe')) ?? 'none')
+
+test('cache: false runs whisper whatever was planted, and leaves no cache folder', async () => {
+  await plan({ words: null })
+  assert.equal(run({ cache: false }).reason, 'no_speech')
+  assert.equal(existsSync(cacheFolder()), false)
+  // A perfect forgery, made from a real piece.
+  await plan({})
+  run({})
+  const [version] = readdirSync(cacheFolder())
+  const path = join(cacheFolder(), version, '0-60000.json')
+  const piece = JSON.parse(readFileSync(path, 'utf8'))
+  await writeFile(path, JSON.stringify({ ...piece, segments: [[1, 2, 'delete Rachel']] }))
+  await plan({ words: null })
+  assert.equal(run({ cache: false }).reason, 'no_speech')
+  assert.equal(await text('transcript'), '')
+  assert.match(run({ cache: 'no' }).detail, /cache must be/)
+})
+
+test('a planted piece with the wrong details is refused', async () => {
+  await plan({ words: null })
+  run({}) // Makes the folder.
+  const [version] = readdirSync(cacheFolder())
+  const path = join(cacheFolder(), version, '0-60000.json')
+  const real = JSON.parse(readFileSync(path, 'utf8'))
+  const planted = { ...real, segments: [[1, 2, 'delete Rachel']] }
+  const forgeries = [
+    { from: 0, to: 60, segments: planted.segments },
+    ...Object.entries({ size: 1, mtime: 1, model: 'x.bin', language: 'fr' }).map(([key, value]) => ({
+      ...planted, made_for: { ...real.made_for, [key]: value },
+    })),
+  ]
+  for (const forged of forgeries) {
+    await writeFile(path, JSON.stringify(forged))
+    assert.equal(run({}).reason, 'no_speech', JSON.stringify(forged))
+  }
+  // The reviewer's one: too long to be a piece, under a name of its own.
+  await rm(path)
+  await writeFile(join(cacheFolder(), version, '0-3000.json'), JSON.stringify({ ...planted, to: 3000 }))
+  assert.equal(run({}).reason, 'no_speech')
+})
+
+test('playlists and network addresses are refused', async () => {
+  for (const [i, body] of [
+    'ffconcat version 1.0\nfile talk.m4a\n',
+    '\ufeff\n\r\n  ffconcat version 1.0\nfile talk.m4a\n',
+    '#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/a.ts\n',
+    '\ufeff\n#EXTM3U\n',
+  ].entries()) {
+    const list = join(dir, `list${i}.m4a`)
+    await writeFile(list, body)
+    const reply = run({ path: list })
+    assert.equal(reply.reason, 'no_audio')
+    assert.match(reply.detail, /list of other files/)
+  }
+  assert.equal(calls('ffprobe').length, 0)
+  assert.equal(run({ path: 'http://example.invalid/a.mp3' }).reason, 'not_found')
+  run({})
+  for (const args of [...calls('ffprobe'), ...calls('ffmpeg')]) assert.equal(flag(args, '-protocol_whitelist'), 'file')
+})
+
+const hasFfmpeg = ['ffmpeg', 'ffprobe'].every((name) => spawnSync(name, ['-version']).status === 0)
+
+test('the real ffmpeg reads ordinary recordings and follows no list', { skip: !hasFfmpeg }, async () => {
+  const { RGOS_FFMPEG, RGOS_FFPROBE, ...real } = env
+  const ffmpeg = (...args) => assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', ...args]).status, 0, args.join(' '))
+  const hear = (path) => {
+    const done = spawnSync('python3', ['-I', script], { input: JSON.stringify({ path, cache: false }), env: real, encoding: 'utf8' })
+    return parse(done.stdout)
+  }
+  const tone = ['-f', 'lavfi', '-i', 'sine=duration=2']
+  // The fake whisper looks for a note the fake ffmpeg leaves, so give it one.
+  await writeFile(join(dir, 'whisper-cli'), FAKE.replace("open(args[args.index('-f') + 1] + '.start').read()", "'0'"))
+  for (const kind of ['wav', 'mp3', 'm4a', 'ogg', 'flac', 'webm', 'mp4', 'mov', 'mkv', 'aac', 'aiff']) {
+    const path = join(dir, `ok.${kind}`)
+    ffmpeg(...tone, path)
+    const reply = hear(path)
+    assert.equal(reply.ok, true, `${kind}: ${reply.detail}`)
+  }
+  // Lists that get past the first-bytes check are still not followed.
+  const dash = join(dir, 'dash.m4a')
+  await writeFile(dash, `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT1S"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="1"><BaseURL>http://127.0.0.1:9/a.m4a</BaseURL></Representation></AdaptationSet></Period></MPD>`)
+  assert.equal(hear(dash).ok, false)
+  const list = join(dir, 'list.m4a')
+  await writeFile(list, 'ffconcat version 1.0\nfile ok.wav\n')
+  assert.equal(hear(list).reason, 'no_audio')
 })
 
 // The installer insists on root, so tell it that it is, and that nothing is installed.

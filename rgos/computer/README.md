@@ -42,7 +42,9 @@ An exclusive command runs alone with a new, empty home folder in private tempora
 echo '{"path": "/workspace/talk.m4a"}' | rgos-transcribe
 ```
 
-It saves `talk.m4a.transcript.txt` and `talk.m4a.timestamps.txt` beside the file. `"quality": "fast"` uses the smaller model; the default, `"best"`, is slower. One file is transcribed at a time, at most 90 minutes per call. Finished ten-minute pieces are kept, so a call that hit its time limit goes on when asked again.
+It saves `talk.m4a.transcript.txt` and `talk.m4a.timestamps.txt` beside the file. `"quality": "fast"` uses the smaller model; the default, `"best"`, is slower. The language is detected unless `"language"` names one. A call does at most 90 minutes of audio. Finished ten-minute pieces are kept, so a call that hit its time limit goes on when asked again. Any bot command can write in that folder, so `"cache": false` neither reads nor keeps pieces: use it where the words count as orders.
+
+Each quality runs one file at a time, so a `fast` voice note is not held up by a long `best` job. `"wait_seconds"` waits that long for its turn before answering `busy`. Playlists are refused, and ffmpeg reads local files only.
 
 ## Check it
 
