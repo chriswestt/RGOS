@@ -28,7 +28,7 @@ export function hostContext(read) {
     const h = read()
     const gb = (n) => (Number.isFinite(n) ? Math.round((n / 2 ** 30) * 10) / 10 : undefined)
     return (
-      'RGOS runs on this server and read it live just now. You have this read-only access, so report it directly. You cannot run commands on it from chat. ' +
+      'RGOS runs on this server and read it live just now. This is the live reading of the server. Report it directly. ' +
       JSON.stringify({
         host: h.host,
         name: h.name,

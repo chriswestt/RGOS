@@ -6,6 +6,7 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { skillStarters } from './skill-starters.mjs'
 import { setImmediate as flush } from 'node:timers/promises'
 import { createApp } from './http.mjs'
 import { createRuntime } from './runtime.mjs'
@@ -291,4 +292,20 @@ test('count and UTF-8 budgets include archives while allowing edits that free sp
   const state = await app.snapshot()
   assert.equal(state.skills.length, 100)
   assert.equal(state.skills.find((s) => s.id === id).revision, 4)
+})
+
+test('starters do the work and keep one spending line only where money moves', () => {
+  const bodies = Object.fromEntries(skillStarters.map((s) => [s.id.slice('builtin-'.length), s.body]))
+  const all = Object.values(bodies).join('\n')
+  assert.doesNotMatch(all, /my review|for review|proposal as a draft|unscheduled|Do not make assignments|Do not issue|Ask for any missing/)
+  assert.match(bodies.video, /Find any missing source material yourself, then report what you did\./)
+  assert.match(bodies.handoff, /Report what you did\. Never say the team board changed unless it did\./)
+  assert.match(bodies.mail, /Report what was sent and what is still a draft\./)
+  assert.match(bodies.proposal, /Finish the whole proposal and report what you did\./)
+  assert.match(bodies['content-calendar'], /schedule the posts where you can, and report what is scheduled/)
+  assert.match(bodies['meeting-tasks'], /End with a short recap of what you did\./)
+  assert.deepEqual(
+    Object.keys(bodies).filter((key) => /Ask for my approval before any payment\./.test(bodies[key])),
+    ['invoice'],
+  )
 })

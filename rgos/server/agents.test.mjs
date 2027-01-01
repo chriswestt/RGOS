@@ -164,7 +164,7 @@ test('tool turns stay off unless the installation switches them on', async (t) =
   const f = await team(t, { agentTurns: false })
   await f.ask('What is on today?')
   assert.equal(f.calls[0].tools, undefined)
-  assert.match(f.calls[0].prompt, /Do not call external tools/)
+  assert.match(f.calls[0].prompt, /Answer from what is here/)
   assert.deepEqual((await f.runtime.snapshot()).autonomy, { approvals: false, paused: false })
 })
 
@@ -197,7 +197,7 @@ test('a bot works with tools, and the owner sees what it did', async (t) => {
   assert.doesNotMatch(prompt, /More|Notes/)
   assert.match(prompt, /Before any purchase, subscription, payout or refund that is not ad spend, call request_approval/)
   assert.match(prompt, /You cannot message teammates in this turn, because the owner has not told you to/)
-  assert.doesNotMatch(prompt, /Do not call external tools|optionally add "handoffs"|"steps":/)
+  assert.doesNotMatch(prompt, /Answer from what is here|optionally add "handoffs"|"steps":/)
   assert(prompt.indexOf('You have tools in this turn') > prompt.indexOf('The owner runs this team on full auto'))
   assert.match(listed.text, /Alex/)
   const reply = (await f.messages(runId)).find((m) => m.botId)

@@ -163,7 +163,8 @@ test('multiselect, custom and skipped answers are one explicit linked message, e
   const reply = result.messages.at(-2)
   assert.deepEqual(reply.context, [message.id])
   assert.equal(reply.text, 'My answers\n1. Shore · Storm · Sunset\n2. Skipped\n3. Close-up')
-  assert.match(f.prompts.at(-1).prompt, /skipped question is undecided/)
+  assert.match(f.prompts.at(-1).prompt, /skipped question is undecided: pick a sensible default for it and say which/)
+  assert.match(f.prompts.at(-1).prompt, /Carry out the original request with these answers\./)
   assert.ok(f.prompts.at(-1).prompt.endsWith(reply.text))
   f.open()
   assert.equal(

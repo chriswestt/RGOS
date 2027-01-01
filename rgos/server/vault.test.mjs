@@ -219,7 +219,8 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
   )
   assert.equal(vault.secret('POSTIZ_API_KEY').value, key)
   assert.match(prompts.at(-1), /Never tell them not to paste keys/)
-  assert.match(prompts.at(-1), /live Postiz channels/)
+  assert.match(prompts.at(-1), /live Postiz channels, queue and posting"/)
+  assert.match(prompts.at(-1), /work out the service from the conversation and say which you assumed/)
 
   // A new key for the same name replaces it. The same key again changes nothing.
   const newer = 'zz98yy76'.repeat(8)
@@ -236,6 +237,8 @@ test('a pasted key goes to Vault at once, and no history, memory or model ever s
   assert.deepEqual(rows.map((r) => r.fields.variable).sort(), [
     'API_KEY', 'OPENAI_API_KEY', 'PASSWORD', 'PASSWORD_2', 'POSTIZ_API_KEY', 'STRIPE_SECRET',
   ])
+  await send('What is in the vault?')
+  assert.match(prompts.at(-1), /"use":"saved for all bots: use it by name in computer_run"/)
   const everything = JSON.stringify([await app.snapshot(), prompts])
   for (const value of [key, newer, 'sk-proj-abc', 'sk_live_abc', 'ef56ab78', 'hunter22'])
     assert.ok(!everything.includes(value), value)

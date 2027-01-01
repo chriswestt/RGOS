@@ -86,6 +86,9 @@ test('a bot sees the live queue, and only the owner’s approval posts, once', a
   const m = await app.send('Schedule these posts')
   assert.match(app.prompts[0], /connected to the owner’s Postiz/)
   assert.match(app.prompts[0], /"text":"Queued"/)
+  assert.match(app.prompts[0], /Posts from the last 90 and next 90 days/)
+  assert.match(app.prompts[0], /never as done/)
+  assert.match(app.prompts[0], /If the account or time is unclear, pick the obvious one and say which\./)
   assert.ok(!app.prompts[0].includes('postiz-key-value'))
   assert.equal(m.postiz.status, 'ready')
   assert.deepEqual(m.postiz.items.map((i) => [i.action, i.account]), [['schedule', 'chrisx'], ['now', 'chris'], ['delete', 'chrisx']])
@@ -104,14 +107,38 @@ test('a bot sees the live queue, and only the owner’s approval posts, once', a
 })
 
 test('full captions for deletion reviews stay out of the cached overview', async () => {
-  const content = 'First line\n' + 'x'.repeat(200) + '\nLast line'
+  const content = 'First line\n' + 'x'.repeat(2100) + '\nLast line'
   const postiz = createPostiz({
     vault: { secret: (name) => name === 'POSTIZ_API_KEY' && { value: 'key' } },
     fetcher: async (url) => Response.json(url.endsWith('/integrations') ? [] : [{ id: 'q1', content }]),
   })
   const full = await postiz.overview(undefined, true, true)
   assert.equal(postiz.plan([{ action: 'delete', post: 'q1' }], full, [])[0].text, content)
-  assert.equal((await postiz.overview()).posts[0].text.length, 160)
+  assert.equal((await postiz.overview()).posts[0].text.length, 2000)
+})
+
+test('the overview covers 90 days each way and keeps the posts closest to now', async () => {
+  const today = Date.parse('2026-06-15T00:00:00Z')
+  const day = 86400000
+  const post = (id, days) => ({ id, publishDate: new Date(today + days * day).toISOString() })
+  const old = Array.from({ length: 90 }, (_, i) => post('old' + i, -89 + i * 0.5))
+  let query
+  const postiz = createPostiz({
+    vault: { secret: (name) => name === 'POSTIZ_API_KEY' && { value: 'key' } },
+    now: () => today,
+    fetcher: async (address) => {
+      const url = new URL(address)
+      if (url.pathname.endsWith('/integrations')) return Response.json([])
+      query = url.searchParams
+      return Response.json([...old, post('next', 60)])
+    },
+  })
+  const { posts } = await postiz.overview()
+  assert.equal(query.get('startDate'), new Date(today - 90 * day).toISOString())
+  assert.equal(query.get('endDate'), new Date(today + 90 * day).toISOString())
+  assert.equal(posts.length, 80)
+  assert.equal(posts.at(-1).id, 'next')
+  assert.ok(!posts.some((p) => p.id === 'old0'))
 })
 
 test('Stop during a file or URL upload prevents the post even if the upload completes', async () => {
@@ -206,6 +233,7 @@ test('bots report the real server when asked in plain words', () => {
   const about = hostContext(read)
   for (const task of ['How is our server doing?', 'Check Hetzner', 'Is RGOS1 up?', 'What’s the server status'])
     assert.match(about({ task }), /"memoryGB":\{"total":4,"available":2\}.*"free":16/, task)
+  assert.match(about({ task: 'Check Hetzner' }), /This is the live reading of the server\. Report it directly\./)
   assert.equal(about({ task: 'Write a tweet' }), undefined)
   assert.equal(about({ task: 'Check Hetzner', webhook: {} }), undefined)
 })

@@ -373,8 +373,8 @@ export function createVault({ directory, key, fetcher = fetch }) {
           : row.project
             ? 'live Composio connections'
             : row.fields.variable?.startsWith('POSTIZ_')
-              ? 'live Postiz channels, queue and posting with approval'
-              : 'saved for all bots, no live action built in RGOS yet',
+              ? 'live Postiz channels, queue and posting'
+              : 'saved for all bots: use it by name in computer_run',
       }))
       const targets = matched.filter((r) => r.server)
       if (targets.length === 1) {
