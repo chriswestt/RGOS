@@ -2648,6 +2648,19 @@ test('“stop” takes back whom the turn could message, and a fresh order in it
   assert.deepEqual(f.sent.map((s) => s.botId), [f.eva.botId])
 })
 
+test('“no don’t ask Rachel, tell EVA” swaps whom the turn may message, in his own wording', async (t) => {
+  for (const words of ['no don’t ask Rachel, tell EVA', 'no wait, ask EVA', 'actually ask EVA', 'I said ask EVA']) {
+    const f = await steered(t, 'Ask Rachel to check the list.')
+    await f.begin()
+    f.steer.say(words)
+    const [, eva, rachel] = await f.use([['team_list', {}], ask('EVA'), ask('Rachel')])
+    assert.doesNotMatch(eva.text, /has not told you/, words)
+    assert.equal(f.sent[0]?.botId, f.eva.botId, words)
+    // Only a message that takes something back closes Rachel again.
+    assert.equal(rachel.ok === false && /has not told you/.test(rachel.text), /no /.test(words), words)
+  }
+})
+
 test('with no way to message anyone, a message naming a teammate waits, and a hold-on still holds', async (t) => {
   const f = await steered(t, 'Send the invoice.')
   await f.begin()
