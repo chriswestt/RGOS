@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { BIG_FILE, FILE_MAX } from './attachment-size.mjs'
+import { DELETED_TYPE } from './attachments.mjs'
 import { createPermissions } from './permissions.mjs'
 
 const names = ['chat.sqlite', 'tasks.sqlite']
@@ -326,10 +327,10 @@ function holdWork(db) {
     db.exec(`UPDATE postiz_plans SET status='unknown' WHERE status='running';
       UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
   // A file the archive did not carry shows as not available, the same way as
-  // one he deleted (DELETED_TYPE in attachments.mjs), and takes no room.
+  // one he deleted, and takes no room.
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_absent'").get())
     db.exec(`BEGIN IMMEDIATE;
-      UPDATE attachments SET type='application/x-rgos-deleted' WHERE id IN (SELECT id FROM backup_absent);
+      UPDATE attachments SET type='${DELETED_TYPE}' WHERE id IN (SELECT id FROM backup_absent);
       DROP TABLE backup_absent;
       COMMIT;`)
   // A restored copy never runs an approval a second time, and no approval
@@ -408,20 +409,48 @@ function inventory(db, board) {
   }
 }
 
+// He may delete a file while this runs. The live row says so even when the
+// copy was taken before. With no worker running, nothing can have changed.
+function deletedSince(source, ids) {
+  const path = join(source, names[0])
+  if (!ids.length || !lstatSync(path + '-wal', { throwIfNoEntry: false })) return new Set()
+  const db = open(path, true)
+  try {
+    const row = db.prepare('SELECT type FROM attachments WHERE id=?')
+    return new Set(ids.filter((id) => row.get(id)?.type === DELETED_TYPE))
+  } finally {
+    db.close()
+  }
+}
+
 // Note the files the archive will not carry, so a check of the archive can
-// still tell a file left out on purpose from one that got lost.
-function leaveOut(path, root, big) {
+// still tell a file left out on purpose from one that got lost. Only a file he
+// deleted or a big one may be absent. Anything else is damage he must hear of.
+function leaveOut(path, source, big) {
   const db = open(path, false)
   try {
-    const rows = db.prepare('SELECT id,size FROM attachments').all()
-    // A missing folder is a broken data folder, not a lot of deleted files.
-    check(!rows.length || lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), fileError)
+    const root = join(source, 'attachments')
     const absent = []
-    for (const { id, size } of rows) {
+    const missing = []
+    for (const { id, size, type } of db.prepare('SELECT id,size,type FROM attachments').all()) {
       if (!identifier.test(id)) continue // The inventory refuses it.
-      if (!lstatSync(join(root, id), { throwIfNoEntry: false })) absent.push([id, size ?? 0, 0])
+      if (type === DELETED_TYPE) absent.push([id, size ?? 0, 0])
       else if (size > big) absent.push([id, size, 1])
+      else if (!lstatSync(join(root, id), { throwIfNoEntry: false })) missing.push([id, size ?? 0, 0])
     }
+    const deleted = deletedSince(
+      source,
+      missing.map(([id]) => id),
+    )
+    const lost = missing.length - deleted.size
+    if (lost)
+      throw Object.assign(
+        Error(
+          `${lost} attached ${lost === 1 ? 'file is' : 'files are'} missing from the data folder, so no backup was made. Put ${lost === 1 ? 'it' : 'them'} back from an earlier backup, or delete ${lost === 1 ? 'it' : 'them'} in the chat.`,
+        ),
+        { expose: true, missing: lost },
+      )
+    absent.push(...missing)
     if (!absent.length) return
     db.exec('BEGIN IMMEDIATE; CREATE TABLE backup_absent(id TEXT PRIMARY KEY, size INTEGER, big INTEGER)')
     const add = db.prepare('INSERT INTO backup_absent VALUES (?,?,?)')
@@ -463,7 +492,7 @@ export function verifyData(scratchDir, { restore = false } = {}) {
   }
 }
 
-export async function snapshotData(sourceDir, scratchDir, { big = BIG_FILE } = {}) {
+export async function snapshotData(sourceDir, scratchDir, { big = BIG_FILE, captured } = {}) {
   check(
     lstatSync(sourceDir).isDirectory() &&
       lstatSync(scratchDir).isDirectory() &&
@@ -471,8 +500,9 @@ export async function snapshotData(sourceDir, scratchDir, { big = BIG_FILE } = {
     fileError,
   )
   await capture(sourceDir, scratchDir)
+  await captured?.() // For tests: something happens while the backup runs.
   clean(join(scratchDir, names[0]), chat)
   clean(join(scratchDir, names[1]), tasks)
-  leaveOut(join(scratchDir, names[0]), join(sourceDir, 'attachments'), big)
+  leaveOut(join(scratchDir, names[0]), sourceDir, big)
   return verifyData(scratchDir)
 }

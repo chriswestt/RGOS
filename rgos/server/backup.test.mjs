@@ -244,9 +244,9 @@ async function chatWith(f, contents) {
 test('big files stay out of the backup, are counted, and show as not available after a restore', async (t) => {
   const f = fixture(t)
   const small = Buffer.alloc(900, 1)
-  const { ids } = await chatWith(f, [small, Buffer.alloc(5000, 2), Buffer.alloc(7000, 3), Buffer.alloc(800, 4)])
+  const { ids, attachments } = await chatWith(f, [small, Buffer.alloc(5000, 2), Buffer.alloc(7000, 3), Buffer.alloc(800, 4)])
   // The owner deleted the last one: its row stays, its bytes are gone.
-  rmSync(join(f.data, 'attachments', ids[3]))
+  attachments.remove(ids[3])
   writeFileSync(join(f.credentials, 'backup.passphrase'), password + '\n')
   const limited = (request) => runBackup({ ...request, bigFile: 1000 })
   const receipt = await scheduleBackup(f, limited)
@@ -349,4 +349,44 @@ test('an archive from before still restores as it did, and one that lost a file 
   const short = join(f.directory, 'short.age')
   await oldArchive(short, snapshot, ids.slice(1))
   await assert.rejects(runBackup({ action: 'verify', file: short, password }))
+})
+
+test('a small file lost from the disk fails the backup and says how many are missing', async (t) => {
+  const f = fixture(t)
+  const { ids } = await chatWith(f, [Buffer.alloc(1000, 1), Buffer.alloc(1000, 2)])
+  const file = join(f.directory, 'test.age')
+  const create = () => runBackup({ action: 'create', data: f.data, file, password, bigFile: 5000 })
+  rmSync(join(f.data, 'attachments', ids[0]))
+  await assert.rejects(create(), /^Error: 1 attached file is missing/)
+  writeFileSync(join(f.credentials, 'backup.passphrase'), password + '\n')
+  await assert.rejects(scheduleBackup(f, runBackup), /Creation failed.*missing from the data folder: 1\./)
+  // Every file gone, the folder still there.
+  rmSync(join(f.data, 'attachments', ids[1]))
+  await assert.rejects(create(), /^Error: 2 attached files are missing/)
+  assert.deepEqual(readdirSync(f.directory), [])
+})
+
+test('a file he deletes while the backup runs is not an error', async (t) => {
+  const f = fixture(t)
+  const { ids, attachments } = await chatWith(f, [Buffer.from('one'), Buffer.from('two'), Buffer.from('three')])
+  // While it is being packed.
+  let deletes = 0
+  const file = join(f.directory, 'test.age')
+  const stats = await runBackup({
+    action: 'create',
+    data: f.data,
+    file,
+    password,
+    beforePack: () => deletes++ || attachments.remove(ids[0]),
+  })
+  assert.equal(stats.attachments, 2)
+  assert.deepEqual(await runBackup({ action: 'verify', file, password }), stats)
+  // Between the copy of the database and the look at the files.
+  const scratch = join(f.home, 'snapshot')
+  mkdirSync(scratch)
+  const snapshot = await snapshotData(f.data, scratch, { captured: () => attachments.remove(ids[1]) })
+  assert.deepEqual(
+    snapshot.attachments.map((a) => a.id),
+    [ids[2]],
+  )
 })

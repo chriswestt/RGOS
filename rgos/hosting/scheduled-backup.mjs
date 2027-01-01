@@ -117,9 +117,15 @@ export async function scheduleBackup({ home, directory, credentials }, runBackup
     const lowSpace = free() < 5 * GiB
     renameSync(temp, marker)
     return { ...receipt, lowSpace }
-  } catch {
+  } catch (error) {
     // Never let arbitrary error text, user data or a credential into journald.
-    throw Error(stage)
+    // A count of missing files is only a number.
+    const lost = error?.missing
+    throw Error(
+      Number.isSafeInteger(lost) && lost > 0
+        ? stage + ' Attached files missing from the data folder: ' + lost + '.'
+        : stage,
+    )
   }
 }
 

@@ -136,7 +136,7 @@ async function seal(files, path, password) {
     throw err
   }
 }
-async function create(data, file, password, scratch, big) {
+async function create(data, file, password, scratch, big, beforePack) {
   const source = resolve(data)
   await privateDir(source)
   const inside = relative(await realpath(source), await realpath(dirname(file)))
@@ -154,6 +154,20 @@ async function create(data, file, password, scratch, big) {
     if (wal) bytes += wal.size
   }
   await space(scratch, bytes * 2)
+  const root = join(source, 'attachments')
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await write(source, root, file, password, scratch, big, beforePack)
+    } catch (error) {
+      // He deleted a file while it was being packed. Start over: the new copy
+      // knows. A file that is really lost fails that copy by name.
+      if (attempt === 3 || error.code !== 'ENOENT' || dirname(error.path ?? '') !== root) throw error
+      for (const name of databases) await rm(join(scratch, name), { force: true })
+    }
+  }
+}
+
+async function write(source, root, file, password, scratch, big, beforePack) {
   const { stats, attachments } = await snapshotData(source, scratch, { big })
   const files = []
   for (const name of databases) {
@@ -161,7 +175,6 @@ async function create(data, file, password, scratch, big) {
     await chmod(path, 0o600)
     files.push({ name, path, size: await privateFile(path) })
   }
-  const root = join(source, 'attachments')
   if (attachments.length) await privateDir(root)
   for (const { id, size } of attachments) {
     check(identifier.test(id) && Number.isSafeInteger(size) && size > 0 && size <= FILE_MAX)
@@ -174,6 +187,7 @@ async function create(data, file, password, scratch, big) {
   const sealed = await temp(dirname(file), '.rgos-sealed-')
   try {
     const part = join(sealed, 'pending.age')
+    await beforePack?.()
     await seal(files, part, password)
     // A hard link publishes a complete file without replacing an existing
     // backup, even when another process claims the selected name mid-write.
@@ -275,8 +289,9 @@ async function recover(file, password, scratch, into) {
   return stats
 }
 
-// `bigFile` lets tests leave files out without writing big ones.
-export async function runBackup({ action, file, data, into, password, bigFile }) {
+// `bigFile` lets tests leave files out without writing big ones, and
+// `beforePack` lets them delete one halfway.
+export async function runBackup({ action, file, data, into, password, bigFile, beforePack }) {
   passphrase(password)
   const pathOk = (p) =>
     typeof p === 'string' &&
@@ -297,7 +312,7 @@ export async function runBackup({ action, file, data, into, password, bigFile })
     const scratch = await temp(into ? dirname(into) : tmpdir(), '.rgos-recovery-')
     try {
       return await (action === 'create'
-        ? create(data, file, password, scratch, bigFile)
+        ? create(data, file, password, scratch, bigFile, beforePack)
         : recover(file, password, scratch, into))
     } finally {
       await rm(scratch, { recursive: true, force: true })
