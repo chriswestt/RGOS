@@ -106,6 +106,9 @@ try {
       // Drafts are kept by default. Their key request carries no text or files.
       if (request.url() === origin + '/api/draft-recovery' && request.postData() === '{"action":"unlock"}')
         return route.continue()
+      // The sidebar asks whether apps are set up. That sends and changes nothing.
+      if (url.origin === origin && url.pathname === '/api/integrations' && request.method() === 'GET')
+        return route.continue()
       if (
         url.origin !== origin ||
         (url.pathname.startsWith('/api/') &&
