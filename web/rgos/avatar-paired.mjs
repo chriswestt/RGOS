@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { connect } from 'node:tls'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createPairing } from '../../rgos/server/phone-host.mjs'
+import { openAvatarEditor, saveBot, leaveAvatar } from './check-ui-a.mjs'
 
 export async function avatarPairing({ desktop, runtime, dist, subscribe, generated, pattern, submissions }) {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-avatar-'))
@@ -105,11 +106,21 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     })
     const button = (page, name) => page.getByRole('button', { name, exact: true })
     const sync = (page) => page.getByRole('switch', { name: 'Sync avatar' })
-    const portrait = (page) => page.locator('.who .avatar')
+    const portrait = (page) => page.locator('.who-toggle > span:visible .avatar')
     const photo = (page) => portrait(page).locator('img')
-    const edit = (page) => page.locator('.who-avatar').click()
+    const edit = (page) => openAvatarEditor(page)
+    const within = (page, group, name) => page.getByRole('group', { name: group }).getByRole('button', { name, exact: true })
+    // Without a photo or chosen letters a bot shows its character.
+    async function character(page) {
+      await expect(portrait(page).locator('svg.bot-character-art')).toBeVisible()
+      await expect(photo(page)).toHaveCount(0)
+    }
+    async function close(page) {
+      await leaveAvatar(page)
+      await button(page, 'Close').click()
+    }
     async function save(page) {
-      await button(page, 'Save changes').click()
+      await saveBot(page)
       await expect(page.getByRole('dialog')).toHaveCount(0)
     }
     const current = async () => (await runtime.snapshot()).bots[0].appearance
@@ -126,7 +137,7 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     const code = await phone.getByLabel('Pairing code').innerText()
     pairing.approve(code.replace(/\D/g, ''))
     await button(phone, 'Media Buyer').tap()
-    await expect(portrait(phone)).toHaveText('MB')
+    await character(phone)
     // A saved local robot survives both an unrelated edit and cancelled consent.
     await edit(desktop)
     await expect(sync(desktop)).not.toBeChecked()
@@ -134,7 +145,7 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await save(desktop)
     await edit(desktop)
     await sync(desktop).click()
-    await button(desktop, 'Close').click()
+    await close(desktop)
     assert.equal(await current(), undefined)
     await expect(photo(desktop)).toHaveAttribute('src', generated)
     assert(!submissions.some((row) => row.includes('"pixels"')))
@@ -161,8 +172,6 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await edit(desktop)
     await button(desktop, 'Teal').click()
     await edit(phone)
-    await button(phone, 'Edit avatar').tap()
-    await button(phone, 'More styles').tap()
     // A paired browser can use a synced portrait but cannot open a local
     // Mac generation window, even by posting a confirmed request itself.
     await button(phone, 'AI image').tap()
@@ -183,20 +192,20 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     )
     assert.equal(imageCalls, 0)
     await button(phone, 'Design avatar').tap()
-    await button(phone, 'Hexagon').tap()
+    await within(phone, 'Avatar shape', 'Hexagon').tap()
     await button(phone, 'Red').tap()
     await save(phone)
     let changed = await current()
     assert.deepEqual(changed.robot, shared.robot)
     assert.equal(changed.photo, true)
     assert.equal(changed.shape, 'Hexagon')
-    assert.equal(changed.color, '#d72038')
+    assert.equal(changed.color, '#fe3241')
     assert.equal((await get(url))[0], 404)
     await button(desktop, 'Save changes').click()
     await expect(desktop.getByRole('alert')).toContainText('synced avatar changed')
-    await button(desktop, 'Close').click()
+    await close(desktop)
     await expect(photo(desktop)).toHaveAttribute('src', '/api/appearance/' + changed.version)
-    await expect(portrait(desktop)).toHaveCSS('background-color', 'rgb(215, 32, 56)')
+    await expect(portrait(desktop)).toHaveCSS('background-color', 'rgb(239, 70, 75)')
     await expect(portrait(desktop)).toHaveCSS('border-radius', '50%')
     // Resume a saved design with no provider available on this paired server.
     const id = (await runtime.snapshot()).bots[0].id
@@ -205,18 +214,16 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await phone.setViewportSize({ width: 320, height: 620 })
     await phone.reload()
     await edit(phone)
-    await button(phone, 'Edit avatar').tap()
-    await button(phone, 'More styles').tap()
     await button(phone, 'Edit current robot').tap()
     await expect(phone.getByLabel('Robot eyes')).toHaveValue('focused')
     await expect(phone.getByLabel('Robot accessory')).toHaveValue('sprout')
     await phone.getByLabel('Robot head').selectOption('bunny')
     await phone.getByLabel('Robot color').selectOption('iris')
-    await button(phone, 'Leaf').tap()
+    await within(phone, 'Avatar shape', 'Leaf').tap()
     await button(phone, 'Use avatar').tap()
     await expect(sync(phone)).not.toBeChecked()
     await expect(phone.getByLabel('Describe your robot')).toHaveValue('')
-    assert.equal(await phone.locator('.rp-body').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+    assert.equal(await phone.locator('.rp-body').last().evaluate((el) => el.scrollWidth <= el.clientWidth), true)
     await sync(phone).tap()
     await save(phone)
     const updated = await current()
@@ -226,18 +233,14 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     changed = updated
     await expect(photo(desktop)).toHaveAttribute('src', '/api/appearance/' + changed.version)
     await edit(desktop)
-    await button(desktop, 'Edit avatar').click()
-    await button(desktop, 'More styles').click()
     await button(desktop, 'Edit current robot').click()
     await expect(desktop.getByLabel('Robot head')).toHaveValue('bunny')
     await expect(desktop.getByLabel('Robot color')).toHaveValue('iris')
-    await expect(button(desktop, 'Leaf')).toHaveAttribute('aria-pressed', 'true')
-    await button(desktop, 'Close').click()
+    await expect(within(desktop, 'Avatar shape', 'Leaf')).toHaveAttribute('aria-pressed', 'true')
+    await close(desktop)
     // New image choices always require fresh consent, even on a synced profile.
     await edit(phone)
     await expect(sync(phone)).toBeChecked()
-    await button(phone, 'Edit avatar').tap()
-    await button(phone, 'More styles').tap()
     await button(phone, 'Photo').tap()
     await phone.locator('.av-upload input[type=file]:not([capture])').setInputFiles({
       name: 'synthetic.png',
@@ -252,7 +255,7 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await edit(phone)
     await phone.setViewportSize({ width: 320, height: 620 })
     await expect(button(phone, 'Use synced avatar')).toBeVisible()
-    assert(await phone.locator('.rp-body').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    assert(await phone.locator('.rp-body').last().evaluate((el) => el.scrollWidth <= el.clientWidth))
     if (process.env.RGOS_SCREENSHOTS)
       await phone.screenshot({
         path: join(process.env.RGOS_SCREENSHOTS, 'avatar-follow.png'),
@@ -269,17 +272,15 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await button(phone, 'Remove synced copy').tap()
     await save(phone)
     await expect(photo(phone)).toHaveAttribute('src', /^data:image\/jpeg/)
-    await expect(portrait(desktop)).toHaveText('MB')
+    await character(desktop)
     assert.equal((await get('/api/appearance/' + changed.version))[0], 404)
     assert.equal(await current(), undefined)
     assert.deepEqual((await local()).robot, changed.robot)
     await edit(phone)
-    await button(phone, 'Edit avatar').tap()
-    await button(phone, 'More styles').tap()
     await expect(button(phone, 'Edit current robot')).toBeVisible()
     await button(phone, 'Icon').tap()
-    await button(phone, 'Prism').tap()
-    await button(phone, 'Rounded').tap()
+    await within(phone, 'Avatar icon', 'Prism').tap()
+    await within(phone, 'Avatar shape', 'Rounded').tap()
     await sync(phone).tap()
     await save(phone)
     await expect(portrait(desktop).locator('svg')).toBeVisible()
@@ -291,10 +292,8 @@ export async function avatarPairing({ desktop, runtime, dist, subscribe, generat
     await desktop.reload()
     await expect(portrait(desktop).locator('svg')).toBeVisible()
     await edit(phone)
-    await button(phone, 'Edit avatar').tap()
-    await button(phone, 'More styles').tap()
-    await button(phone, 'Flower').tap()
-    await button(phone, 'Owl').tap()
+    await within(phone, 'Avatar shape', 'Flower').tap()
+    await within(phone, 'Avatar icon', 'Owl').tap()
     await save(phone)
     assert.equal((await current()).icon, 'Owl')
     assert.equal((await current()).shape, 'Flower')

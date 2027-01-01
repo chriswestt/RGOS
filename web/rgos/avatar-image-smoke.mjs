@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
-import { showBotOptions, pickChatTool } from './check-ui.mjs'
+import { openAvatarEditor, saveBot, showMoreOptions } from './check-ui-a.mjs'
 
 async function portraitFixture(page) {
   const source = await page.evaluate(() => {
@@ -133,7 +133,7 @@ export async function avatarImages(browser, dist) {
     const frame = page.getByRole('group', { name: 'Position photo with arrow keys' })
     const preview = page.getByAltText('Generated avatar preview')
     const sync = page.getByRole('switch', { name: 'Sync avatar' })
-    const portrait = page.locator('.who .avatar img')
+    const portrait = page.locator('.who-toggle > span:visible .avatar img')
     const generate = button('Create image')
     const zoom = page.getByLabel('Photo zoom')
     const shot = async (name) => {
@@ -161,9 +161,8 @@ export async function avatarImages(browser, dist) {
     png = await portraitFixture(page)
     await button('New bot').click()
     await page.getByLabel('Bot name').fill('Studio Keeper')
-    await showBotOptions(page)
+    await showMoreOptions(page)
     await button('Edit avatar').click()
-    await button('More styles').click()
     await button('Icon').click()
     await button('Bloom').click()
     assert.equal(statusCalls, 0)
@@ -245,10 +244,7 @@ export async function avatarImages(browser, dist) {
     )
     await page.setViewportSize({ width: 320, height: 640 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    await pickChatTool(page, 'Bot settings', 'tap')
-    await showBotOptions(page, 'tap')
-    await button('Edit avatar').tap()
-    await button('More styles').tap()
+    await openAvatarEditor(page, 'tap')
     styles = []
     await button('AI image').tap()
     await expect(editor).toContainText('Open RGOS on a Mac')
@@ -276,7 +272,7 @@ export async function avatarImages(browser, dist) {
     await button('Use image').tap()
     await expect(sync).not.toBeChecked()
     await sync.tap()
-    await button('Save changes').tap()
+    await saveBot(page, 'tap')
     await expect(portrait).toHaveAttribute('src', /^\/api\/appearance\//)
     await expect.poll(() => portrait.evaluate((img) => img.naturalWidth)).toBe(96)
     const state = await runtime.snapshot()
@@ -284,10 +280,7 @@ export async function avatarImages(browser, dist) {
     assert.equal(state.bots[0].appearance.photo, true)
     assert.equal(state.bots[0].appearance.robot, undefined)
     assert.equal(state.runs.length, 0)
-    await pickChatTool(page, 'Bot settings', 'tap')
-    await showBotOptions(page, 'tap')
-    await button('Edit avatar').tap()
-    await button('More styles').tap()
+    await openAvatarEditor(page, 'tap')
     await sync.tap()
     await button('AI image').tap()
     await prompt.fill('Another portrait')
@@ -299,7 +292,7 @@ export async function avatarImages(browser, dist) {
     await button('Discard').tap()
     await button('Use synced avatar').tap()
     await expect(sync).toBeChecked()
-    await expect(button('More styles')).toBeVisible()
+    await expect(page.locator('.av-editor')).toBeVisible()
     await button('Edit avatar').tap()
     await expect(button('Edit avatar')).toHaveAttribute('aria-expanded', 'false')
     assert.doesNotMatch(JSON.stringify([state, actions]), /data:image|Small portrait|red panda/)

@@ -9,7 +9,8 @@ import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createAvatar } from '../../rgos/server/avatar.mjs'
 import { avatarPairing } from './avatar-paired.mjs'
 import { avatarImages } from './avatar-image-smoke.mjs'
-import { showBotOptions, pickChatTool } from './check-ui.mjs'
+import { showBotOptions } from './check-ui.mjs'
+import { openAvatarEditor, saveBot, leaveAvatar } from './check-ui-a.mjs'
 
 const prompts = []
 const designs = []
@@ -110,17 +111,26 @@ try {
     if (r.method() === 'POST') submissions.push(r.postData())
   })
   const button = (name) => page.getByRole('button', { name, exact: true })
+  // The character grid behind the editor shares some of these names.
+  const within = (group, name) => page.getByRole('group', { name: group }).getByRole('button', { name, exact: true })
+  const shapeButton = (name) => within('Avatar shape', name)
+  const iconButton = (name) => within('Avatar icon', name)
   const sync = page.getByRole('switch', { name: 'Sync avatar' })
   const prompt = page.getByLabel('Describe your robot')
   const provider = page.getByLabel('Avatar subscription')
   const preview = page.getByAltText('Robot avatar preview')
-  const portrait = page.locator('.who .avatar')
+  const portrait = page.locator('.who-toggle > span:visible .avatar')
   async function check(name) {
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     )
     assert.ok(
-      await page.locator('.rp-submit button').evaluate((button) => {
+      await page.locator('.eb-avatar').count()
+        ? await page.getByRole('button', { name: 'Back', exact: true }).evaluate((button) => {
+            const box = button.getBoundingClientRect()
+            return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+          })
+        : await page.locator('.rp-submit button[type=submit]').evaluate((button) => {
         const box = button.getBoundingClientRect()
         return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
       }),
@@ -132,14 +142,13 @@ try {
         animations: 'disabled',
         clip: { x: 0, y: 0, ...page.viewportSize() },
       })
-    assert.equal(await page.locator('.rp-body').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+    assert.equal(await page.locator('.rp-body').last().evaluate((el) => el.scrollWidth <= el.clientWidth), true)
   }
   await page.goto(origin)
   await button('New bot').tap()
   await page.getByLabel('Bot name').fill('Media Buyer')
   await showBotOptions(page, 'tap')
   await button('Edit avatar').tap()
-  await button('More styles').tap()
   await button('Design avatar').tap()
   await check('avatar-presets')
   const starters = page.getByRole('group', { name: 'Local robots' }).locator('img')
@@ -148,8 +157,8 @@ try {
   await expect(page.getByLabel('Robot head')).toHaveValue('armor')
   await expect(page.getByLabel('Robot eyes')).toHaveValue('visor')
   await expect(page.getByRole('group', { name: 'Avatar shape' }).locator('img')).toHaveCount(12)
-  await button('Octagon').tap()
-  await expect(button('Octagon')).toHaveAttribute('aria-pressed', 'true')
+  await shapeButton('Octagon').tap()
+  await expect(shapeButton('Octagon')).toHaveAttribute('aria-pressed', 'true')
   assert.match(await preview.evaluate((el) => el.style.clipPath), /^polygon/)
   await check('avatar-flux')
   await button('Create').tap()
@@ -157,11 +166,11 @@ try {
   await expect(page.locator('#av-decision')).toBeInViewport()
   assert.equal((await runtime.snapshot()).bots.length, 0)
   await button('Undo robot change').click()
-  await expect(button('Circle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(shapeButton('Circle')).toHaveAttribute('aria-pressed', 'true')
   await button('Redo robot change').click()
-  await expect(button('Octagon')).toHaveAttribute('aria-pressed', 'true')
+  await expect(shapeButton('Octagon')).toHaveAttribute('aria-pressed', 'true')
   await button('Discard').tap()
-  await expect(button('Circle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(shapeButton('Circle')).toHaveAttribute('aria-pressed', 'true')
   await expect(button('Customize Flux')).toBeFocused()
   await button('Surprise me').tap()
   const random = await preview.getAttribute('src')
@@ -219,25 +228,25 @@ try {
   assert.doesNotMatch(designs[0].text, /Media Buyer/)
   await button('Purple').tap()
   await button('Icon').tap()
-  await button('Rounded').tap()
-  await button('Bloom').tap()
+  await shapeButton('Rounded').tap()
+  await iconButton('Bloom').tap()
   await check('avatar-mobile')
   assert.equal(await sync.isChecked(), true)
   await sync.tap()
   await button('Create').tap()
   await portrait.locator('svg').waitFor()
-  assert.equal(await portrait.evaluate((el) => el.style.borderRadius), '50%')
+  // The phone header's large portrait keeps the chosen shape; the small one stays round.
+  assert.equal(await portrait.evaluate((el) => el.style.borderRadius), '27%')
+  assert.equal(await page.locator('.who .avatar').first().evaluate((el) => el.style.borderRadius), '50%')
   await page.reload()
   await portrait.locator('svg').waitFor()
   const prefs = () => page.evaluate(() => JSON.parse(localStorage.getItem('rgos.preferences.v1')))
   const id = (await runtime.snapshot()).bots[0].id
   assert.equal((await runtime.snapshot()).bots[0].appearance, undefined)
   assert.equal((await prefs()).avatars[id].icon, 'Bloom')
-  assert.equal((await prefs()).colors[id], '#763ded')
-  await pickChatTool(page, 'Bot settings')
+  assert.equal((await prefs()).colors[id], '#925dfc')
+  await openAvatarEditor(page)
   assert.equal(await sync.isChecked(), false)
-  await button('Edit avatar').click()
-  await button('More styles').click()
   for (const symbol of [
     'Orbit',
     'Bloom',
@@ -265,10 +274,10 @@ try {
     'Byte',
     'Dash',
   ]) {
-    await button(symbol).click()
-    assert.equal(await button(symbol).getAttribute('aria-pressed'), 'true')
+    await iconButton(symbol).click()
+    assert.equal(await iconButton(symbol).getAttribute('aria-pressed'), 'true')
     assert(
-      await button(symbol)
+      await iconButton(symbol)
         .locator('svg')
         .evaluate((svg) => svg.getBBox().width > 0),
     )
@@ -288,17 +297,17 @@ try {
     'Bubble',
     'Burst',
   ]) {
-    await button(shape).click()
+    await shapeButton(shape).click()
     outlines.add(
-      await page.locator('.av-toggle .avatar').evaluate((el) => el.style.borderRadius + el.style.clipPath),
+      await page.locator('.rb-preview .avatar').last().evaluate((el) => el.style.borderRadius + el.style.clipPath),
     )
   }
   assert.equal(outlines.size, 12)
   await page.setViewportSize({ width: 320, height: 620 })
   await check('avatar-emblems-small')
-  assert(await button('Flower').evaluate((el) => el.getBoundingClientRect().width >= 36))
+  assert(await shapeButton('Flower').evaluate((el) => el.getBoundingClientRect().width >= 36))
   await page.setViewportSize({ width: 390, height: 844 })
-  await button('Hexagon').click()
+  await shapeButton('Hexagon').click()
   await button('Photo').click()
   const file = page.locator('.av-upload input[type=file]:not([capture])')
   await file.setInputFiles({
@@ -383,7 +392,7 @@ try {
   assert.notEqual(await photo(), original)
   const currentCrop = await photo()
   await button('Icon').click()
-  assert.equal(await button('Dash').getAttribute('aria-pressed'), 'true')
+  assert.equal(await iconButton('Dash').getAttribute('aria-pressed'), 'true')
   await button('Photo').click()
   assert.equal(await photo(), currentCrop)
   assert.equal(await sync.isChecked(), false)
@@ -400,7 +409,7 @@ try {
   await page.mouse.up()
   assert.notEqual(await photo(), beforeDrag)
   const selected = await photo()
-  await button('Save changes').click()
+  await saveBot(page)
   await portrait.locator('img').waitFor()
   await page.reload()
   const saved = portrait.locator('img')
@@ -416,31 +425,21 @@ try {
     JSON.stringify([await runtime.snapshot(), prompts, submissions]),
     /data:image|private-photo|avatars/,
   )
-  await pickChatTool(page, 'Bot settings')
-  await showBotOptions(page)
-  await button('Edit avatar').click()
-  await button('More styles').click()
+  await openAvatarEditor(page)
   await button('Remove photo').click()
-  await button('Circle').click()
+  await shapeButton('Circle').click()
+  await leaveAvatar(page)
   await button('Close').click()
   assert.equal(await saved.getAttribute('src'), selected)
-  await pickChatTool(page, 'Bot settings')
-  await showBotOptions(page)
-  await button('Edit avatar').click()
-  await button('More styles').click()
+  await openAvatarEditor(page)
   await button('Remove photo').click()
-  await button('Circle').click()
-  await button('Save changes').click()
-  await portrait
-    .getByText('MB')
-    .or(portrait.filter({ hasText: 'MB' }))
-    .first()
-    .waitFor()
+  await shapeButton('Circle').click()
+  await saveBot(page)
+  // Without a photo or chosen letters the bot shows its character again.
+  await portrait.locator('svg.bot-character-art').waitFor()
+  await expect(portrait.locator('img')).toHaveCount(0)
   assert.equal((await prefs()).avatars[id].photo, undefined)
-  await pickChatTool(page, 'Bot settings')
-  await showBotOptions(page)
-  await button('Edit avatar').click()
-  await button('More styles').click()
+  await openAvatarEditor(page)
   await button('Design avatar').click()
   await page.getByRole('switch', { name: 'Disable Claude' }).click()
   assert.equal(await provider.locator('option[value="claude"]').count(), 0)
@@ -455,7 +454,7 @@ try {
   const requested = page.waitForRequest(origin + '/api/avatar')
   await button('Design robot').click()
   await requested
-  await button('Cancel').click()
+  await page.locator('#avatar-options').getByRole('button', { name: 'Cancel', exact: true }).click()
   await Promise.race([
     cancelled.promise,
     new Promise((_, reject) =>
@@ -480,7 +479,8 @@ try {
   let generated = await preview.getAttribute('src')
   assert.match(generated, /^data:image\/jpeg;base64,/)
   assert.equal((await prefs()).avatars[id].photo, undefined)
-  await button('Save changes').click()
+  // Saving may not drop a preview that is still under review.
+  await saveBot(page)
   await expect(button('Use avatar')).toBeFocused()
   assert.equal((await prefs()).avatars[id].photo, undefined)
   await button('Use avatar').click()
@@ -489,10 +489,10 @@ try {
   await expect(sync).toBeChecked()
   await button('Design avatar').click()
   await expect(button('Edit current robot')).toBeVisible()
-  await expect(page.locator('.av-toggle .avatar img')).toHaveAttribute('src', generated)
+  await expect(page.locator('.rb-preview .avatar img')).toHaveAttribute('src', generated)
   assert.equal(await sync.isChecked(), false)
   assert.equal((await prefs()).avatars[id].photo, undefined)
-  await button('Save changes').click()
+  await saveBot(page)
   await saved.waitFor()
   await page.reload()
   await saved.waitFor()
@@ -509,10 +509,7 @@ try {
   }
   assert.deepEqual((await prefs()).avatars[id].robot, originalParts)
   const reopenRobot = async () => {
-    await pickChatTool(page, 'Bot settings')
-    await showBotOptions(page)
-    await button('Edit avatar').click()
-    await button('More styles').click()
+    await openAvatarEditor(page)
     await expect(button('Design avatar')).toHaveAttribute('aria-pressed', 'true')
     await expect(prompt).toHaveValue('')
     await button('Edit current robot').click()
@@ -532,12 +529,13 @@ try {
   assert.notEqual(adjusted, generated)
   await button('Use avatar').click()
   assert.deepEqual((await prefs()).avatars[id].robot, originalParts)
-  await button('Save changes').click()
+  await saveBot(page)
   await expect(saved).toHaveAttribute('src', adjusted)
   generated = adjusted
   await page.reload()
   await reopenRobot()
   await expect(page.getByLabel('Robot eyes')).toHaveValue('focused')
+  await leaveAvatar(page)
   await button('Close').click()
   assert.deepEqual((await prefs()).avatars[id].robot, { ...originalParts, eyes: 'focused' })
   assert.equal(designs.length, 4)
@@ -568,17 +566,14 @@ try {
   )
   await page.reload()
   await expect(saved).toHaveAttribute('src', generated)
-  await pickChatTool(page, 'Bot settings')
-  await showBotOptions(page)
-  await button('Edit avatar').click()
-  await button('More styles').click()
+  await openAvatarEditor(page)
   await expect(button('Photo')).toHaveAttribute('aria-pressed', 'true')
   await button('Design avatar').click()
   await expect(button('Customize Luna')).toBeVisible()
   await expect(button('Edit current robot')).toHaveCount(0)
   await button('Customize Luna').click()
   await button('Use avatar').click()
-  await button('Save changes').click()
+  await saveBot(page)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   assert.equal((await prefs()).avatars[id].robot.shell, 'headset')
   assert.doesNotMatch(JSON.stringify(await prefs()), /Unrecognized description/)
