@@ -14,6 +14,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { pickChatTool } from './check-ui.mjs'
+import { openEarlier } from './check-ui-d.mjs'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-browser-files-'))
 const listeners = new Set()
 const attachments = createAttachments({
@@ -123,7 +124,8 @@ try {
     await setImmediate()
   }
   await ask('Aurora launch color is sapphire.')
-  for (let i = 0; i < 17; i++) await ask('Filler ' + i)
+  // A bot reads its last 200 messages anyway. Push the fact further back than that.
+  for (let i = 0; i < 101; i++) await ask('Filler ' + i)
   await ask('Which color for the Aurora launch?')
   browser = wk
     ? await webkit.launch({ headless: true })
@@ -157,14 +159,14 @@ try {
   const btn = (name) => p.getByRole('button', { name, exact: true })
   const menu = (name) => p.getByRole('menuitem', { name, exact: true })
   const openTool = async (name) => {
-    await pickChatTool(page, name)
+    await pickChatTool(p, name)
   }
   const shot = async (name) => {
     if (process.env.RGOS_SCREENSHOTS)
       await p.screenshot({ animations: 'disabled', path: join(process.env.RGOS_SCREENSHOTS, name + '.png') })
   }
   await p.goto(url + '/n/' + threadId)
-  await btn('Earlier messages in context').last().click()
+  await openEarlier(p, p.locator('article.theirs').last())
   await shot('earlier')
   await p.getByRole('menuitem', { name: /sapphire/ }).click()
   const focused = p.locator('article[aria-current=location]')
@@ -200,7 +202,7 @@ try {
   await btn('Send').click()
   await btn('View Sketch.png').click()
   await btn('Close chat files').click()
-  assert.equal(prompts.length, 19)
+  assert.equal(prompts.length, 103)
   await openTool('Record voice note')
   assert.equal(await p.evaluate(() => window.testAudio.ready), true, 'Require synthetic input')
   const recorder = p.getByRole('dialog', { name: 'Voice note', exact: true })
@@ -229,7 +231,7 @@ try {
   })
   await p.getByLabel('Message', { exact: true }).fill('Review my brief')
   await btn('Send').click()
-  await p.locator('article').filter({ hasText: 'Test response for message 20' }).waitFor()
+  await p.locator('article').filter({ hasText: 'Test response for message 104' }).waitFor()
   assert.doesNotMatch(prompts.at(-1), /board\.pdf|Sketch\.png|private-body|Voice note/)
   await p.reload()
   await p.getByRole('link', { name: 'Download board.pdf' }).waitFor()
@@ -323,7 +325,7 @@ try {
   await expect.poll(async () => (await status()).live).toBe(0)
   assert.equal((await status()).starts, requests)
   await expect(compose).toHaveValue('')
-  assert.equal(prompts.length, 21)
+  assert.equal(prompts.length, 105)
   for (const width of [320, 390, 1280]) {
     await p.setViewportSize({ width, height: 765 })
     assert(
