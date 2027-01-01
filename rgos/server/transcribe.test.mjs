@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -80,7 +81,9 @@ async function shell(t, script) {
   return {
     run: ({ command, stdin }) =>
       new Promise((resolve) => {
-        const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` }
+        // A machine that has the real script must not answer for the stand-in, or for its absence.
+        const rest = process.env.PATH.split(':').filter((folder) => !existsSync(join(folder, 'rgos-transcribe')))
+        const env = { ...process.env, PATH: [dir, ...rest].join(':') }
         const child = execFile('/bin/bash', ['--noprofile', '--norc', '-c', command], { env }, (error, stdout, stderr) => {
           assert.ok(stdout.length < 60000, 'the computer would cut this')
           resolve({ code: error?.code ?? 0, stdout, stderr, timedOut: false })
