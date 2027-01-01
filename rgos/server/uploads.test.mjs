@@ -47,6 +47,7 @@ async function fixture(t, { idle } = {}) {
     agent,
     port
   const removed = []
+  let breaks = false
   const storage = { status: () => ({ freeBytes }) }
   async function boot() {
     attachments = createAttachments({ directory, storage, now: () => clock, idle })
@@ -60,7 +61,10 @@ async function fixture(t, { idle } = {}) {
     const runtime = {
       action: (payload) => app.action(payload),
       snapshot: (since) => app.snapshot(since),
-      fileRemoved: (id) => removed.push(id),
+      fileRemoved: (...args) => {
+        removed.push(args)
+        if (breaks) throw Error('computer away')
+      },
     }
     server = createApp({ runtime, attachments, origin, secret, push: {} })
     // Kept alive like a browser, so an early refusal can be read while a part is still going up.
@@ -140,6 +144,7 @@ async function fixture(t, { idle } = {}) {
     },
     space: (value) => (freeBytes = value),
     later: (hours) => (clock += hours * 3600 * 1000),
+    breakHook: () => (breaks = true),
     async restart() {
       stop()
       await boot()
@@ -418,12 +423,59 @@ test('names, sizes and every limit are checked when an upload starts', async (t)
   // All together, counting what is still on its way.
   f.space(100 * GIB)
   for (let i = 0; i < ALL_MAX / FILE_MAX; i++) assert.equal((await f.create(FILE_MAX)).status, 200)
-  assert.equal((await f.create(1)).json.message, full)
+  const held = 'Unfinished uploads are holding the space. Cancel them or try again in half an hour.'
+  assert.equal((await f.create(1)).json.message, held)
   // And the free space counts them too.
   for (const { id } of f.sql('SELECT id FROM uploads')) await f.send('DELETE', '/api/uploads/' + id)
   f.space(FREE_MIN + FILE_MAX + 10)
   assert.equal((await f.create(FILE_MAX)).status, 200)
-  assert.equal((await f.create(11)).status, 507)
+  assert.equal((await f.create(11)).json.message, held)
+})
+
+const ids = (f) => f.sql('SELECT id FROM uploads ORDER BY rowid').map((row) => row.id)
+
+test('sending the same file again drops the try he gave up on, before space is counted', async (t) => {
+  const f = await fixture(t)
+  f.space(FREE_MIN + FILE_MAX + 10)
+  const first = (await f.create(FILE_MAX)).json.id
+  // Seconds old, it may be a twin still going up.
+  assert.equal((await f.create(FILE_MAX)).status, 507)
+  f.later(1 / 60)
+  assert.equal((await f.create(FILE_MAX, { name: 'other.mp4' })).status, 507)
+  const second = await f.create(FILE_MAX)
+  assert.equal(second.status, 200)
+  assert.deepEqual(ids(f), [second.json.id])
+  assert.equal((await f.send('GET', '/api/uploads/' + first)).status, 404)
+  // Another login's upload of the same file is not touched.
+  await f.login()
+  f.later(1 / 60)
+  assert.equal((await f.create(FILE_MAX)).status, 507)
+  assert.deepEqual(ids(f), [second.json.id])
+})
+
+test('uploads quiet for half an hour stop holding space, one still receiving does not', async (t) => {
+  const f = await fixture(t, { idle: 60000 })
+  const data = video(PART + 10)
+  f.space(28 * GIB)
+  const a = (await f.create(FILE_MAX, { name: 'a.mp4' })).json.id
+  const b = (await f.create(FILE_MAX, { name: 'b.mp4' })).json.id
+  const live = (await f.create(data.length)).json.id
+  const req = await halfPart(f, live, 0, data.subarray(0, PART))
+  const result = f.answer(req)
+  const refused = await f.create(FILE_MAX, { name: 'c.mp4' })
+  assert.equal(refused.status, 507)
+  assert.match(refused.json.message, /^Unfinished uploads are holding the space/)
+  f.later(0.6)
+  // Room to spare, so nothing is dropped and he can still go on with them.
+  assert.equal((await f.create(5)).status, 200)
+  assert.equal(ids(f).length, 4)
+  const c = await f.create(FILE_MAX, { name: 'c.mp4' })
+  assert.equal(c.status, 200)
+  assert.ok(!ids(f).includes(a) && !ids(f).includes(b))
+  assert.ok(ids(f).includes(live))
+  req.end(data.subarray(PART / 2, PART))
+  assert.deepEqual((await result).json, { have: PART })
+  assert.equal((await f.put(live, PART, data.subarray(PART))).status, 200)
 })
 
 test('the disk filling up during an upload stops the part and keeps what arrived', async (t) => {
@@ -566,7 +618,7 @@ test('deleting a sent file frees its bytes and leaves a stub nothing trips over'
   const res = await f.send('DELETE', '/api/attachments/' + file.id)
   assert.equal(res.status, 200)
   assert.deepEqual(res.json, {})
-  assert.deepEqual(f.removed, [messageId])
+  assert.deepEqual(f.removed, [[messageId, file.id]])
   assert.deepEqual(readdirSync(f.root), [])
   const stub = { ...file, type: DELETED_TYPE, deleted: true }
   assert.deepEqual(f.attachments.list(messageId), [stub])
@@ -579,7 +631,11 @@ test('deleting a sent file frees its bytes and leaves a stub nothing trips over'
   await assert.rejects(f.attachments.read(file.id), { status: 410 })
   const [{ threadId }] = f.sql('SELECT threadId FROM messages WHERE id=?', messageId)
   assert.deepEqual(f.attachments.listFor(threadId), [])
-  assert.equal((await f.send('DELETE', '/api/attachments/' + file.id)).status, 200)
+  // A hook that fails does not change the answer, and gets the id again.
+  f.breakHook()
+  const again = await f.send('DELETE', '/api/attachments/' + file.id)
+  assert.deepEqual([again.status, again.json], [200, {}])
+  assert.deepEqual(f.removed.at(-1), [messageId, file.id])
   assert.equal((await f.send('DELETE', '/api/attachments/nope')).status, 404)
   // It no longer counts against what all files may take, and a restart keeps the stub.
   await f.restart()

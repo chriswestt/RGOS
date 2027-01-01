@@ -166,7 +166,7 @@ export function createApp({
     !external || (sessions.get(token)?.expires > Date.now() && (!pairing || pairing.paired()))
   if (external) server.once('close', sessions.clear)
   // Big files in parts, and deleting a sent file. The caller has checked the session.
-  async function files(req, res, path, site, signedIn) {
+  async function files(req, res, path, site, signedIn, session) {
     const { method } = req
     const [, kind, id, extra] = path.slice(1).split('/')
     try {
@@ -175,8 +175,13 @@ export function createApp({
       if (kind === 'attachments') {
         if (method !== 'DELETE' || !id) return json(res, 404, { error: 'Missing resource.' })
         const { messageId } = attachments.remove(id)
-        // Open screens learn of it. Without this they see it on their next full load.
-        if (messageId) runtime.fileRemoved?.(messageId)
+        // Open screens learn of it, and the bots' copy goes. The file is already
+        // deleted, so a failure there is not his.
+        if (messageId) {
+          try {
+            Promise.resolve(runtime.fileRemoved?.(messageId, id)).catch(() => {})
+          } catch {}
+        }
         changed?.()
         return json(res, 200, {})
       }
@@ -184,7 +189,7 @@ export function createApp({
       if (method === 'POST' && id === undefined) {
         const data = await input(req)
         if (!signedIn()) return json(res, 401, { error: 'Sign in again.' })
-        return json(res, 200, uploads.create(data))
+        return json(res, 200, uploads.create(data, session))
       }
       if (!id) return json(res, 404, { error: 'Missing resource.' })
       if (method === 'GET') return json(res, 200, uploads.status(id))
@@ -372,7 +377,7 @@ export function createApp({
         // Reading how far an upload got changes nothing. Everything else here does.
         if (method !== 'GET' && headers['x-csrf-token'] !== csrf)
           return json(res, 403, { code: 'csrf_invalid', error: 'Access denied.' })
-        return await files(req, res, path, site, signedIn)
+        return await files(req, res, path, site, signedIn, scope)
       }
       if (!post && path === '/api/team-tasks')
         return json(res, 200, work?.status() ?? { mode: 'unavailable' })

@@ -20,6 +20,11 @@ import { FILE_MAX, GIB, PART } from './attachment-size.mjs'
 
 const identifier = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const digest = /^[0-9a-f]{64}$/
+// An unfinished upload that has heard nothing for this long stops holding room.
+const quiet = 30 * 60000
+// Shorter than that, it still gives way to him sending the same file again. The
+// pause between two parts is less than this, so a twin still going is left alone.
+const settled = 10000
 
 export function createUploads({
   directory,
@@ -50,7 +55,7 @@ export function createUploads({
     mkdirSync(root, { recursive: true, mode: 0o700 })
     db.exec(`CREATE TABLE IF NOT EXISTS uploads (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT, purpose TEXT, size INTEGER NOT NULL,
-      have INTEGER NOT NULL, sha256 TEXT, createdAt INTEGER NOT NULL, touchedAt INTEGER NOT NULL)`)
+      have INTEGER NOT NULL, sha256 TEXT, createdAt INTEGER NOT NULL, touchedAt INTEGER NOT NULL, session TEXT)`)
   }
   const find = (id) => (identifier.test(id) && made() ? db.prepare('SELECT * FROM uploads WHERE id=?').get(id) : undefined)
   const finished = (id) => db.prepare('SELECT id,name,type,size FROM attachments WHERE id=? AND size IS NOT NULL').get(id)
@@ -68,14 +73,39 @@ export function createUploads({
     if (unlink(join(root, id))) db.prepare('DELETE FROM uploads WHERE id=?').run(id)
   }
 
-  // What unfinished uploads have claimed, and how much of it is still to arrive.
-  function waiting() {
-    if (!made()) return { declared: 0, left: 0 }
-    return db
-      .prepare(
-        'SELECT COALESCE(SUM(size),0) AS declared, COALESCE(SUM(size-have),0) AS left FROM uploads WHERE have<size',
+  const unfinished = () => (made() ? db.prepare('SELECT * FROM uploads WHERE have<size').all() : [])
+  const stale = (row) => !active.has(row.id) && row.touchedAt <= now() - quiet
+
+  // What unfinished uploads have claimed, how much of it is still to arrive and
+  // how much is on the disk. Quiet ones count only when asked for.
+  function waiting(all = false) {
+    const total = { declared: 0, left: 0, have: 0 }
+    for (const row of unfinished()) {
+      if (!all && stale(row)) continue
+      total.declared += row.size
+      total.left += row.size - row.have
+      total.have += row.have
+    }
+    return total
+  }
+
+  // Before a new upload is counted: his last try at the same file goes, and the
+  // quiet ones go if the space is needed.
+  function reclaim(name, size, session) {
+    for (const row of unfinished())
+      if (
+        row.session === session &&
+        row.name === name &&
+        row.size === size &&
+        !active.has(row.id) &&
+        row.touchedAt <= now() - settled
       )
-      .get()
+        forget(row.id)
+    try {
+      room(size, true)
+    } catch {
+      for (const row of unfinished()) if (stale(row)) forget(row.id)
+    }
   }
 
   function age(path) {
@@ -115,7 +145,7 @@ export function createUploads({
     }
   }
 
-  function create(data) {
+  function create(data, session = null) {
     const { size, purpose } = data
     if (typeof data.name !== 'string') throw issue(400, 'Choose a plain file name of up to 255 bytes.')
     const name = plainName(data.name)
@@ -124,10 +154,11 @@ export function createUploads({
     if (typeof type !== 'string' || type.length > 255) throw issue(400, 'Send the file type as text.')
     if (!Number.isSafeInteger(size) || size < 1) throw issue(400, 'That file is empty.')
     if (size > FILE_MAX) throw issue(413, `Choose a file up to ${FILE_MAX / GIB} GB.`)
+    reclaim(name, size, session)
     room(size)
     make()
     const id = randomUUID()
-    db.prepare('INSERT INTO uploads VALUES (?,?,?,?,?,0,NULL,?,?)').run(
+    db.prepare('INSERT INTO uploads VALUES (?,?,?,?,?,0,NULL,?,?,?)').run(
       id,
       name,
       type.split(';')[0].trim().toLowerCase(),
@@ -135,6 +166,7 @@ export function createUploads({
       size,
       now(),
       now(),
+      session,
     )
     return { id, have: 0, part: PART }
   }

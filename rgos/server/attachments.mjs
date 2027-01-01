@@ -26,6 +26,8 @@ const issue = (status, message) => Object.assign(Error(message), { expose: true,
 const missing = () => issue(404, 'File unavailable. Choose the file again.')
 const deleted = () => issue(410, 'That file was deleted.')
 const full = () => issue(507, 'The server is nearly full. Delete some big files first.')
+const held = () =>
+  issue(507, 'Unfinished uploads are holding the space. Cancel them or try again in half an hour.')
 const shown = (file) => (file.type === DELETED_TYPE ? { ...file, deleted: true } : file)
 
 function fileName(req) {
@@ -116,16 +118,15 @@ export function createAttachments({ directory, storage, now = Date.now, idle }) 
       .get(DELETED_TYPE).bytes
   // A big file must leave the disk its free space and stay within what all
   // attachments may take. What is already on its way counts as taken.
-  function room(size) {
+  function room(size, all) {
     const { state, freeBytes } = storage.status()
-    const waiting = uploads.waiting()
-    if (
-      state === 'critical' ||
-      freeBytes == null ||
-      freeBytes - reserved - waiting.left - size < FREE_MIN ||
-      stored() + waiting.declared + reserved + size > ALL_MAX
-    )
-      throw full()
+    if (state === 'critical' || freeBytes == null) throw full()
+    const kept = stored()
+    const fits = (declared, left, freed) =>
+      freeBytes + freed - reserved - left - size >= FREE_MIN && kept + declared + reserved + size <= ALL_MAX
+    const waiting = uploads.waiting(all)
+    // Say so when it is the unfinished ones in the way, since no file of theirs shows.
+    if (!fits(waiting.declared, waiting.left, 0)) throw fits(0, 0, waiting.have) ? held() : full()
   }
   // Asked again as the bytes arrive, since other things fill the disk too.
   function stillRoom(next, size) {
