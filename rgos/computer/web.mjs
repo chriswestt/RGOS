@@ -688,6 +688,32 @@ export function parseKey(raw) {
   }
 }
 
+// ---- Turns ----
+
+// Work done one piece at a time. A piece has `turnMs` from the moment its turn starts, not
+// from when it joined the line. One still waiting after `waitMs` is refused and never runs.
+export function createTurns({ turnMs, waitMs }) {
+  let line = Promise.resolve()
+  return (work) =>
+    new Promise((resolve, reject) => {
+      let refused = false
+      const waiting = setTimeout(() => {
+        refused = true
+        reject(new Refuse('The browser is busy. Try again in a moment.', 429))
+      }, waitMs)
+      line = line.then(() => {
+        if (refused) return
+        clearTimeout(waiting)
+        const result = Promise.resolve().then(work)
+        result.then(resolve, reject)
+        // A page that hangs does not hold the others up for ever.
+        let limit
+        return Promise.race([result.catch(() => {}), new Promise((done) => (limit = setTimeout(done, turnMs)))])
+          .finally(() => clearTimeout(limit))
+      })
+    })
+}
+
 // ---- The browser ----
 
 const MIME = {
@@ -702,6 +728,8 @@ export function createWeb({
   chromium, profile, downloads, launch = {}, gate = addressGate(),
   // `plainHttp` (host:port) may take a saved value without https, for the local test server only.
   plainHttp = [], maxDownload = MAX_FILE,
+  // How long a press may wait for the tabs ahead of it.
+  waitMs = 30_000,
   // How long a page may go on changing after a press before it is read as it is.
   settleMs = 5000,
   maxTabs = 4, idleMs = 30 * 60_000, actionMs = 10_000, loadMs = 30_000, callMs = 70_000, downloadMs = 120_000,
@@ -714,7 +742,9 @@ export function createWeb({
   let closing = Promise.resolve()
   let used = 0
   let downloading = Promise.resolve() // one download at a time, so its size can be watched
-  let turn = Promise.resolve() // one tab at a time is in front, taking input
+  // One tab at a time is in front, taking input. A turn outlasts a trial click and the click.
+  const takeTurn = createTurns({ turnMs: 2 * actionMs + 5000, waitMs })
+  let holder // the page whose turn it is
 
   const isOpen = (tab) => tab.pages.length > 0 || tab.opening
   const current = (tab) => tab.pages.at(-1)
@@ -889,7 +919,12 @@ export function createWeb({
     tab.snapshot = null
     // A handful of popups at most.
     if (tab.pages.length > 4) tab.pages.splice(1, 1)[0].close().catch(() => {})
-    page.on('popup', (popup) => attach(tab, popup))
+    page.on('popup', (popup) => {
+      attach(tab, popup)
+      // A new window comes to the front by itself. One that opens during another bot's turn
+      // gives the front back; its own bot's next press brings it forward in its turn.
+      if (holder && !tab.pages.includes(holder)) holder.bringToFront().catch(() => {})
+    })
     page.on('close', () => {
       const at = tab.pages.indexOf(page)
       if (at < 0) return
@@ -930,9 +965,13 @@ export function createWeb({
     tab.opening = true
     try {
       await room
-      const page = await (await context()).newPage()
-      attach(tab, page)
-      return page
+      const running = await context()
+      // A new tab comes to the front, so it waits its turn like a press.
+      return await takeTurn(async () => {
+        const page = await running.newPage()
+        attach(tab, page)
+        return page
+      })
     } finally {
       tab.opening = false
     }
@@ -988,13 +1027,15 @@ export function createWeb({
   // the press "works" and the page never hears of it. So each one brings its tab forward, and no
   // other tab may do so until it is done.
   function inFront(page, work) {
-    const result = turn.then(async () => {
-      await page.bringToFront()
-      return work()
+    return takeTurn(async () => {
+      holder = page
+      try {
+        await page.bringToFront()
+        return await work()
+      } finally {
+        if (holder === page) holder = undefined
+      }
     })
-    // A page that hangs does not hold the others up for ever.
-    turn = Promise.race([result.catch(() => {}), sleep(actionMs + 5000, undefined, { ref: false })])
-    return result
   }
 
   // After a press: until what it started has arrived and the page has stopped changing.
@@ -1558,8 +1599,7 @@ export function createWeb({
   async function health({ start } = {}) {
     if (start) {
       const running = await context()
-      const page = await running.newPage()
-      await page.close()
+      await takeTurn(async () => (await running.newPage()).close())
       if (![...tabs.values()].some((tab) => isOpen(tab) || tab.busy)) await closeBrowser()
     }
     return { ok: true, tabs: [...tabs.values()].filter(isOpen).length }

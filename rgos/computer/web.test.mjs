@@ -8,7 +8,7 @@ import { after, before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createBotBrowser } from '../server/bot-browser.mjs'
 import * as spend from '../server/web-spend.mjs'
-import { addressGate, createWeb, createWebServer, findKeys, parseKey, publicAddress, readSum, readTotal } from './web.mjs'
+import { addressGate, createTurns, createWeb, createWebServer, findKeys, parseKey, publicAddress, readSum, readTotal } from './web.mjs'
 
 // The real browser, from the packages the web app already has. Without one, those tests are skipped.
 let chromium
@@ -131,6 +131,32 @@ test('the page reader reads money exactly as the app does', () => {
     for (const line of text.split('\n'))
       for (const isTotal of [true, false])
         assert.deepEqual(readSum(line, isTotal), spend.readSum(line, isTotal), line)
+})
+
+test('turns run one at a time, in order, and one that waited too long never runs', async () => {
+  const take = createTurns({ turnMs: 400, waitMs: 1000 })
+  const ran = []
+  const job = (name, ms) => take(async () => {
+    const from = performance.now()
+    await sleep(ms)
+    ran.push({ name, from, to: performance.now() })
+    return name
+  })
+  // Together they take longer than one turn's limit: it counts from each one's own start.
+  const names = ['slow', 'a', 'b', 'c', 'd', 'e']
+  assert.deepEqual(await Promise.all(names.map((name) => job(name, name === 'slow' ? 300 : 100))), names)
+  assert.deepEqual(ran.map((one) => one.name), names)
+  ran.slice(1).forEach((one, i) => assert.ok(one.from >= ran[i].to - 1, `${one.name} overlapped ${ran[i].name}`))
+
+  ran.length = 0
+  const short = createTurns({ turnMs: 2000, waitMs: 100 })
+  const first = short(() => sleep(300))
+  let started = false
+  await assert.rejects(short(async () => (started = true)), /The browser is busy\. Try again in a moment\./)
+  await first
+  await sleep(50)
+  assert.equal(started, false, 'it does not run late')
+  assert.equal(await short(() => 'next'), 'next')
 })
 
 describe('in a real browser', { skip: missing }, () => {
@@ -810,6 +836,25 @@ describe('in a real browser', { skip: missing }, () => {
     assert.match(page.text, /Done\. ok=1/)
     assert.equal(forward.length, 4, 'each press brought its tab forward first')
     assert.ok(forward.every((from) => from !== '/form'))
+  })
+
+  test('a press that cannot get its turn is refused untouched', async () => {
+    const own = make({ actionMs: 1500, waitMs: 300 })
+    try {
+      charges = 0
+      const slow = await own.open('sam', base + '/slow')
+      const other = await own.open('tom', base + '/slow')
+      const [first, second] = await Promise.allSettled([
+        own.act('sam', { do: 'click', ref: refOf(slow, 'Place order') }),
+        sleep(200).then(() => own.act('tom', { do: 'click', ref: refOf(other, 'Place order') })),
+      ])
+      assert.equal(first.status, 'rejected')
+      assert.match(second.reason?.message, /The browser is busy/)
+      assert.equal(second.reason.untouched, true)
+      assert.equal(charges, 1)
+    } finally {
+      await own.close()
+    }
   })
 
   test('about names the frame, the written words, the tag and the type', async () => {
