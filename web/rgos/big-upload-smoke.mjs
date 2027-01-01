@@ -211,7 +211,30 @@ try {
     await expect(page.getByText(message).first()).toBeVisible()
     await remove.click()
   }
+  // The X frees what an unsent file holds: one that failed part way, then one
+  // that went up whole but whose message did not go.
+  refuse = [503, { message: 'Unfinished uploads are holding the space. Cancel them or try again in half an hour.' }]
+  await picker.setInputFiles(big)
+  await send.click()
+  await expect(page.getByText(refuse[1].message).first()).toBeVisible()
+  await remove.click()
   refuse = undefined
+  for (const whole of [false, true]) {
+    uploads.clear()
+    log.length = 0
+    next = (part) => (!whole && part === 2 ? [413, { message: 'Too big, stop.' }] : undefined)
+    if (whole)
+      await page.route('**/api/action', (route) => route.fulfill({ status: 500, json: { error: 'No luck.' } }), {
+        times: 1,
+      })
+    await picker.setInputFiles(big)
+    await send.click()
+    await expect(page.getByText(whole ? 'No luck.' : 'Too big, stop.').first()).toBeVisible({ timeout: 30000 })
+    expect(log).not.toContain('DELETE')
+    await remove.click()
+    await expect.poll(() => log.includes('DELETE')).toBe(true)
+  }
+  next = () => undefined
   await picker.setInputFiles(made('over.bin', 4 * 1024 * MIB + 1))
   await expect(page.getByText('Choose files up to 4 GB each.')).toBeVisible()
   await picker.setInputFiles(['a', 'b', 'c'].map((name) => made(name + '.bin', 3 * 1024 * MIB)))

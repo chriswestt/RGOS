@@ -189,11 +189,11 @@ try {
     await btn('Keep files').click()
     await expect(chips).toHaveCount(2)
     await remove()
-    const max = 25 * 1024 ** 2
+    const max = 4 * 1024 ** 3
     assert(await stage('drop', [names[0]], [max + 1]))
-    await expect(page.getByText('Choose files up to 25 MB each.')).toBeVisible()
-    assert(await stage('drop', names.slice(0, 11), [...Array(10).fill(max), 1]))
-    await expect(page.getByText('Choose files totaling up to 250 MB.')).toBeVisible()
+    await expect(page.getByText('Choose files up to 4 GB each.')).toBeVisible()
+    assert(await stage('drop', names.slice(0, 3), [max, max, 1]))
+    await expect(page.getByText('Choose files totaling up to 8 GB a message.')).toBeVisible()
     await expect(chips).toHaveCount(0)
     if (!mobile) {
       // Exercise large encrypted file parts in a real IndexedDB transaction.

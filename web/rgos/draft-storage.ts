@@ -2,7 +2,7 @@
 // exists only in memory on the device. The hosted owner gets the same one after
 // a restart. A paired phone gets a new key each time.
 import { models, request } from './client'
-import { bigFile, fileIssue } from './attachment-limits'
+import { fileIssue, savedInDraft } from './attachment-limits'
 import type { Draft } from './chat'
 import type { PendingFile } from './media'
 
@@ -21,8 +21,6 @@ export type Slot = {
 type RecordRow = Slot & Locked
 type FileInfo = { key: string; name: string; type: string; size: number; lastModified: number }
 type Serialized = Omit<Draft, 'files' | 'sending' | 'error'> & { files: FileInfo[] }
-// A saved file is held whole while it is locked, and all drafts share 256 MiB.
-const keptMost = 250 * 1024 ** 2
 const utf8 = new TextEncoder()
 const identity = () => crypto.randomUUID()
 const mib = 1024 ** 2
@@ -224,17 +222,13 @@ export async function storeDraft(
   revision: string = identity(),
 ) {
   // Big files stay out. The copy names them, to be chosen again.
-  const uploads: PendingFile[] = []
-  const missing = [...(draft.missing || [])]
-  let kept = 0
-  for (const item of draft.files || []) {
-    const { name, size } = item.file
-    if (size > bigFile || kept + size > keptMost) missing.push({ name, size })
-    else {
-      kept += size
-      uploads.push(item)
-    }
-  }
+  const uploads = savedInDraft(draft.files || [])
+  const missing = [
+    ...(draft.missing || []),
+    ...(draft.files || [])
+      .filter((item) => !uploads.includes(item))
+      .map(({ file: { name, size } }) => ({ name, size })),
+  ]
   check(!prior || (prior.scope === vault.scope && prior.thread === thread))
   const files = uploads.map(({ key, file }) => ({
     key,

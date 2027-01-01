@@ -149,6 +149,7 @@ import { Sketch } from './sketch'
 import { isPhoto } from './sketch-image'
 import './drop-files.css'
 import { fileIssue, maxFiles, smallFile } from './attachment-limits'
+import { discardUpload, forgetUpload } from './big-upload'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
 import type { DraftBook } from './draft-book'
@@ -1941,6 +1942,7 @@ function ChatView({
           ? await uploadFiles(current.files, state.csrf, outgoingMessage.id, (done) => setUploaded(done))
           : undefined
         await action({ ...payload, attachmentIds, requestId: outgoingMessage.id, ...vision })
+        for (const { file } of current.files ?? []) forgetUpload(file)
         const saved = drafts.get(thread.id)
         if (saved?.outgoing === outgoingMessage) drafts.update(thread.id, saved.next ? inBox(saved) : undefined)
         return ''
@@ -1996,6 +1998,8 @@ function ChatView({
     const { sending: _, error: __, sentFrom: ___, next: ____, ...message } = waiting
     deliver(message, waiting.outgoing, submission(thread.id, message).payload, undefined, storable(text, held.current))
   }
+  // He threw the message or the file away, so its upload lets go of the space.
+  const discard = (items: PendingFile[] = []) => items.forEach(({ file }) => discardUpload(file, state.csrf))
   // It says it was not sent, but its row is here. The server knows by its ID.
   useEffect(() => {
     const id = waiting?.outgoing?.id
@@ -2911,6 +2915,7 @@ function ChatView({
               if (pending || !acceptsFile(file, markupSource?.key)) return false
               if (markupSource) {
                 if (!files.some((item) => item.key === markupSource.key)) return false
+                discard([markupSource])
                 const replacement = { key: crypto.randomUUID(), file }
                 setFiles((previous) =>
                   previous.map((item) => (item.key === markupSource.key ? replacement : item)),
@@ -3687,7 +3692,10 @@ function ChatView({
                     {!own && m.postiz && <PostizCard message={m} action={action} />}
                     {!own && m.approval && <ApprovalCard message={m} action={action} />}
                     {!own && !typing && !!m.steps?.length && <ToolSteps steps={m.steps} />}
-                    {!sent && stuck && <Unsent again={sendWaiting} remove={release} busy={openingDrafts} />}
+                    {!sent && stuck && <Unsent again={sendWaiting} remove={() => {
+                      discard(waiting?.files)
+                      release()
+                    }} busy={openingDrafts} />}
                     {own && m.steer && (
                       <div className="recall-status steer-status" role="status">
                         {m.steer === 'seen' ? <Check size={14} /> : <Clock3 size={14} />}
@@ -4308,10 +4316,12 @@ function ChatView({
                 }
                 progress={pending ? uploaded : undefined}
                 clear={() => {
+                  discard(files)
                   setFiles([])
                   setError('')
                 }}
                 remove={(key) => {
+                  discard(files.filter((f) => f.key === key))
                   setFiles(files.filter((f) => f.key !== key))
                   setError('')
                 }}

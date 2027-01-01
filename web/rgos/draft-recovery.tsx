@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncEx
 import { FileClock, Check, ShieldCheck, ChevronRight, Trash2, LoaderCircle } from 'lucide-react'
 import { Panel, Switch } from './panels'
 import { failure, type Thread } from './client'
-import { bigFile } from './attachment-limits'
+import { savedInDraft } from './attachment-limits'
 import type { Draft } from './chat'
 import type { DraftBook } from './draft-book'
 import type { Slot } from './draft-storage'
@@ -149,8 +149,8 @@ export function DraftNotice({
   }, [id, saving])
   // Never claim a new set of attachments is safe to reload until the files
   // have committed. Typing beside the same attachments stays quiet.
-  // Big files are never in the saved copy, so they don't count as unsaved.
-  const files = (book.get(id)?.files ?? []).filter(({ file }) => file.size <= bigFile)
+  // Files left out of the saved copy don't count as unsaved.
+  const files = savedInDraft(book.get(id)?.files ?? [])
   const changedFiles =
     files.length !== (active?.parts.length ?? 0) ||
     files.some((file, index) => file.key !== active?.parts[index])

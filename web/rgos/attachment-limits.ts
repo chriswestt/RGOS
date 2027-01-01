@@ -10,7 +10,19 @@ export const fileMax = 4 * GIB
 export const messageMax = 8 * GIB
 // Above this a file is not in backups or saved drafts, and can be deleted on its own.
 export const bigFile = 100 * MIB
+// A saved file is held whole while it is locked, and all drafts share 256 MiB.
+const savedMost = 250 * MIB
 const utf8 = new TextEncoder()
+
+// Which files a saved draft holds, in order. The rest are only named in it.
+export function savedInDraft<T extends { file: Pick<File, 'size'> }>(items: readonly T[]) {
+  let total = 0
+  return items.filter(({ file }) => {
+    if (file.size > bigFile || total + file.size > savedMost) return false
+    total += file.size
+    return true
+  })
+}
 type Selection = Pick<File, 'size' | 'name'> & { type?: string }
 
 // Match the upload endpoints before accepting a selection. Reject a batch as

@@ -8,6 +8,8 @@ type Transfer = {
   // The upload on the server, kept so a later try goes on where this one ended.
   id: string
   part: number
+  // The file is there whole. The id stays until the message has gone.
+  done?: boolean
   value?: Progress
   listeners: Set<() => void>
 }
@@ -52,7 +54,28 @@ export async function guardLeaving<T>(work: () => Promise<T>) {
   }
 }
 
+// The message has gone, so there is nothing left to free.
+export function forgetUpload(file: File) {
+  const current = transfers.get(file)
+  if (current) current.id = ''
+}
+// Frees what an unsent file holds on the server. A file that is already an
+// attachment is refused there, which is fine.
+export function discardUpload(file: File, csrf: string) {
+  const current = transfers.get(file)
+  if (!current?.id) return
+  const id = current.id
+  current.id = ''
+  void fetch('/api/uploads/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    redirect: 'error',
+    headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => {})
+}
+
 export const nearlyFull = 'The server is nearly full. Delete some big files first.'
+const holding = 'Unfinished uploads are holding the space. Cancel them or try again in half an hour.'
 const unreadable = 'That file could not be read. Choose it again.'
 // Waits between tries, before the upload pauses and asks the owner.
 const waits = [500, 1000, 2000, 4000]
@@ -90,6 +113,7 @@ async function call(path: string, init: RequestInit, signal: AbortSignal) {
   const body = (await response.json().catch(() => null)) as (Reply & { message?: string; error?: string }) | null
   const said = body?.message || body?.error
   const { status } = response
+  if (said === holding) throw new Refused(holding)
   if (status === 401) throw new Refused('Sign in again.')
   if (status === 413) throw new Refused(said || 'That file is too big.')
   if (status === 507) throw new Refused(said || nearlyFull)
@@ -111,6 +135,9 @@ export async function uploadBig(file: File, csrf: string, signal: AbortSignal): 
   let known = false,
     tries = 0,
     restarts = 0
+  // Going up again after it was all there: let go of the first one.
+  if (current.done) discardUpload(file, csrf)
+  current.done = false
   report()
   try {
     for (;;) {
@@ -189,7 +216,7 @@ export async function uploadBig(file: File, csrf: string, signal: AbortSignal): 
         if (body?.attachment?.id) {
           sent = file.size
           report()
-          current.id = ''
+          current.done = true
           return body.attachment
         }
         if (!placed || have! <= sent) throw new Again()
@@ -216,9 +243,7 @@ export async function uploadBig(file: File, csrf: string, signal: AbortSignal): 
     showProgress(file)
     // Only his Cancel throws the parts away. Anything else can go on later.
     if (own.signal.aborted) {
-      if (current.id)
-        void fetch(address(), { method: 'DELETE', headers, signal: AbortSignal.timeout(20_000) }).catch(() => {})
-      current.id = ''
+      discardUpload(file, csrf)
       throw Error('Upload cancelled.')
     }
     throw error
