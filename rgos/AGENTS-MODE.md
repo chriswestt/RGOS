@@ -230,11 +230,16 @@ The worker runs up to 6 jobs in parallel. Only a few of them can be tool turns: 
 
 A model that refuses or fails hands the turn to the next model, unless a step that changes something has started. A usage limit, rate limit or sign-in failure after any tool started does not move to another model.
 
-- A turn that began an act step is not retried or paused for **Resume**. It ends with a note, and the trail shows what it did. Send the request again to carry on.
-- A turn that only looked things up can pause and resume as before.
-- The next turn in the chat is told what a failed or stopped turn had already done, so it checks first.
+- A turn with tools that breaks off through no doing of his starts again by itself, in the same reply, up to twice (`carryOn`), after a short wait (`carryWait`). That covers a crash, a dropped connection, the time limit and a stream event the inspector turns down after a step has run. A refusal before any step is the model's answer and is not tried again. Teammates' turns are not started again: the asker hears that they could not finish.
+- The new try runs in a new session and remembers nothing, so it is told in writing: how many steps it took, the updates he has read, and which steps that change something finished, were cut off with no word on how they ended, or reported a failure. Messages he sent meanwhile go in the same way.
+- When that did not help, or the cause is a usage limit, a rate limit or a model switched off, a turn that changed something pauses with **Resume**. Resume carries on in the same reply from the same list. A turn that changed nothing pauses or ends as before.
+- A scheduled run that changed something ends instead of pausing, so the next run is not held up. So does a Team task.
+- The next turn in the chat is told what a failed, stopped or paused turn had already done, so it checks first. Once it has answered, the paused reply says the next reply took it over and no longer offers Resume. While that turn works, Resume on the paused reply is refused. Only that bot's reply is handed on, not another bot's in the same request.
+- An approval the broken try never used stays good for the next try. Once a step that changes something has started, it may have been used: the next try is told so and asks again.
 
-After a worker restart, unfinished turns are paused with **Resume**, including turns that had acted. Helpers end with their asker and only the asker restarts. A resumed turn is told what it had already started and not to repeat it. That is an instruction to the model, so check the trail before resuming. A held step that was running during the restart shows "could not confirm" and is not run again. What he [called off](#messages-sent-while-a-bot-works) stays off. A turn taken up again waits while a later turn of the same bot in that chat is still working.
+After a worker restart, unfinished turns are paused with **Resume**, including turns that had acted. A scheduled run that had acted ends. Helpers end with their asker and only the asker restarts. A resumed turn is told what it had already started and not to repeat it. That is an instruction to the model, so check the trail before resuming. A held step that was running during the restart shows "could not confirm" and is not run again. What he [called off](#messages-sent-while-a-bot-works) stays off. A turn taken up again waits while a later turn of the same bot in that chat is still working.
+
+Claude Code shrinks what it remembers on a long turn and writes itself a summary. That arrives on the stream as a `user` event with plain text. The inspector in `providers.mjs` accepts it. Rejecting it ended every Claude turn long enough to be compacted, after all its steps. Codex compacts without a word on the stream.
 
 ## Limits
 

@@ -49,6 +49,21 @@ Known not to be covered:
 - A site that wants a human goes to the owner's Mac.
 - The model client's own web search does not pass the bridge, so a mid-turn message waits for the next tool call.
 
+### Added with build 74
+
+The owner's decisions in this release. Keep them as rules.
+
+1. A turn that breaks off partway goes on by itself. He is not asked to send a message again, and his message is never posted a second time for him.
+2. When it cannot go on by itself, the reply offers **Resume**, which carries on in the same reply. It says why it stopped in plain words.
+3. Work is never carried on twice: once his next message has been answered by a turn that was told to finish the broken one, the broken reply stops offering Resume.
+4. Whatever a broken try had sent, posted or paid is not done again on the model's say-so alone: the list of steps goes to the next try, a step that was cut off is called unknown, and an approval that may have been used is asked for again.
+
+Known not to be covered:
+
+- The next try knows a step by its short summary, not by its command. Two commands in one folder look alike to it.
+- A long turn that Claude Code compacts loses the exact wording of its first briefing. The rules RGOS enforces in code still hold, the wording rules may not.
+- **Send again** on an answer that failed before it changed anything still posts the message as a new one.
+
 ### How a tool turn works
 
 1. A queued job checks whether it qualifies. Its model list must hold Claude or ChatGPT.
