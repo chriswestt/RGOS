@@ -2960,7 +2960,7 @@ test('a purchase waits for a tap, and the tap covers one paying press', async (t
   assert.equal(reply.approval.summary, 'Pay $45.10 on amazon.com?')
   assert.equal(
     reply.approval.details,
-    'Page title: Checkout\nThis would place an order on amazon.com for $45.10.\nSite: amazon.com\nPage: /gp/buy/spc\nButton: “Place order”\nTotal on the page: Order total: $45.10\nApproving lets this bot finish this purchase on amazon.com. A higher total asks again.',
+    'This would place an order on amazon.com for $45.10.\nSite: amazon.com\nPage: /gp/buy/spc\nApproving lets this bot pay once on amazon.com, no more than $45.10.\nIn the page’s own words:\nButton: “Place order”\nTotal: “Order total: $45.10”\nTitle: “Checkout”',
   )
   f.play = async ({ run }) => {
     got = await run((call) => each(call, [click('e2'), click('e1'), click('e1')]))
@@ -3237,11 +3237,11 @@ const notThere = 'That key is not available. Use look and click instead.'
 
 test('every spelling of Enter and Space is judged, and chords never reach the page', async (t) => {
   const web = await browserService()
-  web.about = { Enter: order, Space: order, a: order, F5: order }
+  web.about = { Enter: order, NumpadEnter: order, Space: order, a: order, F5: order }
   const f = await team(t, { botBrowser: web.botBrowser })
   const press = (key) => ['browser_press', { key }]
-  const pressing = ['Enter', 'enter', 'ENTER', '\n', '\r', '\r\n', 'Return', 'NumpadEnter', ' ', 'Space', 'spacebar', 'a', 'F5']
-  const refused = ['Shift+\n', 'Control+\r', 'control+Enter', 'ControlLeft+Enter', 'ControlOrMeta+Enter', 'Meta+\n', 'Alt+ ', 'shift+enter', 'ShiftRight+Space', 'Shift+a', 'Control+a', 'F12', 'Insert', 'a+b']
+  const pressing = ['Enter', 'enter', 'ENTER', '\n', '\r', 'NumpadEnter', ' ', 'Space', 'a', 'F5']
+  const refused = ['Shift+\n', 'Control+\r', 'control+Enter', 'ControlLeft+Enter', 'ControlOrMeta+Enter', 'Meta+\n', 'Alt+ ', 'shift+enter', 'ShiftRight+Space', 'Return', 'Spacebar', ' Enter', '\r\n', 'Control+a', 'F12', 'Insert', 'a+b']
   let got
   f.play = async ({ run }) => ((got = await run((call) => each(call, [...refused, ...pressing].map(press)))), 'Card.')
   await f.ask('press the damn thing')
@@ -3339,10 +3339,59 @@ test('an approved total covers one paying press, a higher one or another site as
   assert.deepEqual(elsewhere.ran, [false])
   const unseen = await tapped(t, shop('Place order'), [shop('Confirm order'), shop('Pay now', total)])
   assert.equal(unseen.card.summary, 'Press “Place order” on shop.example.com?')
-  assert.deepEqual(unseen.ran, [true, false])
-  assert.equal(unseen.next.summary, 'Pay $32.39 on shop.example.com?')
+  assert.deepEqual(unseen.ran, [false, false])
+  assert.equal(unseen.next.summary, 'Press “Confirm order” on shop.example.com?')
   // Steps that pay nothing leave the approval whole.
   const steps = await tapped(t, shop('Place order', total), [shop('Checkout'), shop('Continue'), shop('Place order', total)])
   assert.deepEqual(steps.ran, [true, true, true])
   assert.equal(steps.next, undefined)
+})
+
+test('a tap does not pay for something else that shows no total', async (t) => {
+  const at = (label, url, total = '', extra) => ({ label, role: 'button', url, total, ...extra })
+  const approved = at('Pay now', 'https://shop.example.com/checkout', 'Total: $32.39')
+  for (const other of [
+    at('Buy now', 'https://shop.example.com/item/big'),
+    at('Pay now', 'https://shop.example.com/item/big'),
+    at('Pay now', 'https://shop.example.com/checkout', 'Total: $1 299.00'),
+    at('Confirm order', 'https://shop.example.com/x', 'Total due today $0.00, then $999.00 yearly'),
+    at('Pay now', 'https://shop.example.com/x', 'Total: $5.00', { frame: 'https://other.example/pay' }),
+    at('Pay now', 'https://shop.example.com/x', 'Total: €5.00'),
+  ])
+    assert.deepEqual((await tapped(t, approved, [other])).ran, [false], JSON.stringify(other))
+  const send = at('Send', 'https://www.paypal.com/myaccount/transfer', 'Total: $32.39')
+  assert.deepEqual((await tapped(t, send, [at('Send', 'https://www.paypal.com/myaccount/other')])).ran, [false])
+  assert.deepEqual((await tapped(t, approved, [at('Pay now', 'https://shop.example.com/checkout', 'Total: $32.39')])).ran, [true])
+})
+
+test('the card reads the sum itself, and shows a later charge under it', async (t) => {
+  const web = await browserService()
+  web.about = { e1: { label: 'Start trial', role: 'button', url: 'https://example.com/join', total: 'Total due today $0.00, then $999.00 yearly' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('start it')
+  const card = (await f.messages(runId)).find((m) => m.botId).approval
+  assert.equal(card.summary, 'Press “Start trial” on example.com?')
+  assert.deepEqual(card.details.split('\n').slice(0, 2), ['This would start a paid plan or trial on example.com.', 'The page also says: then $999.00 yearly'])
+  assert.match(card.details, /In the page’s own words:\nButton: “Start trial”\nTotal: “Total due today \$0\.00, then \$999\.00 yearly”/)
+})
+
+test('a press that may have gone through uses the approval up', async (t) => {
+  const web = await browserService()
+  web.about = { e1: order }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('buy it')
+  let got
+  f.play = async ({ run }) => {
+    // The page closed itself after the click was sent.
+    web.broken = 'No page is open. Open one first.'
+    got = await run((call) => each(call, [click('e1'), click('e1')]))
+    return 'Done.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.doesNotMatch(got[0].text, /still stands/)
+  assert.match(got[1].text, /nothing was pressed/i)
+  assert.equal(web.moves.length, 0)
 })

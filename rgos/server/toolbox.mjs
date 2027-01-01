@@ -1272,6 +1272,7 @@ const tools = [
 function seen(ctx, page) {
   ctx.pageNames ??= new Map()
   if (page.title !== undefined) ctx.pageTitle = page.title
+  if (page.text !== undefined) ctx.pageText = page.text
   for (const item of page.items ?? []) {
     const [, ref, name] = /^\[([^\]]+)\][^"]*"(.*?)"/.exec(item) ?? []
     if (ref) ctx.pageNames.set(ref, name)
@@ -1287,7 +1288,7 @@ export const siteOf = (url) => {
 }
 // The items come before the text, so a cut never loses what can be pressed.
 function onPage(ctx, { url, title, text: words, items, more, path: file }, summary) {
-  seen(ctx, { items, title })
+  seen(ctx, { items, title, text: words })
   return done({ url, title, ...(file && { saved_to: file }), more, items, text: words }, summary)
 }
 // A step on the page. `out` marks one that may have sent something.

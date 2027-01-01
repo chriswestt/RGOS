@@ -22,28 +22,36 @@ import { ads } from './app-spend.mjs'
 
 // ---- The keys a bot may press ----
 
-const modifier = /^(shift|control|ctrl|alt|meta|controlormeta|cmd|command|option|super)(?:left|right)?$/i
-const named = 'Tab Escape Backspace Delete ArrowUp ArrowDown ArrowLeft ArrowRight Home End PageUp PageDown F5'.split(' ')
+// The same spellings the browser service takes (computer/web.mjs, parseKey): a
+// test holds the two to one table.
+const named = Object.fromEntries(
+  'Enter NumpadEnter Tab Escape Backspace Delete Space ArrowUp ArrowDown ArrowLeft ArrowRight Home End PageUp PageDown F5'
+    .split(' ')
+    .map((name) => [name.toLowerCase(), name]),
+)
+Object.assign(named, { '\n': 'Enter', '\r': 'Enter', ' ': 'Space' })
+const modifier = /^(shift|control|meta|alt|controlormeta)(left|right)?$/i
 export const keyRefused = 'That key is not available. Use look and click instead.'
 // One reading of a key, used both to judge it and to send it. Nothing when the
-// key is not available: any chord but Shift+Tab, and any name not listed.
+// key is not available.
 export function parseKey(input) {
-  let rest = String(input ?? '')
-  const held = []
-  for (let found; (found = /^([^+]+)\+(?=[\s\S])/.exec(rest)) && modifier.test(found[1].trim()); rest = rest.slice(found[0].length))
-    held.push(found[1].trim().toLowerCase().replace(/(?:left|right)$/, ''))
-  const word = rest.length > 1 ? rest.trim() : rest
-  let name
-  if (/^(?:[\r\n]|\r\n|enter|return|numpadenter)$/i.test(word) || /^[\r\n]+$/.test(rest)) name = 'Enter'
-  else if (/^(?: |space|spacebar)$/i.test(word)) name = 'Space'
-  else name = named.find((key) => key.toLowerCase() === word.toLowerCase()) ?? (/^[^\p{C}\p{Z}]$/u.test(word) ? word : undefined)
-  if (!name || (held.length && !(name === 'Tab' && held.every((each) => each === 'shift')))) return
+  const text = String(input ?? '')
+  // The last part is the key, which may itself be "+".
+  const cut = text.length < 2 ? -1 : text.endsWith('++') ? text.length - 2 : text.lastIndexOf('+')
+  const last = text.slice(cut + 1)
+  const held = cut < 0 ? [] : text.slice(0, cut).split('+')
+  if (held.length > 1 || !held.every((name) => modifier.exec(name)?.[1].toLowerCase() === 'shift')) return
+  const known = Object.hasOwn(named, last.toLowerCase()) ? named[last.toLowerCase()] : undefined
+  if (known && held.length && known !== 'Tab') return
+  if (!known && !/^[^\p{C}\p{Z}]$/u.test(last)) return
+  const press = known ?? last
+  const name = press === 'NumpadEnter' ? 'Enter' : press
   return {
     // As it is sent to the page.
-    key: held.length ? 'Shift+Tab' : name,
+    key: held.length ? 'Shift+' + press : press,
     name,
     // False for the keys that only move about or take away.
-    presses: name === 'F5' || name === 'Enter' || name === 'Space' || !named.includes(name),
+    presses: !known || ['Enter', 'Space', 'F5'].includes(name),
   }
 }
 
@@ -83,30 +91,63 @@ function plain(text) {
     .trim()
 }
 
-const figure = String.raw`\d(?:[\d.,]*\d)?`
+// ---- Reading money ----
+
+const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar try kr zł'.split(' ')
+const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿]|(?<![a-z])(?:${codes.join('|')})(?![a-z]))`
+const gap = String.raw`[ \u00a0\u2009\u202f]`
+// 1,299.00, 1.299,00, 1 299 and 1'299 are all one number.
+const digits = String.raw`\d+(?:(?:${gap}|['’])\d{3}(?!\d))*(?:[.,]\d+)*`
+const many = String.raw`(?:(?:k|m|bn)(?![a-z])| ?(?:thousand|million|billion)(?![a-z]))?`
 const money = new RegExp(
-  String.raw`(?:(?:us|ca|au|nz|hk)?[$€£¥₹]\s?${figure})|(?:${figure}\s?(?:[€£¥₹$]|(?:usd|eur|gbp|cad|aud|chf)\b))|(?:\b(?:usd|eur|gbp|cad|aud|chf)\s?${figure})`,
-  'gi',
+  String.raw`(?:(?<pre>${sign})${gap}?)?(?<![\d.,])(?<num>${digits})(?<times>${many})(?:${gap}?(?<post>${sign})(?!${gap}?\d))?`,
+  'giu',
 )
-// The amount to name: the one after "total" or "due", else the last one shown.
-function amount(text) {
-  const all = String(text ?? '')
-  const after = all.search(/(?<!sub[- ]?)\b(?:total|due)\b/i)
-  const found = (after >= 0 && all.slice(after).match(money)?.[0]) || all.match(money)?.at(-1)
-  return found && /[1-9]/.test(found) ? found.trim() : ''
+const scale = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, bn: 1e9, billion: 1e9 }
+const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd' }
+// Comma or dot, by where it stands. NaN when it cannot be told.
+function number(raw) {
+  const text = raw.replace(/[ \u00a0\u2009\u202f'’]/g, '')
+  const marks = text.match(/[.,]/g)
+  if (!marks) return Number(text)
+  const last = marks.at(-1)
+  const at = text.lastIndexOf(last)
+  const head = text.slice(0, at)
+  const tail = text.slice(at + 1)
+  const other = last === '.' ? ',' : '.'
+  const grouped = (part, mark) => new RegExp(`^\\d{1,3}(?:\\${mark}\\d{3})*$`).test(part)
+  if (marks.includes(other))
+    return tail.length <= 2 && grouped(head, other) ? Number(head.split(other).join('') + '.' + tail) : NaN
+  if (tail.length === 3 && head !== '0') return grouped(text, last) ? Number(text.split(last).join('')) : NaN
+  return marks.length === 1 && (tail.length <= 2 || head === '0') ? Number(head + '.' + tail) : NaN
+}
+// What was there before, or is taken off, is not what is paid.
+const notPaid = /(?:sub[- ]?total|you save|saved?|savings?|discount|was)\W*$/i
+// The one sum a line shows: { money, value, unit }, { unreadable: true } when it
+// does not come to exactly one, or nothing. A total's line with a figure and no
+// currency is unreadable too.
+export function readSum(line, isTotal = false) {
+  const text = String(line ?? '')
+  const found = new Map()
+  for (const match of text.matchAll(money)) {
+    const { pre, num, times, post } = match.groups
+    if ((!pre && !post) || notPaid.test(text.slice(0, match.index))) continue
+    const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
+    const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase()
+    const unit = alike[raw] ?? raw
+    found.set(`${value} ${unit}`, { money: match[0].trim(), value, unit })
+  }
+  if (!found.size) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
+  const [one] = found.values()
+  if (found.size > 1 || !Number.isFinite(one.value)) return { unreadable: true }
+  return one.value > 0 ? one : undefined
 }
 
 // The sum a control shows: the largest of the page's total and any price in its words.
 export function shownSum({ total, label, text, form, formText } = {}) {
-  let best
-  for (const words of [total, label, text, form, formText]) {
-    const money = amount(words)
-    if (!money) continue
-    const digits = money.match(/\d(?:[\d.,]*\d)?/)[0]
-    const value = Number(digits.replace(/[.,]/g, '')) / (/[.,]\d\d$/.test(digits) ? 100 : 1)
-    if (!best || value > best.value) best = { money, value, unit: money.replace(/[\d.,\s]/g, '').toLowerCase() }
-  }
-  return best
+  const all = [readSum(total, true), ...[label, text, form, formText].map((words) => readSum(words))].filter(Boolean)
+  if (all.some((sum) => sum.unreadable || sum.unit !== all[0].unit)) return { unreadable: true }
+  return all.sort((a, b) => b.value - a.value)[0]
 }
 
 // Looking, leaving, signing in, and stopping a charge.
@@ -155,11 +196,20 @@ const cardBox = /\b(?:card ?number|cvc|cvv|card (?:expiry|expiration))\b/
 // A page about paying, told by its host and path.
 const paidHost = /^(?:pay|payment|payments|billing|buy)\./
 const paidPart = /^(?:payment|payments|pay|billing|subscribe|subscription|subscriptions|upgrade|plan|plans|purchase|buy|buyflow|donate)$/
+// A cart, checkout or order page, where a final-sounding word pays even with no total.
+const buyingHost = /^(?:checkout|cart|secure checkout)\./
+const buyingPart = /^(?:checkout|checkouts|cart|basket|bag|order|orders)$/
+const final = /^(?:(?:yes|ok|okay) )?(?:complete|confirm|finish|submit|done|book|reserve)\b|\band (?:complete|confirm|finish|submit)\b/
 // Lists of what was already bought, where "Next" only turns the page.
 const pastPages = /(?:order|billing|payment|purchase|transaction)s?[-_/]?history|\/invoices?(?:\/|$)/
 function paidPage(host, path) {
   if (pastPages.test(path)) return false
   return paidHost.test(host) || path.split(/[^a-z]+/).some((part) => paidPart.test(part))
+}
+
+function buyingPage(host, path) {
+  if (pastPages.test(path)) return false
+  return buyingHost.test(host) || path.split(/[^a-z]+/).some((part) => buyingPart.test(part))
 }
 
 // Sites where an everyday word moves money.
@@ -179,7 +229,7 @@ function kind(text, host) {
   if (clouds.test(host) && /^(?:create|launch|deploy|provision)(?: (?:a|new|web))* (?:server|droplet|cluster|database|instance|project|service|vm|virtual machine)s?\b/.test(text)) return 'server'
   const found = says.find(([, pattern]) => pattern.test(text))
   if (found) return found[0]
-  return priced.test(text) && amount(text) ? 'buy' : ''
+  return priced.test(text) && readSum(text) ? 'buy' : ''
 }
 
 const doing = {
@@ -271,9 +321,9 @@ function judge({ label, role, tag, type, form, url, total, key }, named, worded)
   // "Cancel" or "Edit" inside a payment form does not send it.
   if (own && !andPays.test(own) && harmless.some((pattern) => pattern.test(own))) return no
 
-  const sum = amount(total)
+  const sum = shownSum({ total, text: worded[0], label: worded[1] })
   const yes = (found) => {
-    const shown = sum || worded.map(amount).find(Boolean) || amount(form)
+    const shown = (sum ?? shownSum({ form }))?.money
     return { hold: true, why: `This would ${doing[found]}${named ? ` on ${named}` : ''}${shown ? ` for ${shown}` : ''}.`, site: named }
   }
   const direct = kind(own, host)
@@ -289,8 +339,9 @@ function judge({ label, role, tag, type, form, url, total, key }, named, worded)
   const pressed = own || (sends ? submit : '')
   if (typing && cardBox.test(text) && confirming.test(pressed)) return yes('confirm')
   if (!confirming.test(pressed) && !checkout.test(pressed) && !onward.test(pressed)) return no
-  const money = (words) => moneyNoun.test(words) && !onward.test(words) && !emailOnly.test(words)
-  if (money(pressed) || money(submit) || paidPage(host, path)) return yes('confirm')
+  const aboutMoney = (words) => moneyNoun.test(words) && !onward.test(words) && !emailOnly.test(words)
+  if (aboutMoney(pressed) || aboutMoney(submit) || paidPage(host, path)) return yes('confirm')
+  if (final.test(pressed) && buyingPage(host, path) && !emailOnly.test(pressed)) return yes('confirm')
   // A total beside a field says nothing about what Enter does there.
-  return (sum || worded.some(amount)) && own ? yes('confirm') : no
+  return sum && own ? yes('confirm') : no
 }

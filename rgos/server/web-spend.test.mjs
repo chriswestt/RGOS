@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { holds, holdsChoice } from './web-spend.mjs'
+import { holds, holdsChoice, parseKey, readSum, shownSum } from './web-spend.mjs'
+import { parseKey as serviceKey } from '../computer/web.mjs'
 
 const press = (label, url = 'https://example.com/', more = {}) => holds({ label, role: 'button', url, ...more })
 const all = (want, cases) => {
@@ -146,7 +147,7 @@ test('a plain confirm waits on a money page or beside a total, not elsewhere', (
     assert.equal(press(word, 'https://example.com/settings/profile').hold, false, word)
     // Moving through a cart or checkout that shows no total is not spending yet.
     for (const url of ['https://example.com/checkout/step-2', 'https://example.com/cart', 'https://example.com/order/review'])
-      assert.equal(press(word, url).hold, false, `${word} ${url}`)
+      assert.equal(press(word, url).hold, /^(?:Confirm|Submit|Done)$/.test(word), `${word} ${url}`)
     assert.equal(press(word, 'https://example.com/login?next=/billing').hold, false, word)
     assert.equal(press(word, 'https://example.com/x', { total: 'Total: $42.10' }).hold, true, word)
     assert.equal(press(word, 'https://example.com/x', { total: '$0.00' }).hold, false, word)
@@ -300,4 +301,60 @@ test('going to a checkout is not spending until money shows', () => {
     ['Finish order', step],
     ['Pay now', step],
   ])
+})
+
+test('big totals are read whole, whatever way they are written', () => {
+  for (const [line, value] of [
+    ['Total: $2,000.00', 2000],
+    ['Total: 1 299,00 $', 1299],
+    ['Total: $1 299.00', 1299],
+    ['Total: $1\u202f299.00', 1299],
+    ["Total: $1'299.00", 1299],
+    ['Total: 1.299,00 €', 1299],
+    ['Total: 2 000 zł', 2000],
+    ['Total: SEK 5000', 5000],
+    ['Total: $25k', 25000],
+    ['Total: USD 1.5m', 1500000],
+    ['Order total (3 items): $12.00', 12],
+    ['Qty 1 $29.99', 29.99],
+    ['Total: $32.39 USD', 32.39],
+  ])
+    assert.equal(shownSum({ total: line })?.value, value, line)
+  for (const line of ['Total due today $0.00, then $999.00 yearly', 'Total: 5000', 'Total: $10 or €9', 'Total: $1,00,000', 'Total $5 $7']) {
+    assert.deepEqual(shownSum({ total: line }), { unreadable: true }, line)
+    assert.equal(press('Continue', 'https://example.com/x', { total: line }).hold, true, line)
+  }
+  assert.equal(readSum('Total: $0.00', true), undefined)
+})
+
+test('a final-sounding word pays on a cart or checkout page even with no total', () => {
+  for (const [label, url] of [
+    ['Complete checkout', 'https://shop.example/checkout'],
+    ['Submit', 'https://shop.example/checkout'],
+    ['Book now', 'https://shop.example/checkout'],
+    ['Confirm and continue', 'https://shop.example/order/review'],
+    ['Finish', 'https://shop.example/cart'],
+    ['Reserve', 'https://shop.example/basket'],
+    ['Complete booking', 'https://shop.example/x'],
+  ])
+    assert.equal(press(label, url).hold, true, label)
+  for (const label of ['Continue', 'Next', 'Proceed', 'Back', 'Edit', 'Continue to shipping', 'Continue to payment', 'Continue to review', 'Go to checkout', 'Checkout'])
+    assert.equal(press(label, 'https://shop.example/checkout').hold, false, label)
+  assert.equal(press('Submit', 'https://shop.example/contact').hold, false)
+})
+
+test('the tool and the browser service take the same key spellings', () => {
+  const held = ['', 'Shift+', 'shift+', 'ShiftLeft+', 'Shift+Shift+', 'Control+', 'ControlLeft+', 'MetaRight+', 'Alt+', 'ControlOrMeta+', 'Ctrl+', 'Cmd+', ' Shift+', 'Shift +']
+  const keys = ['Enter', 'enter', 'NumpadEnter', 'Return', '\n', '\r', '\r\n', '\n\n', ' ', 'Space', 'Spacebar', ' Enter', 'Enter ', 'Tab', 'Escape', 'Esc',
+    'Backspace', 'Delete', 'Insert', 'F5', 'F12', 'Home', 'ArrowUp', 'a', 'A', '+', '++', 'é', '\t', '\u0001', '\u200b', '\u00a0', '😀', 'KeyC', 'Meta', '']
+  for (const modifiers of held)
+    for (const key of keys) {
+      const spelled = modifiers + key
+      const [tool, service] = [parseKey(spelled), serviceKey(spelled)]
+      assert.equal(!!tool, !!service, JSON.stringify(spelled))
+      if (!tool) continue
+      // What the tool sends is taken too, and anything that can press is judged.
+      assert.equal(serviceKey(tool.key)?.press, service.press, JSON.stringify(spelled))
+      assert(!service.activates || tool.presses, JSON.stringify(spelled))
+    }
 })
