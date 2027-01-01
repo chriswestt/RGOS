@@ -40,6 +40,17 @@ function siteHost(site) {
     return ''
   }
 }
+// Where a site signs people in. Any other name under it may be someone else's page.
+const signInNames = new Set(
+  'www accounts account login signin sign-in auth id identity sso secure my app dashboard console admin portal'.split(' '),
+)
+// The saved host, or one of those under it. A saved subdomain means only itself.
+function onSite(host, site) {
+  if (host === site) return true
+  const parts = site.split('.')
+  const whole = parts.length === 2 || (parts.length === 3 && parts[2].length === 2 && /^(?:co|com|org|net|ac|gov|edu)$/.test(parts[1]))
+  return whole && host.endsWith('.' + site) && signInNames.has(host.slice(0, -site.length - 1))
+}
 const fail = (message) => {
   throw Object.assign(Error(message), { vaultError: true })
 }
@@ -493,7 +504,7 @@ export function createVault({ directory, key, fetcher = fetch }) {
         fail(`The ${row.label} login has no website saved, so ask the owner to add it to that login in Vault.`)
       const host = secure ? page.hostname.replace(/\.$/, '') : ''
       // The site is never an IP address, so an IP page cannot match it.
-      if (page?.port || (host !== site && !host.endsWith('.' + site)))
+      if (page?.port || !onSite(host, site))
         fail(`The ${row.label} login is only for ${site}, so open https://${site} and sign in there.`)
     }
     const value = wantsName ? row.fields.username : row.value

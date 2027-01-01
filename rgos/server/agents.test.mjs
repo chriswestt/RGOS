@@ -2872,41 +2872,53 @@ test('without a store the turn is as it was', async (t) => {
 // ---- The bots' browser: the real client over a stand-in for the service.
 
 const PASSWORD = 'hunter-' + 'z9Q'.repeat(5)
-async function browserService(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'rgos-web-'))
-  const socketPath = join(directory, 's')
+async function browserService() {
   const s = {
-    // What each ref would press.
+    // What each ref, or the Enter of the box in focus, would press.
     about: {},
     url: 'https://www.amazon.com/gp/buy/spc',
-    // The moves that reached the page.
+    // The moves that reached the page, and what was asked of it in order.
     moves: [],
-    made: [],
-    find: () => s.about,
+    seen: [],
+    // Thrown by the next press.
+    broken: '',
   }
   const page = (text = 'Your order') => ({ url: s.url, title: 'Checkout', text, items: ['[e1] button "Place order"', '[e2] button "Sign in"', '[e3] textbox "Password"'], more: false })
-  const server = createServer(async (req, res) => {
-    let raw = ''
-    for await (const chunk of req) raw += chunk
-    const body = JSON.parse(raw)
-    let reply = page()
-    if (req.url === '/about') reply = s.about[body.ref ?? body.key] ?? { label: '', role: '', form: '', url: s.url, total: '' }
-    if (req.url === '/where') reply = { url: s.url }
-    if (req.url === '/key') reply = { value: 'sk_' + 'live_' + 'k9L8'.repeat(8) }
-    if (req.url === '/act') {
-      s.moves.push({ bot: body.bot, ...body.move })
+  const plain = (message) => Object.assign(Error(message), { expose: true })
+  s.botBrowser = ({ secret, save }) => ({
+    open: async () => page(),
+    look: async () => page(),
+    async about(bot, { ref, key } = {}) {
+      s.seen.push('about ' + (ref ?? key))
+      const found = s.about[ref ?? key]
+      if (found instanceof Error) throw found
+      return found ?? { label: '', role: '', form: '', url: s.url, total: '' }
+    },
+    async act(bot, move, ctx) {
+      let value = move.text
+      if (move.secret !== undefined) {
+        const got = await secret(move.secret, s.url, ctx).catch((error) => {
+          throw plain(error.message)
+        })
+        value = got.value
+        s.kind = got.kind
+      }
+      if (s.broken && (move.do === 'click' || move.do === 'press')) {
+        const why = s.broken
+        s.broken = ''
+        throw plain(why)
+      }
+      s.seen.push(move.do + ' ' + (move.ref ?? move.key))
+      s.moves.push({ bot, ...move, secret: move.secret !== undefined, ...(value !== undefined && { value }) })
       // A careless page repeats what was typed.
-      reply = page('You typed ' + body.move.value)
-    }
-    res.end(JSON.stringify(reply))
+      return page('You typed ' + (value && move.secret !== undefined ? '[the saved value]' : value))
+    },
+    shot: async () => ({ path: '/workspace/p.png' }),
+    async saveKey(bot, { name }) {
+      await save(name, 'sk_' + 'live_' + 'k9L8'.repeat(8))
+      return { name }
+    },
   })
-  server.listen(socketPath)
-  await once(server, 'listening')
-  t.after(() => {
-    server.close()
-    rmSync(directory, { recursive: true, force: true })
-  })
-  s.botBrowser = (hooks) => createBotBrowser({ socketPath, veil: (text) => String(text ?? ''), ...hooks })
   return s
 }
 const order = { label: 'Place order', role: 'button', form: '', url: 'https://www.amazon.com/gp/buy/spc', total: 'Order total: $45.10' }
@@ -2934,10 +2946,12 @@ test('a purchase waits for a tap, and the tap covers one matching press', async 
     return 'The card is up.'
   }
   const runId = await f.ask('buy the damn cable on amazon')
-  assert.equal(web.moves.length, 0)
+  // The box was filled, and that is all.
+  assert.deepEqual(web.moves.map((m) => m.do), ['type'])
+  web.moves.length = 0
   assert.equal(got[1].ok, true)
   assert.match(got[1].text, /Nothing was pressed/)
-  for (const later of got.slice(2)) assert.match(later.text, /Nothing was pressed.*already waiting/s)
+  for (const later of got.slice(2)) assert.match(later.text, /nothing was pressed.*already waiting/is)
   const reply = (await f.messages(runId)).find((m) => m.botId)
   assert.equal(reply.approval.summary, 'Spend money: press “Place order” on amazon.com')
   assert.equal(
@@ -3005,12 +3019,11 @@ test('a saved login types on its own site only, and its value shows nowhere', as
   const vault = realVault(t)
   const save = (input) => vault.action({ action: 'save', ...input }, () => true)
   await save({ kind: 'login', label: 'Amazon login', fields: { site: 'amazon.com', username: 'chris@example.com' }, value: PASSWORD })
-  await save({ kind: 'env', label: 'STRIPE_SECRET_KEY', fields: { variable: 'STRIPE_SECRET_KEY' }, value: PASSWORD + 'gated' })
   const f = await team(t, { botBrowser: web.botBrowser, vault })
   let got
   const type = (secret) => ['browser_type', { ref: 'e3', secret }]
   f.play = async ({ run }) => {
-    got = await run((call) => each(call, [['secrets_list', {}], type('Amazon login'), type('STRIPE_SECRET_KEY')]))
+    got = await run((call) => each(call, [['secrets_list', {}], type('Amazon login')]))
     web.url = 'https://amazon.com.evil.example/ap/signin'
     got.push(await run((call) => call(...type('Amazon login'))))
     return 'Signed in.'
@@ -3020,21 +3033,42 @@ test('a saved login types on its own site only, and its value shows nowhere', as
   assert.equal(got[1].ok, true)
   assert.match(got[1].text, /You typed \[the saved value\]/)
   assert.equal(got[2].ok, false)
-  assert.match(got[2].text, /needs the owner’s approval first\. Call request_approval with keys \["STRIPE_SECRET_KEY"\]/)
-  assert.equal(got[3].ok, false)
-  assert.equal(got[3].text, 'The Amazon login login is only for amazon.com, so open https://amazon.com and sign in there.')
+  assert.equal(got[2].text, 'The Amazon login login is only for amazon.com, so open https://amazon.com and sign in there.')
   assert.equal(web.moves.length, 1)
   assert.equal(web.moves[0].value, PASSWORD)
   assert(!JSON.stringify([got, await f.messages(runId), f.calls.map((c) => c.prompt)]).includes(PASSWORD))
-  // The tap lets the gated key be typed, once it is asked for.
+  assert.equal(web.kind, 'login')
+})
+
+test('a gated key’s card names the site, and the tap types it there only', async (t) => {
+  const web = await browserService()
   web.url = 'https://dashboard.stripe.com/login'
-  f.play = async ({ run }) =>
-    (await run((call) => call('request_approval', { summary: 'Type the Stripe key', details: 'To sign in.', keys: ['STRIPE_SECRET_KEY'] })), 'Asked.')
-  const asked = await f.ask('use the stripe key there')
-  f.play = async ({ run }) => ((got = await run((call) => call(...type('STRIPE_SECRET_KEY')))), 'Typed.')
-  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(asked)).find((m) => m.botId).id })
+  const vault = realVault(t)
+  await vault.add('STRIPE_SECRET_KEY', PASSWORD + 'gated')
+  const f = await team(t, { botBrowser: web.botBrowser, vault })
+  const type = ['browser_type', { ref: 'e3', secret: 'STRIPE_SECRET_KEY' }]
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => call(...type))), 'Asked.')
+  const runId = await f.ask('put the stripe key in there')
+  assert.equal(got.ok, false)
+  assert.match(got.text, /Nothing was typed.*asked about dashboard\.stripe\.com/)
+  assert.equal(web.moves.length, 0)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.equal(reply.approval.summary, 'Type STRIPE_SECRET_KEY on dashboard.stripe.com')
+  assert.match(reply.approval.details, /Site: dashboard\.stripe\.com/)
+  f.play = async ({ run }) => {
+    web.url = 'https://evil.example/login'
+    got = [await run((call) => call(...type))]
+    got.push(await run((call) => call('computer_run', { command: 'x', keys: ['STRIPE_SECRET_KEY'] })))
+    web.url = 'https://dashboard.stripe.com/login'
+    got.push(await run((call) => call(...type)))
+    return 'Typed.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: reply.id })
   await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
-  assert.equal(got.ok, true)
+  assert.deepEqual(got.map((answer) => answer.ok), [false, false, true])
+  assert.equal(web.moves.length, 1)
+  assert.equal(web.kind, 'env')
 })
 
 test('a key on a page is saved by the same rules as secret_save', async (t) => {
@@ -3115,4 +3149,82 @@ test('a question for a texted code is answered by the digits he types', async (t
   assert.equal((await g.messages(first)).find((m) => m.botId).clarification.questions.length, 1)
   const second = await g.ask('its 481 923')
   assert.equal((await g.messages(second)).find((m) => m.botId).text, 'Got it.')
+})
+
+test('the Enter after typing is judged on the filled page, and a relabelled button holds', async (t) => {
+  const web = await browserService()
+  web.about = { Enter: { ...order, label: 'Pay $45.10 now' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => call('browser_type', { ref: 'e3', text: 'x', submit: true }))), 'Card.')
+  await f.ask('fill it and send')
+  assert.deepEqual(web.seen, ['type e3', 'about Enter'])
+  assert.match(got.text, /The box is filled, but nothing was pressed/)
+  web.about = {}
+  web.seen.length = 0
+  await f.ask('fill it again')
+  assert.deepEqual(web.seen, ['type e3', 'about Enter', 'press Enter'])
+})
+
+test('a choice on a paying form waits, and a hidden pay label or frame holds a click', async (t) => {
+  const web = await browserService()
+  const url = 'https://shop.example.com/product'
+  web.about = {
+    e1: { label: 'Plan', role: 'list', tag: 'select', form: 'Place order', url, total: '' },
+    e2: { label: 'Continue', text: 'Pay $500 now', role: 'button', tag: 'button', form: '', url, total: '' },
+    e3: { label: 'Continue', role: 'button', form: '', url, frame: 'https://x.example.net/checkout/payment', total: '' },
+  }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  for (const [name, args] of [['browser_choose', { ref: 'e1', option: 'Pro' }], click('e2'), click('e3')]) {
+    let got
+    f.play = async ({ run }) => ((got = await run((call) => call(name, args))), 'Card.')
+    await f.ask('go on')
+    assert.match(got.text, /Nothing was pressed/, name + args.ref)
+  }
+  assert.equal(web.moves.length, 0)
+})
+
+test('an approved press that never clicked is still owed, also after the tab closed', async (t) => {
+  const web = await browserService()
+  web.about = { e1: order }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('buy it')
+  let got
+  f.play = async ({ prompt, run }) => {
+    assert.match(prompt, /His approval still stands for pressing “Place order” on amazon\.com \(Order total: \$45\.10\)/)
+    web.about = { e1: Object.assign(Error('No page is open. Open one first.'), { expose: true }) }
+    got = [await run((call) => call(...click('e1')))]
+    web.about = { e1: order }
+    web.broken = 'That could not be clicked. It may be disabled or covered by something. Look again.'
+    got.push(await run((call) => call(...click('e1'))))
+    got.push(await run((call) => call(...click('e1'))))
+    got.push(await run((call) => call(...click('e1'))))
+    return 'Done.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.match(got[0].text, /No page is open\. Open one first\. His approval still stands/)
+  assert.match(got[1].text, /could not be clicked.*still stands/)
+  assert.equal(got[2].ok, true)
+  assert.match(got[3].text, /Nothing was pressed/)
+  assert.equal(web.moves.length, 1)
+})
+
+test('a teammate stops at a paying press and hands it back in one sentence', async (t) => {
+  const web = await browserService()
+  web.about = { e1: order, e4: { label: 'About', role: 'link', url: 'https://example.com', total: '' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  await f.bot('Rachel')
+  let got
+  f.play = async ({ run, prompt }) =>
+    /Private delegated task/.test(prompt)
+      ? ((got = await run((call) => each(call, [click('e1'), click('e4')]))), 'Needs approval.')
+      : (await run((call) => call('ask_teammate', { teammate: 'Rachel', request: 'Buy the cable.' })), 'Handled.')
+  await f.ask('tell Rachel to buy the damn cable')
+  for (const answer of got) {
+    assert.equal(answer.ok, false)
+    assert.match(answer.text, /“Pressing “Place order” on amazon\.com \(Order total: \$45\.10\) needs the owner’s approval, so open it in your own browser and do that step there\.”/)
+  }
+  assert.equal(web.moves.length, 0)
 })

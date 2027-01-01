@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { holds } from './web-spend.mjs'
+import { holds, holdsChoice } from './web-spend.mjs'
 
 const press = (label, url = 'https://example.com/', more = {}) => holds({ label, role: 'button', url, ...more })
 const all = (want, cases) => {
@@ -175,7 +175,7 @@ test('Enter in a field presses the button of its form', () => {
   assert.equal(press('', at, { form: 'Place order' }).hold, true)
   assert.equal(press('➜', at, { form: 'Place order' }).hold, true)
   // Picking is not paying, unless Enter sends the form from there.
-  const pick = { label: 'Subscribe and save', role: 'radio', form: 'Place order', url: at }
+  const pick = { label: 'Subscribe and save', role: 'radio', tag: 'input', type: 'radio', form: 'Place order', url: at }
   assert.equal(holds(pick).hold, false)
   assert.equal(holds({ ...pick, key: 'Enter' }).hold, true)
 })
@@ -241,4 +241,35 @@ test('known misses: other languages, icons and one-click offers', () => {
     ['', 'https://example.com/p/1'],
     ['Yes, add it!', 'https://example.com/special-offer'],
   ])
+})
+
+test('a paying frame holds, whatever page it sits in', () => {
+  const url = 'https://shop.example.com/product/1'
+  assert.equal(press('Continue', url).hold, false)
+  const found = press('Continue', url, { frame: 'https://pay.example.net/checkout/payment' })
+  assert.deepEqual([found.hold, found.site], [true, 'shop.example.com'])
+  assert.equal(press('Continue', 'https://shop.example.com/checkout/payment', { frame: 'https://widgets.example.net/box' }).hold, true)
+  assert.equal(press('Submit', 'https://ads.google.com/billing', { frame: 'https://payments.google.com/payments' }).hold, false)
+})
+
+test('the words on screen count as much as the label', () => {
+  const found = press('Continue', 'https://example.com/', { text: 'Pay $500 now' })
+  assert.equal(found.why, 'This would make a payment on example.com for $500.')
+  assert.equal(press('Cancel', 'https://example.com/', { text: 'Place order' }).hold, true)
+})
+
+test('a page cannot call its pay button a tab, an option or a box', () => {
+  for (const role of ['option', 'tab', 'checkbox', 'radio', 'switch', 'textbox', 'menuitemradio'])
+    for (const tag of role === 'textbox' ? ['button', 'div'] : ['button', 'div', undefined]) assert.equal(press('Place order', 'https://example.com/', { role, tag }).hold, true, `${role} ${tag}`)
+  assert.equal(press('Monthly', 'https://example.com/', { role: 'tab', tag: 'div' }).hold, false)
+  assert.equal(press('Buy now', 'https://example.com/', { role: 'checkbox', tag: 'input', type: 'checkbox' }).hold, false)
+})
+
+test('a choice holds only where the form or page pays', () => {
+  const at = 'https://shop.example.com/checkout'
+  assert.equal(holdsChoice({ label: 'Plan', form: 'Place order', url: 'https://example.com/' }).hold, true)
+  assert.equal(holdsChoice({ label: 'Quantity', form: '', url: at }).hold, true)
+  assert.equal(holdsChoice({ label: 'Quantity', form: '', url: 'https://example.com/', frame: at }).hold, true)
+  assert.equal(holdsChoice({ label: 'Country', form: 'Place order', url: at }).hold, false)
+  assert.equal(holdsChoice({ label: 'Sort by', form: '', url: 'https://example.com/shoes' }).hold, false)
 })

@@ -11,7 +11,7 @@ import { shownText, spokenWords } from './voice.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox, siteOf } from './toolbox.mjs'
-import { holds } from './web-spend.mjs'
+import { holds, holdsChoice } from './web-spend.mjs'
 import { openBridge } from './agent-bridge.mjs'
 
 // Only these clients can call tools. The others keep answering with text.
@@ -237,8 +237,8 @@ export function createAgents({
       unused.delete(job.messageId)
       stoodDown.delete(job.messageId)
       write('DELETE FROM agent_settings WHERE name=?', secondKey(job.messageId))
-      // An approved press that was not used does not outlast its turn.
-      write('DELETE FROM agent_settings WHERE name=?', pressKey(requestOf(job.runId)))
+      // What a tap allowed in the browser does not outlast its turn.
+      forgetPage(job.runId)
       return claims(job, reply) ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
     } catch {
       return ''
@@ -507,22 +507,72 @@ export function createAgents({
   // ---- The bots' browser
 
   const bare = (name) => String(name).trim().replace(/^\[(.*) saved in Vault\]$/, '$1').toLowerCase().replace(/\s+/g, '')
-  // The one place a saved value is looked up for a page. A gated one waits for his tap.
+  // What a tap let this turn do in the browser, kept until it is used or the turn ends.
+  const pageKey = (requestId) => 'page:' + requestId
+  const forgetPage = (runId) => write('DELETE FROM agent_settings WHERE name=?', pageKey(requestOf(runId)))
+  const hostOf = (url) => URL.parse(String(url))?.hostname.replace(/\.$/, '') ?? ''
+  // A teammate cannot put up a card, so it hands the step back and stops there.
+  function handBack(ctx, what) {
+    ctx.handedBack = `Nothing was pressed or typed. Only the bot the owner is talking to can ask him, so stop here and answer with this sentence: “${what} needs the owner’s approval, so open it in your own browser and do that step there.”`
+    return ctx.handedBack
+  }
+  // The one place a saved value is looked up for a page. A gated one waits for
+  // his tap, which covers that key on that site only.
   async function pageSecret(name, url, ctx) {
     if (!vault?.forPage) throw expose('Saved values are off, so none can be typed.')
     const found = vault.forPage(name, url)
     if (found.gated) {
-      const key = vault.names().find((entry) => bare(entry.variable) === bare(name))?.variable ?? name
-      if (!ctx?.approved?.has(key))
+      const key = vault.names().find((entry) => bare(entry.variable) === bare(name))?.variable ?? String(name).trim()
+      const site = hostOf(url)
+      if (ctx?.typing?.key !== key || ctx.typing.site !== site) {
+        if (ctx.job.parent) throw expose(handBack(ctx, `Typing ${key} on ${site}`))
+        ask(ctx, {
+          summary: `Type ${key} on ${site}`,
+          details: `Site: ${site}\nSaved key: ${key}\nApproving lets this bot type it on that site, and nowhere else.`,
+          exec: { tool: 'browser', type: { key, site } },
+        })
         throw expose(
-          `Nothing was typed. ${key} needs the owner’s approval first. Call request_approval with keys ${JSON.stringify([key])} and a summary of what it is for, then stop.`,
+          `Nothing was typed. ${key} needs the owner’s approval, and he has been asked about ${site}. End your turn now and say so. When he approves you get a new turn: open the page again if needed and type it there.`,
         )
+      }
     }
-    return found.value
+    return { value: found.value, kind: found.kind }
   }
   const web = botBrowser?.({ secret: pageSecret })
+  // Refusals that mean the page was never touched, so an approved press is still owed.
+  const untouched = /^(?:The page changed\. Look again\.|No page is open\.|That could not be clicked\.)/
+  const stillOwed = ({ button, site, total }) =>
+    `His approval still stands for pressing ${button ? `“${button}”` : 'that button'} on ${site}${total ? ` (${total})` : ''}: open the page again, get back to it and press it once.`
+  // Makes a press. An approved one is used up unless the page was never touched.
+  async function pressed(ctx, step) {
+    const using = ctx.using
+    ctx.using = undefined
+    const spend = () => using && forgetPage(ctx.job.runId)
+    try {
+      const page = await step()
+      spend()
+      return page
+    } catch (error) {
+      if (using && untouched.test(error?.message)) {
+        ctx.press = using
+        throw expose(error.message + ' ' + stillOwed(using))
+      }
+      spend()
+      throw error
+    }
+  }
   const turnBrowser = web && {
     ...web,
+    async act(bot, move, ctx, signal) {
+      // Enter is judged after the box is filled, as the page may have changed by then.
+      if (move.do === 'type' && move.submit) {
+        await web.act(bot, { ...move, submit: false }, ctx, signal)
+        const held = await pagePress(ctx, 'browser_type', { key: 'Enter' }, true)
+        if (held) return { held }
+        return pressed(ctx, () => web.act(bot, { do: 'press', key: 'Enter' }, ctx, signal))
+      }
+      return pressed(ctx, () => web.act(bot, move, ctx, signal))
+    },
     // A key read off a page is saved by the same rules as secret_save, for this turn.
     async saveKey(bot, args, signal, ctx) {
       let saved
@@ -542,69 +592,94 @@ export function createAgents({
       if (/^[\r\n]$|(?:^|\+)(?:enter|return|numpadenter)$/i.test(key)) return { key: 'Enter' }
       return /(?:^|\+)(?: |space)$/i.test(key) ? { key: 'Space' } : undefined
     }
+    // Filling a box presses nothing. Its Enter is checked once the box is full.
+    if (name === 'browser_type') return args?.key ? { key: args.key } : undefined
     const ref = args?.ref
     if (typeof ref !== 'string') return
-    if (name === 'browser_type') return args.submit === true ? { ref, key: 'Enter' } : undefined
-    if (['browser_click', 'browser_upload', 'browser_download'].includes(name)) return { ref }
+    if (['browser_click', 'browser_upload', 'browser_download', 'browser_choose'].includes(name)) return { ref }
   }
-  const pressKey = (requestId) => 'press:' + requestId
   const figures = (total) => String(total ?? '').match(/\d+/g)?.join('.') ?? ''
   const folded = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
   const typedInto = /^(?:textbox|searchbox|combobox|spinbutton|input|textarea|textfield|text|email|password|tel|number|search)$/i
+  const isField = ({ role, tag }) => typedInto.test(String(role ?? '')) && (!tag || /^(?:input|textarea|select)$/i.test(tag))
   // With approvals on, these change nothing outside until something else is pressed.
-  const quiet = /^(?:link|tab|checkbox|radio|switch|option|menuitemcheckbox|menuitemradio)$/i
+  const quiet = ({ role, tag, type }) =>
+    (/^link$/i.test(role) && (!tag || /^a$/i.test(tag))) || /^(?:checkbox|radio)$/i.test(type) || /^option$/i.test(tag)
   // Spending on a web page waits for the tap, decided from what is really on it.
-  // Returns nothing when the step may run.
-  async function pagePress(ctx, name, args) {
+  // Returns nothing when the step may run. `filled` is the Enter of a box just typed into.
+  async function pagePress(ctx, name, args, filled = false) {
     const press = web && pressing(name, args)
     if (!press) return
+    const choosing = name === 'browser_choose'
+    if (ctx.handedBack) return { ok: false, content: ctx.handedBack, summary: 'Handed the step back', kind: 'act' }
     let page
     try {
       page = await web.about(ctx.bot.id, press, ctx.signal)
     } catch (error) {
       if (ctx.signal.aborted) throw error
-      const content = error?.expose ? error.message : 'Nothing was pressed, because the page could not be checked. Look again.'
+      let content = error?.expose ? error.message : 'Nothing was pressed, because the page could not be checked. Look again.'
+      if (ctx.press) content += ' ' + stillOwed(ctx.press)
       return { ok: false, content, summary: 'Could not check the page', kind: 'read' }
     }
-    const spend = holds({ ...page, key: press.key })
-    const role = String(page.role ?? '')
-    if (!spend.hold && !(setting('approvals') && !quiet.test(role) && !typedInto.test(role))) return
-    const button = String((typedInto.test(role) ? page.form || page.label : page.label || page.form) ?? '')
+    const spend = choosing ? holdsChoice(page) : holds({ ...page, key: press.key })
+    if (!spend.hold && (choosing || !setting('approvals') || quiet(page) || isField(page))) return
+    const button = String((isField(page) || choosing ? page.form || page.label : page.label || page.form) ?? '')
+    const words = String(page.text ?? '')
     const site = spend.site || siteOf(page.url)
+    const inside = page.frame ? hostOf(page.frame) : ''
     const total = String(page.total ?? '')
     const ok = ctx.press
-    if (ok && ok.site === site && folded(ok.button) === folded(button) && figures(ok.total) === figures(total)) {
-      // One press, spent before it is made.
+    if (
+      ok &&
+      ok.site === site &&
+      ok.inside === inside &&
+      folded(ok.button) === folded(button) &&
+      folded(ok.words) === folded(words) &&
+      figures(ok.total) === figures(total)
+    ) {
+      // One press: taken now, and given back only if the page is never touched.
       ctx.press = undefined
-      write('DELETE FROM agent_settings WHERE name=?', pressKey(requestOf(ctx.job.runId)))
+      if (choosing) ctx.press = ok
+      else ctx.using = ok
       return
     }
-    // Asking changes nothing outside, so it is not a step that blocks a retry.
-    const note = (summary, done) => record(ctx.job, { tool: name, kind: 'read', summary, ok: done })
     const named = button ? `“${clip(button, 100)}”` : 'an unnamed button'
+    const shows = words && folded(words) !== folded(button) ? `“${clip(words, 100)}”` : ''
+    if (ctx.job.parent) {
+      const content = handBack(ctx, `Pressing ${shows || named} on ${site}${total ? ` (${total})` : ''}`)
+      if (!filled) record(ctx.job, { tool: name, kind: 'read', summary: 'Handed the step back', ok: true })
+      return { ok: false, content, summary: 'Handed the step back', kind: 'act' }
+    }
+    // Asking changes nothing outside, so it is not a step that blocks a retry.
+    // After typing, the step already has its own line.
+    const note = (summary, done) => !filled && record(ctx.job, { tool: name, kind: 'read', summary, ok: done })
+    const done = filled ? 'The box is filled, but nothing was pressed.' : 'Nothing was pressed.'
     try {
       ask(ctx, {
-        summary: `${spend.hold ? 'Spend money: press' : 'Press'} ${named} on ${site}`,
+        summary: `${spend.hold ? 'Spend money: press' : 'Press'} ${shows || named} on ${site}`,
         details: [
           spend.why || 'You switched on approval for actions like this.',
           `Site: ${site}`,
           `Button: ${named}`,
+          ...(shows ? [`It shows: ${shows}`] : []),
+          ...(inside ? [`Inside a frame from: ${inside}`] : []),
           `Total on the page: ${total || 'none shown'}`,
           'Approving lets this bot press that button once.',
         ].join('\n'),
-        exec: { tool: 'browser', press: { site, button, total } },
+        exec: { tool: 'browser', press: { site, inside, button, words, total } },
       })
     } catch (error) {
       if (ctx.signal.aborted) throw error
       note('Could not ask for approval', false)
       const why = error?.expose ? error.message : 'Could not prepare that for approval. Try again.'
-      return { ok: false, content: 'Nothing was pressed. ' + why, summary: 'Could not ask for approval', kind: 'act' }
+      return { ok: false, content: done + ' ' + why, summary: 'Could not ask for approval', kind: 'act' }
     }
     note('Asked for approval', true)
     return {
       ok: true,
       content:
-        (spend.hold ? 'Nothing was pressed. This spends money, so the owner has been asked.' : 'Nothing was pressed. The owner has switched on approval and has been asked.') +
+        done +
+        (spend.hold ? ' This spends money, so the owner has been asked.' : ' The owner has switched on approval and has been asked.') +
         ' End your turn now: say what is ready and the total on the page. When he approves you get a new turn: get back to that page and press that button once.',
       summary: 'Asked for approval',
       kind: 'act',
@@ -1070,8 +1145,8 @@ export function createAgents({
     const requestId = requestOf(ctx.job.runId)
     ctx.orders = []
     // A press he approved earlier is off too.
-    ctx.press = undefined
-    write('DELETE FROM agent_settings WHERE name=?', pressKey(requestId))
+    ctx.press = ctx.typing = undefined
+    write('DELETE FROM agent_settings WHERE name=?', pageKey(requestId))
     ctx.takenBack++
     stoodDown.add(ctx.job.messageId)
     ctx.handover.clear()
@@ -1227,6 +1302,10 @@ export function createAgents({
     } catch (error) {
       confirm(ctx.job, seq, { summary: 'Stopped during ' + name, ok: false })
       throw error
+    } finally {
+      // Refused before it reached the page: the approved press is still owed.
+      if (ctx.using) ctx.press = ctx.using
+      ctx.using = undefined
     }
     confirm(ctx.job, seq, result)
     return result
@@ -1480,6 +1559,9 @@ export function createAgents({
         write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", job.messageId)
         const slug = folder(bot)
         const reachable = handover(job, thread)
+        const allowedOnPage = mine
+          ? parsed(one('SELECT value FROM agent_settings WHERE name=?', pageKey(grant.requestId))?.value, undefined)
+          : undefined
         // Nobody is waiting on a schedule or behind another bot.
         const live = !job.parent && !routineRun(job)
         const own = job.parent || thread.group ? [] : schedules.list(thread.id).filter((r) => !secretLike(r.title))
@@ -1509,7 +1591,8 @@ export function createAgents({
           files: files ?? [],
           asked,
           approved: new Set(approved),
-          press: mine ? parsed(one('SELECT value FROM agent_settings WHERE name=?', pressKey(grant.requestId))?.value, undefined) : undefined,
+          press: allowedOnPage?.press,
+          typing: allowedOnPage?.type,
           web: true,
           allowed,
           acted() {
@@ -1765,6 +1848,8 @@ export function createAgents({
                 (approved.length ? ' In this turn you may use these keys: ' + JSON.stringify(approved) + '.' : '') +
                 ' Do what was approved, once, and report the result. Spending beyond it needs a new request.'
               : '',
+            ctx.press ? stillOwed(ctx.press) + ' It covers that button, that once. If the page is gone, that is expected.' : '',
+            ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
             again.length
               ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +
                 JSON.stringify(again.slice(-40)) +
@@ -1989,7 +2074,8 @@ export function createAgents({
           row.keys,
           clip(row.summary + (row.details ? '\n' + row.details : ''), 4400),
         )
-        if (onMac.press) write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', pressKey(requestId), JSON.stringify(onMac.press))
+        if (onMac.tool === 'browser')
+          write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', pageKey(requestId), JSON.stringify(onMac))
         // The tap widens nothing: the bot may still message only those named in the request behind the card.
         saveHandover(requestId, row.botId, savedHandover(requestOf(row.runId), row.botId) ?? '[]')
         return act({ type: 'send', threadId: row.threadId, text: tapped, requestId, botId: row.botId }).then(
@@ -2001,7 +2087,7 @@ export function createAgents({
             // Nothing ran, so the card can be tapped again.
             if (!isClosed()) {
               write('DELETE FROM agent_grants WHERE requestId=?', requestId)
-              write('DELETE FROM agent_settings WHERE name=?', pressKey(requestId))
+              write('DELETE FROM agent_settings WHERE name=?', pageKey(requestId))
             }
             mark('ready')
             throw error

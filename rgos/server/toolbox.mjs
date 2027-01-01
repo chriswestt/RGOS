@@ -1291,6 +1291,8 @@ function onPage(ctx, { url, title, text: words, items, more, path: file }, summa
 // A step on the page. `out` marks one that may have sent something.
 async function move(deps, ctx, step, summary, out) {
   const page = await deps.browser.act(ctx.bot.id, step, ctx, ctx.signal)
+  // Held back just before the press.
+  if (page.held) return page.held
   if (out) ctx.reach?.()
   return onPage(ctx, page, summary)
 }

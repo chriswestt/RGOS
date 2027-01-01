@@ -568,7 +568,7 @@ test('a login is typed only on its own site over https', async (t) => {
   assert.equal(vault.forPage('  google   WORK ', 'https://google.com').value, work.value)
   assert.equal(vault.forPage('googlework', 'https://google.com').value, work.value)
   assert.equal(vault.forPage('Google home', 'https://google.com').value, work.value + '-longer')
-  assert.equal(vault.forPage('[Amazon login saved in Vault]', 'https://smile.amazon.com').value, password)
+  assert.equal(vault.forPage('[Amazon login saved in Vault]', 'https://www.amazon.com').value, password)
   for (const url of [
     'https://google.com.evil.io/',
     'https://evilgoogle.com/',
@@ -674,4 +674,21 @@ test('every turn names the saved logins and their sites, and nothing else of the
       assert.ok(!text.includes(hidden), hidden)
   }
   assert.equal(await vault.context({ task: 'hi', webhook: {} }), undefined)
+})
+
+test('a saved site covers its sign-in addresses and no one else’s page under it', async (t) => {
+  const { vault } = await signIns(t)
+  const save = (label, site) =>
+    vault.action({ action: 'save', kind: 'login', label, fields: { site, username: 'me' }, value: 'pass-' + label }, () => true)
+  await save('Deep', 'accounts.google.com')
+  await save('British', 'amazon.co.uk')
+  const ok = (label, host) => assert.equal(vault.forPage(label, `https://${host}/`).kind, 'login', host)
+  const no = (label, host) => assert.throws(() => vault.forPage(label, `https://${host}/`), /login is only for/, host)
+  for (const host of ['google.com', 'www.google.com', 'accounts.google.com', 'signin.google.com', 'sign-in.google.com']) ok('Google work', host)
+  for (const host of ['sites.google.com', 'evil.accounts.google.com', 'accounts.sites.google.com', 'script.google.com']) no('Google work', host)
+  ok('Deep', 'accounts.google.com')
+  for (const host of ['google.com', 'www.accounts.google.com', 'login.accounts.google.com']) no('Deep', host)
+  ok('British', 'www.amazon.co.uk')
+  ok('British', 'signin.amazon.co.uk')
+  no('British', 'shop.amazon.co.uk')
 })

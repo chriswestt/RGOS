@@ -153,9 +153,7 @@ const fields = /^(?:textbox|searchbox|combobox|spinbutton|input|textarea|textfie
 // Picking one of these buys nothing until a button is pressed.
 const choices = /^(?:checkbox|radio|switch|tab|option|menuitemcheckbox|menuitemradio)$/
 
-// label, role: the control. form: the submit label of its form. url: the page.
-// total: an order total shown near it. key: the key pressed, when it is not a click.
-export function holds({ label, role, form, url, total, key } = {}) {
+function place(url) {
   let host = ''
   let path = ''
   try {
@@ -163,25 +161,65 @@ export function holds({ label, role, form, url, total, key } = {}) {
     host = page.hostname.toLowerCase().replace(/\.$/, '')
     path = (page.pathname + page.hash.split('?')[0]).toLowerCase()
   } catch {}
-  const site = host.replace(/^www\./, '')
+  return { host, path, site: host.replace(/^www\./, '') }
+}
+
+// label, role, tag, type: the control. text: its words on screen, when they differ
+// from its label. form: the submit label of its form. url: the page. frame: the
+// control's own frame, when it is in one. total: an order total shown near it.
+// key: the key pressed, when it is not a click.
+export function holds(control = {}) {
+  const { label, text, url, frame } = control
+  const { site, path } = place(url)
   const no = { hold: false, why: '', site }
+  if (adPlace(site, path)) return no
+  // Either address may be the paying one, and either wording may say so.
+  for (const at of frame ? [url, frame] : [url])
+    for (const words of text && text !== label ? [label, text] : [label]) {
+      const found = judge({ ...control, label: words, url: at }, site, [text, label])
+      if (found.hold) return found
+    }
+  return no
+}
+
+// A choice on a list may send its form by itself. These only say who or where.
+const detail = /\b(?:country|state|province|region|county|city|month|year|day|expir\w*|language|prefix|salutation|time ?zone)\b/i
+export function holdsChoice({ label, form, url, frame, total } = {}) {
+  const no = { hold: false, why: '', site: place(url).site }
+  if (detail.test(String(label ?? ''))) return no
+  for (const words of [form, 'Continue']) {
+    if (!words) continue
+    const found = holds({ label: words, role: 'button', url, frame, total })
+    if (found.hold) return found
+  }
+  return no
+}
+
+function judge({ label, role, tag, type, form, url, total, key }, named, worded) {
+  const { host, path, site } = place(url)
+  const no = { hold: false, why: '', site: named }
   const text = plain(label)
   const submit = plain(form)
   if (adPlace(site, path) || (social.test(host) && (boost.test(text) || boost.test(submit)))) return no
 
   const what = String(role ?? '').toLowerCase()
-  const typing = fields.test(what)
+  const element = String(tag ?? '').toLowerCase()
+  const input = String(type ?? '').toLowerCase()
+  // A page can call anything a tab or a text box, so the real element decides.
+  const typing =
+    fields.test(what) && (!element || /^(?:input|textarea|select)$/.test(element)) && !/^(?:submit|button|image|reset)$/.test(input)
+  const really = element === 'option' || (/^(?:input|label)$/.test(element) && /^(?:checkbox|radio)$/.test(input))
   const enter = /^(?:enter|return|numpadenter)$/i.test(String(key ?? ''))
-  if (choices.test(what) && !enter) return no
+  if (really && !enter) return no
   // The control's own words count only when it is something you press.
-  const own = typing || choices.test(what) ? '' : text
+  const own = typing || really ? '' : text
   // "Cancel" or "Edit" inside a payment form does not send it.
   if (own && !andPays.test(own) && harmless.some((pattern) => pattern.test(own))) return no
 
   const sum = amount(total)
   const yes = (found) => {
-    const shown = sum || amount(label) || amount(form)
-    return { hold: true, why: `This would ${doing[found]}${site ? ` on ${site}` : ''}${shown ? ` for ${shown}` : ''}.`, site }
+    const shown = sum || worded.map(amount).find(Boolean) || amount(form)
+    return { hold: true, why: `This would ${doing[found]}${named ? ` on ${named}` : ''}${shown ? ` for ${shown}` : ''}.`, site: named }
   }
   const direct = kind(own, host)
   if (direct) return yes(direct)
