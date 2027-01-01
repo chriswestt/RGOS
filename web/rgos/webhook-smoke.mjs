@@ -12,7 +12,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { openStorage } from '../../rgos/server/storage.mjs'
-import { pickChatTool } from './check-ui.mjs'
+import { pickChatTool, showSettingsPart } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const event = 'order.created'
@@ -207,6 +207,7 @@ try {
     await page.goto(origin + '/n/' + threadId)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await pickChatTool(page, 'Settings', mobile ? 'tap' : 'click')
+    await showSettingsPart(page, 'Drafts', mobile ? 'tap' : 'click')
     await expect(dialog.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
     await expect(dialog.getByText('0 of 40 drafts')).toBeVisible()
     await page.keyboard.press('Escape')

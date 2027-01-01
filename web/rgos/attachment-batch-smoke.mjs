@@ -14,7 +14,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { pickChatTool } from './check-ui.mjs'
+import { pickChatTool, showSettingsPart } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-batch-'))
 const listeners = new Set()
@@ -133,6 +133,7 @@ try {
     }
     await page.goto(url)
     await pickChatTool(page, 'Settings')
+    await showSettingsPart(page, 'Drafts')
     await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
     await expect(page.getByText('0 of 40 drafts')).toBeVisible()
     await page.keyboard.press('Escape')

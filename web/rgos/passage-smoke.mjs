@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { pickChatTool } from './check-ui.mjs'
+import { pickChatTool, showSettingsPart } from './check-ui.mjs'
 
 const listeners = new Set()
 const runtime = createRuntime({
@@ -80,6 +80,7 @@ try {
   }
   await page.goto(url)
   await pickChatTool(page, 'Settings', 'tap')
+  await showSettingsPart(page, 'Drafts', 'tap')
   await expect(page.getByRole('switch', { name: 'Keep drafts on this device' })).toBeChecked()
   await expect(page.getByText('0 of 40 drafts')).toBeVisible()
   await page.keyboard.press('Escape')

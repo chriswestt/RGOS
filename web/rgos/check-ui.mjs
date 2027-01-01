@@ -28,3 +28,11 @@ export async function pickChatTool(page, tool, press = 'click') {
   await openChatTools(page, press)
   await (await showChatTool(page, tool, press))[press]()
 }
+
+// On a phone, Settings opens on a list of its parts. A wider screen already shows
+// the General ones, so there is nothing more to press.
+export async function showSettingsPart(page, part, press = 'click') {
+  await page.getByRole('navigation', { name: 'Settings', exact: true }).first().waitFor()
+  const row = page.locator('.rg-phone-settings').getByRole('button', { name: part, exact: true })
+  if (await row.isVisible()) await row[press]()
+}
