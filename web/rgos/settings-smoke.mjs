@@ -373,10 +373,8 @@ try {
 
   await field.fill('')
   await btn('Dictate message').click()
-  await btn('Cancel').click()
-  assert(!(await page.evaluate(() => !!window.voice)))
-  await btn('Dictate message').click()
-  await btn('Start').click()
+  await expect(btn('Start')).toHaveCount(0)
+  assert(await page.evaluate(() => !!window.voice))
   await openChatTools(page)
   await showChatTool(page, 'Draw')
   for (const name of ['Create visuals', 'Video studio', 'Video exports'])
@@ -388,7 +386,6 @@ try {
   await expect.poll(() => page.evaluate(() => window.aborted === window.voice)).toBe(true)
   await escape()
   await btn('Dictate message').click()
-  await btn('Start').click()
   await page.evaluate(() => {
     window.aborted.onresult({ results: [[{ transcript: 'Never put this into the draft' }]] })
     window.aborted.onend()
@@ -396,17 +393,14 @@ try {
   await expect(field).toHaveValue('')
   await expect(btn('Stop dictation')).toBeVisible()
   // The owner can see that RGOS hears them before the words are final.
-  const hearing = page.locator('.listening-now')
-  await expect(hearing).toContainText('Listening… speak now')
+  await expect(page.locator('.dictation-control')).toBeVisible()
   await page.evaluate(() =>
     window.voice.onresult({ results: [Object.assign([{ transcript: 'book the' }], { isFinal: false })] }),
   )
-  await expect(hearing).toContainText('“book the”')
-  await expect(field).toHaveValue('')
+  await expect(field).toHaveValue('book the')
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
   await expect(btn('Dictate message')).toBeVisible()
   await btn('Dictate message').click()
-  await btn('Start').click()
   await btn('Stop dictation').click()
   await expect(field).toHaveValue('Test dictation')
   await expect(btn('Send')).toBeEnabled()

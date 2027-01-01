@@ -155,6 +155,9 @@ import { discardUpload, forgetUpload } from './big-upload'
 import type { ImageQuestion, ImageProvider } from './image-question'
 import { Answer } from './answer'
 import { dictating } from './dictation'
+import { Recognition } from './voice-input'
+import { useMessageDictation } from './message-dictation'
+import { DictationControl } from './dictation-control'
 import type { DraftBook } from './draft-book'
 import { DraftNotice } from './draft-recovery'
 import { plainText } from './writing-tools'
@@ -330,29 +333,6 @@ function download(thread: Thread, rows: Message[], bots: Bot[]) {
   a.download = (thread.title.replace(/[^\p{L}\p{N} -]/gu, '') || 'RGOS') + '.txt'
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-}
-type Dictation = {
-  start: () => void
-  abort: () => void
-  stop: () => void
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  onend: () => void
-  onerror: () => void
-  onresult: (e: { results: ArrayLike<{ 0?: { transcript: string }; isFinal?: boolean }> }) => void
-}
-const speech = window as unknown as {
-  SpeechRecognition?: new () => Dictation
-  webkitSpeechRecognition?: new () => Dictation
-}
-const Recognition = speech.SpeechRecognition ?? speech.webkitSpeechRecognition
-function createDictation() {
-  try {
-    return Recognition ? new Recognition() : undefined
-  } catch {
-    return undefined
-  }
 }
 export type Draft = {
   skipSkills?: boolean
@@ -569,7 +549,6 @@ function ChatView({
   const [mailId, reviewMail] = useState('')
   const [canvasId, editAnswer] = useState('')
   const [detail, inspect] = useState<{ id: string; edit?: string }>()
-  const recognizer = useRef<Dictation | null>(null)
   const [documentFiles, readDocuments] = useState<File[]>()
   const uploader = useRef<HTMLInputElement>(null)
   const [missing, setMissing] = useState(written?.missing)
@@ -898,7 +877,9 @@ function ChatView({
   }
   const unavailable = !!replyTo && !canReply(byId.get(replyTo))
   if (picker && !canReply(byId.get(picker.id))) pick(undefined)
-  const needsText = (!!replyTo || !!comparison) && !text.trim() && !!files.length
+  const dictation = useMessageDictation(text, setText, setError, () => void send())
+  const { listening, stopping, speaking, value: draftValue } = dictation
+  const needsText = (!!replyTo || !!comparison) && !draftValue.trim() && !!files.length
   const [scheduled, setScheduled] = useState<{ text: string; suggestion?: Suggestion }>()
   const photos =
     files.length &&
@@ -916,7 +897,7 @@ function ChatView({
   const listed = useMemo(() => __BRANDED__ && keyLines(text), [text])
   const crowded = !!typedSecret?.several && !(listed && state.vaultEnabled)
   const canSend =
-    text.length <= 16000 &&
+    draftValue.length <= 16000 &&
     !scheduled &&
     !crowded &&
     !pending &&
@@ -926,7 +907,7 @@ function ChatView({
     !missing &&
     !wrongRecipient &&
     !wrongModel &&
-    (!!text.trim() || !!files.length)
+    (!!draftValue.trim() || !!files.length)
   function quote(id: string, composing = false, range?: QuoteRange, answerRun?: string) {
     const source = byId.get(id)
     if (!source || !canReply(source))
@@ -989,14 +970,11 @@ function ChatView({
   const [jump, promptJump] = useState('')
   const [copyId, copied] = useState('')
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
-  const [listening, listen] = useState(false)
-  const [heard, hear] = useState('')
-  const [voicePrompt, askVoice] = useState(false)
   const unconfirmedSend =
     !waiting && !!draft?.outgoing && draft.outgoing.payload ===
     submission(thread.id, { text, files, replyTo, quoteRange, target, model, comparison }).key
   const canUseSkill =
-    !!state.skills && !locked && !listening && !voicePrompt && !openingDrafts && !unconfirmedSend
+    !!state.skills && !locked && !listening && !openingDrafts && !unconfirmedSend
   useEffect(() => {
     if (!canUseSkill || tool) return
     const keys = (e: KeyboardEvent) => {
@@ -1056,7 +1034,6 @@ function ChatView({
     photos &&
     imageProvider &&
     allowed.includes(imageProvider) &&
-    !voicePrompt &&
     !listening &&
     !wrongModel &&
     (!unconfirmedSend || !!imageRetry)
@@ -1070,7 +1047,6 @@ function ChatView({
     !comparison &&
     !pending &&
     !listening &&
-    !voicePrompt &&
     !unconfirmedSend &&
     !openingDrafts &&
     text.trim().length <= 4000
@@ -1088,12 +1064,12 @@ function ChatView({
   }
   const { read, player, supported, sample, stop: stopReading } = useReadAloud()
   useEffect(() => {
-    if (listening || voicePrompt || tool || mailId || slackId || canvasId) stopReading()
-  }, [listening, voicePrompt, tool, mailId, slackId, canvasId, stopReading])
+    if (listening || tool || mailId || slackId || canvasId) stopReading()
+  }, [listening, tool, mailId, slackId, canvasId, stopReading])
   const [appChoice, chooseApp] = useState<AppChoice>()
   const requestedBy = appChoice?.messageId ? byId.get(appChoice.messageId) : undefined
   const appTask = requestedBy && requests.get(requestedBy.runId)
-  const appsBusy = pending || openingDrafts || listening || voicePrompt || !!scheduled || unavailable
+  const appsBusy = pending || openingDrafts || listening || !!scheduled || unavailable
   const staleApp =
     appChoice?.messageId && (!canReply(requestedBy) || requestedBy?.appRequest !== appChoice.slug)
   const resumeTask =
@@ -1333,7 +1309,6 @@ function ChatView({
       dictating() ||
       tool ||
       listening ||
-      voicePrompt ||
       openQuestion ||
       !follow.current ||
       focus ||
@@ -1386,11 +1361,9 @@ function ChatView({
         ? '.compose-error[role="alert"]'
         : wrongRecipient || wrongModel || unavailable || needsText
           ? '.reply-missing'
-          : voicePrompt
-            ? '.voice-notice'
-            : comparison
-              ? '.cmp-draft'
-              : '.reply-draft',
+          : comparison
+            ? '.cmp-draft'
+            : '.reply-draft',
     )
     if (target) target.scrollIntoView({ block: 'nearest' })
   }, [
@@ -1399,7 +1372,6 @@ function ChatView({
     wrongModel,
     unavailable,
     needsText,
-    voicePrompt,
     comparison,
     replyTo,
     quoteRange,
@@ -1482,7 +1454,9 @@ function ChatView({
   })
   useLayoutEffect(() => {
     fitDraft()
-  }, [text])
+    const el = field.current
+    if (listening && el) el.scrollTop = el.scrollHeight
+  }, [draftValue, listening])
   // A reply row opens and closes with its whole layout in one frame.
   const replying = __BRANDED__ && !!replyTo
   useLayoutEffect(() => {
@@ -1614,114 +1588,10 @@ function ChatView({
     }
   }, [focus, focusReady])
   function dictate() {
-    askVoice(false)
-    if (!Recognition || document.hidden) return
-    const failure = 'Dictation unavailable. Check your microphone permission.'
-    if (recognizer.current) {
-      const current = recognizer.current
-      try {
-        current.stop()
-      } catch {
-        current.onerror()
-      }
-      return
-    }
-    const speech = createDictation()
-    if (!speech) return setError(failure)
-    recognizer.current = speech
-    speech.lang = navigator.language
-    speech.continuous = true
-    speech.interimResults = true
-    let committed = 0
-    let interim = ''
-    const append = (words: string) => {
-      if (!words) return
-      setText((current) => current + (current && !/\s$/.test(current) ? ' ' : '') + words)
-    }
-    speech.onend = () => {
-      if (recognizer.current !== speech) return
-      // Some speech services stop with a provisional last phrase. Keep it
-      // editable and never submit it on stop, cancellation or an error.
-      if (interim && !document.hidden) {
-        append(interim)
-        setError('Check the last words before sending. Dictation ended before they were confirmed.')
-      }
-      hear('')
-      listen(false)
-      recognizer.current = null
-    }
-    speech.onerror = () => {
-      if (recognizer.current !== speech) return
-      speech.onend()
-      setError(failure)
-      try {
-        speech.abort()
-      } catch {
-        /* Already closed. */
-      }
-    }
-    speech.onresult = (e) => {
-      if (recognizer.current !== speech || document.hidden) return
-      // Web Speech repeats the final prefix on every update. Consume each
-      // new final once, and replace the still-changing suffix in the preview.
-      const results = Array.from(e.results)
-      const phrase = (part: (typeof results)[number]) => part[0]?.transcript.trim() ?? ''
-      const start = committed
-      while (committed < results.length && results[committed].isFinal !== false) committed++
-      append(results.slice(start, committed).map(phrase).filter(Boolean).join(' '))
-      interim = results.slice(committed).map(phrase).filter(Boolean).join(' ')
-      hear(interim)
-    }
-    try {
-      setError('')
-      hear('')
-      listen(true)
-      speech.start()
-    } catch {
-      speech.onerror()
-    }
+    if (pending || openingDrafts || listening) return
+    stopReading()
+    dictation.start()
   }
-  // Revoke the take before aborting it. Some engines deliver a late result
-  // or call onend synchronously, including after another take has started.
-  useEffect(() => {
-    function release() {
-      const speech = recognizer.current
-      if (!speech) return
-      recognizer.current = null
-      try {
-        speech.abort()
-      } catch {
-        // A browser may already have closed the input.
-      }
-    }
-    function leave() {
-      if (!recognizer.current) return
-      release()
-      hear('')
-      listen(false)
-    }
-    const hidden = () => {
-      if (document.hidden) leave()
-    }
-    const dialog = (event: FocusEvent) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest('dialog[open],[role="dialog"],[role="alertdialog"]')
-      )
-        leave()
-    }
-    window.addEventListener('pagehide', leave)
-    window.addEventListener('rgos:window-hidden', leave)
-    document.addEventListener('visibilitychange', hidden)
-    document.addEventListener('focusin', dialog, true)
-    return () => {
-      window.removeEventListener('pagehide', leave)
-      window.removeEventListener('rgos:window-hidden', leave)
-      document.removeEventListener('visibilitychange', hidden)
-      document.removeEventListener('focusin', dialog, true)
-      release()
-    }
-  }, [])
   function closeDocument() {
     readDocuments(undefined)
     setTool(undefined)
@@ -1779,6 +1649,7 @@ function ChatView({
   // Treat an unqualified Stop as a local command only while work is running
   // here. Never redirect a reply, attachment, choice, targeted send or retry.
   const stopCommand =
+    !listening &&
     /^(?:stop|cancel)[.!]?$/i.test(text.trim()) &&
     !!currentTasks?.working.length &&
     !files.length &&
@@ -1798,7 +1669,7 @@ function ChatView({
       if (trigger?.isConnected) trigger.click()
     }, 60)
   }
-  const canAttach = !pending && files.length < maxFiles && !listening && !voicePrompt
+  const canAttach = !pending && files.length < maxFiles && !listening
   function pickFiles(accept = '', camera = false) {
     const input = uploader.current
     if (!input) return
@@ -1808,7 +1679,7 @@ function ChatView({
     input.click()
   }
   async function send(image?: ImageQuestion) {
-    if (listening || recognizer.current) return
+    if (listening) return
     if (stuck && !image) {
       if (text.trim()) setError('Your last message was not sent. Send it again or delete it first.')
       return
@@ -2120,7 +1991,7 @@ function ChatView({
     }
   }
   const again = useRef<{ payload: string; id: string } | undefined>(undefined)
-  const resendBusy = pending || !!resending || listening || voicePrompt || openingDrafts
+  const resendBusy = pending || !!resending || listening || openingDrafts
   function canSendAgain(runId: string) {
     const run = runs.get(runId)
     return (
@@ -2222,10 +2093,10 @@ function ChatView({
         <Search />
         Find in chat
       </Menu.Item>
-      <Menu.Item key="pages" disabled={listening || voicePrompt} onClick={() => setTool('pages')}>
+      <Menu.Item key="pages" disabled={listening} onClick={() => setTool('pages')}>
         <BookOpenText /> Private pages
       </Menu.Item>
-      <Menu.Item key="files" disabled={listening || voicePrompt} onClick={() => openFiles()}>
+      <Menu.Item key="files" disabled={listening} onClick={() => openFiles()}>
         <Files /> Chat files
       </Menu.Item>
       <Menu.Item disabled={!rows.length} onClick={() => download(thread, all, state.bots)}>
@@ -2238,21 +2109,21 @@ function ChatView({
       </Menu.Item>
       <Menu.Separator />
       <Menu.Item
-        disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+        disabled={pending || files.length >= maxFiles || listening}
         onClick={() => draw()}
       >
         <PencilLine />
         Draw
       </Menu.Item>
       <Menu.Item
-        disabled={pending || files.length >= maxFiles || listening || voicePrompt}
+        disabled={pending || files.length >= maxFiles || listening}
         onClick={() => setTool('record')}
       >
         <Mic />
         Record voice note
       </Menu.Item>
       {!thread.group && (
-        <Menu.Item key="voice" disabled={pending || listening || voicePrompt} onClick={() => setTool('voice')}>
+        <Menu.Item key="voice" disabled={pending || listening} onClick={() => setTool('voice')}>
           <Headphones />
           Voice mode
         </Menu.Item>
@@ -2269,7 +2140,6 @@ function ChatView({
           disabled={
             pending ||
             listening ||
-            voicePrompt ||
             !!comparison ||
             !!files.length ||
             !!replyTo ||
@@ -2296,7 +2166,7 @@ function ChatView({
       )}
       {!thread.group && (
         <Menu.Item
-          disabled={pending || listening || voicePrompt}
+          disabled={pending || listening}
           onClick={() => setTool('specialists')}
         >
           <UsersRound /> Ask specialists
@@ -2309,14 +2179,14 @@ function ChatView({
       )}
       <Menu.Item
         key={thread.group ? 'tasks' : 'team'}
-        disabled={pending || listening || voicePrompt}
+        disabled={pending || listening}
         onClick={() => setTool('tasks')}
       >
         <ListChecks />
         Team tasks
       </Menu.Item>
       <Menu.Item
-        disabled={pending || listening || voicePrompt}
+        disabled={pending || listening}
         onClick={() => {
           chooseTrace(undefined)
           setTool('memory')
@@ -2326,7 +2196,7 @@ function ChatView({
       </Menu.Item>
       {!thread.group && (
         <Menu.Item
-          disabled={pending || listening || voicePrompt}
+          disabled={pending || listening}
           onClick={() => {
             callFrom(undefined)
             setTool('calls')
@@ -2345,7 +2215,7 @@ function ChatView({
       </Menu.Item>
       {state.ownComputer?.linked && (
         <Menu.Item
-          disabled={pending || listening || voicePrompt || !!comparison || !!text.trim()}
+          disabled={pending || listening || !!comparison || !!text.trim()}
           onClick={() => {
             setText('Use Noka to ')
             requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
@@ -2404,7 +2274,7 @@ function ChatView({
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes('Files') || !e.currentTarget.contains(e.target as Node)) return
           e.preventDefault()
-          const enabled = !pending && !tool && !listening && !voicePrompt && !openQuestion
+          const enabled = !pending && !tool && !listening && !openQuestion
           e.dataTransfer.dropEffect = enabled ? 'copy' : 'none'
           setDragging(enabled)
         }}
@@ -2420,7 +2290,6 @@ function ChatView({
             pending ||
             tool ||
             listening ||
-            voicePrompt ||
             openQuestion ||
             !e.currentTarget.contains(e.target as Node)
           )
@@ -2461,7 +2330,6 @@ function ChatView({
                 !thread.group &&
                 !pending &&
                 !listening &&
-                !voicePrompt &&
                 !text &&
                 !files.length &&
                 !replyTo &&
@@ -2518,7 +2386,6 @@ function ChatView({
                 state.browserEnabled &&
                 !pending &&
                 !listening &&
-                !voicePrompt &&
                 !comparison &&
                 !files.length &&
                 !replyTo &&
@@ -2661,7 +2528,7 @@ function ChatView({
             question={requests.get(gallery)?.text || ''}
             close={() => reviewAnswers('')}
             canvas={
-              pending || listening || voicePrompt
+              pending || listening
                 ? undefined
                 : (id) => {
                     reviewAnswers('')
@@ -2785,8 +2652,7 @@ function ChatView({
                 !text &&
                 !replyTo &&
                 !comparison &&
-                !listening &&
-                !voicePrompt
+                !listening
                   ? insertExcerpt
                   : undefined
               }
@@ -2994,7 +2860,7 @@ function ChatView({
               className="icon frost quick-files"
               aria-label="Chat files"
               title="Chat files"
-              disabled={listening || voicePrompt}
+              disabled={listening}
               onClick={() => openFiles()}
             >
               <Files size={17} />
@@ -3415,12 +3281,12 @@ function ChatView({
                             <BotFiles
                               items={m.attachments}
                               csrf={state.csrf}
-                              open={listening || voicePrompt ? undefined : openFiles}
+                              open={listening ? undefined : openFiles}
                             />
                           ) : (
                             <SharedFiles
                               items={m.attachments}
-                              preview={listening || voicePrompt ? undefined : openFiles}
+                              preview={listening ? undefined : openFiles}
                             />
                           ))}
                         {!sent && !!waiting?.files?.length && (
@@ -3893,7 +3759,7 @@ function ChatView({
                     )}
                     {!pill && (!__BRANDED__ || !!m.botId || phoneSize.matches) && (
                       <Menu.Item
-                        disabled={!supported || !m.text || listening || voicePrompt}
+                        disabled={!supported || !m.text || listening}
                         onClick={() => read(m.text, undefined, m.botId ?? undefined)}
                       >
                         {__BRANDED__ ? <SpeakerMark /> : <Volume2 />}
@@ -3951,7 +3817,7 @@ function ChatView({
                     )}
                     {canReply(byId.get(m.id)) && (
                       <Menu.Item
-                        disabled={pending || listening || voicePrompt}
+                        disabled={pending || listening}
                         onClick={() => {
                           pick({
                             id: m.id,
@@ -3966,7 +3832,7 @@ function ChatView({
                       </Menu.Item>
                     )}
                     {!heldTools.current && m.status === 'done' && (
-                      <Menu.Item disabled={pending || listening || voicePrompt} onClick={() => reactTo(m.id)}>
+                      <Menu.Item disabled={pending || listening} onClick={() => reactTo(m.id)}>
                         <SmilePlus /> React
                       </Menu.Item>
                     )}
@@ -3982,7 +3848,7 @@ function ChatView({
                     </Menu.Item>
                     {!heldTools.current && m.botId && m.status === 'done' && m.text && supported && (
                       <Menu.Item
-                        disabled={listening || voicePrompt}
+                        disabled={listening}
                         onClick={() => read(m.text, undefined, m.botId ?? undefined)}
                       >
                         <Volume2 />
@@ -3991,7 +3857,7 @@ function ChatView({
                     )}
                     {m.status === 'done' && m.text.trim() && (
                       <Menu.Item
-                        disabled={pending || listening || voicePrompt}
+                        disabled={pending || listening}
                         onClick={() => editAnswer(m.id)}
                       >
                         <FilePenLine />
@@ -4013,12 +3879,12 @@ function ChatView({
                       </Menu.Item>
                     )}
                     {m.botId && canReply(m) && (
-                      <Menu.Item disabled={listening || voicePrompt} onClick={() => reviewSlack(m.id)}>
+                      <Menu.Item disabled={listening} onClick={() => reviewSlack(m.id)}>
                         <FilePenLine /> Draft for Slack
                       </Menu.Item>
                     )}
                     {mailEligible(m) && (
-                      <Menu.Item disabled={listening || voicePrompt} onClick={() => reviewMail(m.id)}>
+                      <Menu.Item disabled={listening} onClick={() => reviewMail(m.id)}>
                         <Mail />
                         {m.draftState ? 'Gmail draft receipt' : 'Create Gmail draft'}
                       </Menu.Item>
@@ -4106,7 +3972,7 @@ function ChatView({
             ref={holder}
             find={(id) => byId.get(id)}
             busy={pending}
-            speaks={supported && !listening && !voicePrompt}
+            speaks={supported && !listening}
             focus={() => field.current?.focus({ preventScroll: true })}
             reply={changeReply}
             unread={() => markThreadUnread(thread.id)}
@@ -4163,7 +4029,6 @@ function ChatView({
             {watch &&
               !tool &&
               !pending &&
-              !voicePrompt &&
               !listening &&
               !thread.group &&
               text.trim().length >= 5 && (
@@ -4181,7 +4046,7 @@ function ChatView({
               <button
                 className="rg-reminder"
                 type="button"
-                disabled={pending || listening || voicePrompt}
+                disabled={pending || listening}
                 onClick={() => setQuestionId(reminder.id)}
               >
                 <span>Still needs an answer</span>
@@ -4262,7 +4127,7 @@ function ChatView({
             <DraftNotice
               book={drafts}
               thread={thread}
-              occupied={!!text || !!files.length || !!missing || !!replyTo || pending || listening || voicePrompt}
+              occupied={!!text || !!files.length || !!missing || !!replyTo || pending || listening}
               apply={(saved, quiet) => {
                 // A message short of a file can't go as it is. It goes back in the box.
                 if (saved.missing && saved.next !== undefined) {
@@ -4278,28 +4143,10 @@ function ChatView({
               }}
             />
             {player}
-            {text.length > 16000 && (
+            {draftValue.length > 16000 && (
               <p className="compose-error" role="alert">
                 Shorten this message to 16,000 characters before sending or saving the draft.
               </p>
-            )}
-            {listening && (
-              <div className="voice-notice listening-now" role="status">
-                <Mic size={16} />
-                <span>{heard ? '“' + heard.slice(-120) + '”' : 'Listening… speak now'}</span>
-              </div>
-            )}
-            {voicePrompt && (
-              <div className="voice-notice">
-                <Mic size={17} />
-                <span>Use browser dictation? Audio may be processed by your browser’s speech service.</span>
-                <button className="pill primary" onClick={dictate}>
-                  Start
-                </button>
-                <button className="icon" aria-label="Cancel" onClick={() => askVoice(false)}>
-                  <X size={16} />
-                </button>
-              </div>
             )}
             <input
               hidden
@@ -4341,7 +4188,7 @@ function ChatView({
                       }
                 }
                 reviewBatch={
-                  listening || voicePrompt || openingDrafts || unconfirmedSend
+                  listening || openingDrafts || unconfirmedSend
                     ? undefined
                     : () => {
                         readDocuments(files.map(({ file }) => file).filter((f) => f.size <= smallFile))
@@ -4525,10 +4372,12 @@ function ChatView({
           {__BRANDED__ && boxed && !box && <VaultReceipt label={boxed} close={() => closeBox()} />}
           <form
             className="composer"
+            data-dictating={listening ? '' : undefined}
             data-replying={replying ? '' : undefined}
             onSubmit={(e) => {
               e.preventDefault()
-              void send()
+              if (listening) dictation.stop(true)
+              else void send()
             }}
           >
             {__BRANDED__ && replyTo && (
@@ -4583,7 +4432,7 @@ function ChatView({
               </Menu.Item>
               {__BRANDED__ && phoneSize.matches && <Menu.Separator />}
               <Menu.Item
-                disabled={pending || listening || voicePrompt || !!comparison || !rows.some(canReply)}
+                disabled={pending || listening || !!comparison || !rows.some(canReply)}
                 onClick={() => {
                   searchPoints('')
                   setTool('point')
@@ -4606,7 +4455,7 @@ function ChatView({
               {__BRANDED__ && !phoneSize.matches && (state.vaultEnabled || thread.group) && <Menu.Separator />}
               {__BRANDED__ && state.vaultEnabled && (
                 <Menu.Item
-                  disabled={pending || listening || voicePrompt}
+                  disabled={pending || listening}
                   onClick={() => {
                     showBoxed('')
                     openBox({ key: Date.now() })
@@ -4631,12 +4480,12 @@ function ChatView({
               ref={field}
               spellCheck={prefs.spellcheck}
               rows={1}
-              value={text}
-              // iOS closes the keyboard when a field turns read-only.
-              readOnly={locked && !__BRANDED__}
-              aria-readonly={locked}
+              value={draftValue}
+              // Keep the keyboard out of the live transcript. Stop restores editing.
+              readOnly={listening || (locked && !__BRANDED__)}
+              aria-readonly={locked || listening}
               onBeforeInput={(e) => {
-                if (locked) e.preventDefault()
+                if (locked || listening) e.preventDefault()
               }}
               maxLength={16000}
               placeholder={
@@ -4648,6 +4497,7 @@ function ChatView({
               }
               aria-label="Message"
               onPaste={(e) => {
+                if (listening) return e.preventDefault()
                 const pasted = e.clipboardData.getData('text/plain')
                 if (__BRANDED__) {
                   const { selectionStart, selectionEnd } = e.currentTarget
@@ -4680,7 +4530,7 @@ function ChatView({
               }}
               onChange={(e) => {
                 // Dictation and Backspace get past onBeforeInput while it sends.
-                if (__BRANDED__ && locked) return
+                if (listening || (__BRANDED__ && locked)) return
                 receipt('')
                 if (__BRANDED__) {
                   showBoxed('')
@@ -4712,7 +4562,7 @@ function ChatView({
                 }
               }}
             />
-            {thread.group && (
+            {thread.group && !listening && (
               <Popup
                 label="Reply to"
                 align={__BRANDED__ && !target ? 'start' : 'end'}
@@ -4844,29 +4694,33 @@ function ChatView({
                 Connect subscriptions
               </Menu.Item>
             </Popup>
-            {__BRANDED__ && Recognition && !pending && !listening && (!thread.group || !!text.trim() || !!files.length) && (
-              <button
-                type="button"
-                className="compose-circle note-button"
-                aria-label="Dictate message"
-                title="Dictate message"
-                onClick={() => askVoice(!voicePrompt)}
-              >
-                <Mic size={16} />
-              </button>
+            {listening && (
+              <DictationControl stopping={stopping} speaking={speaking} stop={() => dictation.stop()} />
             )}
-            {!(__BRANDED__ && Recognition) && !pending && !listening && !voicePrompt && files.length < maxFiles && (
-              <button
-                type="button"
-                className="compose-circle note-button"
-                aria-label="Record voice message"
-                title="Record voice message"
-                onClick={() => setTool('record')}
-              >
-                <Mic size={19} />
-              </button>
+            {!pending && !listening && (!__BRANDED__ || !thread.group || !!text.trim() || !!files.length) && (
+              __BRANDED__ && Recognition ? (
+                <button
+                  className="compose-circle note-button"
+                  type="button"
+                  aria-label="Dictate message"
+                  title="Dictate message"
+                  onClick={dictate}
+                >
+                  <Mic size={16} />
+                </button>
+              ) : files.length < maxFiles && (
+                <button
+                  type="button"
+                  className="compose-circle note-button"
+                  aria-label="Record voice message"
+                  title="Record voice message"
+                  onClick={() => setTool('record')}
+                >
+                  <Mic size={19} />
+                </button>
+              )
             )}
-            {!__BRANDED__ && !thread.group && !listening && !voicePrompt && !pending && (
+            {!__BRANDED__ && !thread.group && !listening && !pending && (
               <button
                 type="button"
                 className="compose-circle call-button"
@@ -4882,7 +4736,6 @@ function ChatView({
                 key="talk"
                 className={'compose-circle voice' + (thread.group ? ' group-mic' : '')}
                 type="button"
-                disabled={voicePrompt && !thread.group}
                 aria-label={
                   !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
                 }
@@ -4890,7 +4743,7 @@ function ChatView({
                   !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
                 }
                 onClick={() =>
-                  !thread.group ? setTool('call') : Recognition ? askVoice(!voicePrompt) : setTool('record')
+                  !thread.group ? setTool('call') : Recognition ? dictate() : setTool('record')
                 }
               >
                 {thread.group ? (
@@ -4902,20 +4755,16 @@ function ChatView({
                   </>
                 )}
               </button>
-            ) : (Recognition && !text.trim() && !files.length && !pending) || listening ? (
+            ) : Recognition && !text.trim() && !files.length && !pending && !listening ? (
               <button
                 key="dictate"
-                className={'compose-circle voice' + (listening ? ' recording' : '')}
+                className="compose-circle voice"
                 type="button"
-                aria-label={listening ? 'Stop dictation' : 'Dictate message'}
+                aria-label="Dictate message"
                 title="Dictate message"
-                onClick={() => (listening ? dictate() : askVoice(!voicePrompt))}
+                onClick={dictate}
               >
-                {listening ? (
-                  <Square size={13} fill="currentColor" />
-                ) : (
-                  <AudioLines size={19} strokeWidth={2.6} />
-                )}
+                <AudioLines size={19} strokeWidth={2.6} />
               </button>
             ) : (
               <button
@@ -4926,7 +4775,7 @@ function ChatView({
                 onMouseDown={(e) => {
                   if (__BRANDED__) e.preventDefault()
                 }}
-                disabled={!canSend && !(stuck && !!text.trim())}
+                disabled={stopping || (!canSend && !(stuck && !!text.trim())) || (listening && !draftValue.trim())}
                 aria-label={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : 'Send'}
                 title={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : undefined}
               >
@@ -4984,7 +4833,7 @@ function ChatView({
             sample={{
               ...sample,
               disabled:
-                sample.disabled || listening || voicePrompt || !!tool || !!mailId || !!slackId || !!canvasId,
+                sample.disabled || listening || !!tool || !!mailId || !!slackId || !!canvasId,
             }}
             key={thread.id}
             thread={thread}
@@ -5000,12 +4849,12 @@ function ChatView({
             select={select}
             activity={(id) => inspect({ id })}
             routines={routines}
-            files={listening || voicePrompt ? undefined : openFiles}
-            canvas={pending || listening || voicePrompt ? undefined : editAnswer}
+            files={listening ? undefined : openFiles}
+            canvas={pending || listening ? undefined : editAnswer}
             canvases={canvases}
             tools={__BRANDED__ ? tools : undefined}
             meeting={
-              thread.group || pending || listening || voicePrompt
+              thread.group || pending || listening
                 ? undefined
                 : () => {
                     callFrom('meeting')

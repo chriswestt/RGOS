@@ -93,7 +93,7 @@ button.working.live-task {
   .send-area .composer .note-button {
     margin-left: auto;
   }
-  .send-area .composer:not(:has(.note-button)) :is(.voice, .send) {
+  .send-area .composer:not([data-dictating], :has(.note-button)) :is(.voice, .send) {
     margin-left: auto;
   }
   .send-area .composer .compose-circle {

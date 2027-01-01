@@ -43,22 +43,3 @@
   font-family: ui-monospace, monospace;
   letter-spacing: 0.08em;
 }
-.listening-now svg {
-  color: light-dark(#147646, #54d597);
-  animation: listening-pulse 1.2s ease-in-out infinite;
-}
-.listening-now span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-@keyframes listening-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .listening-now svg {
-    animation: none;
-  }
-}

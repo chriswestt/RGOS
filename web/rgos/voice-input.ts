@@ -3,6 +3,8 @@ export type Recognizer = {
   continuous: boolean
   interimResults: boolean
   onstart: (() => void) | null
+  onspeechstart?: () => void
+  onspeechend?: () => void
   onresult: ((event: { results: SpeechRecognitionResultList }) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null

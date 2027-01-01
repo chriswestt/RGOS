@@ -83,7 +83,7 @@ function sheet(cmdEnter: boolean): [string, Row[]][][] {
           { name: 'Focus chat', keys: [mod, 'L'], hint: 'message box' },
           { name: 'Find in chat', keys: [mod, 'F'] },
           { name: 'Mark as unread / read', keys: [shift, mod, 'U'] },
-          { name: 'Dictate', keys: [mod, 'D'], hint: 'then press Start', when: 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window },
+          { name: 'Dictate', keys: [mod, 'D'], hint: 'start or stop', when: 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window },
           { name: 'All message actions', keys: [alt, 'Right-click'], hint: 'on a message' },
         ],
       ],

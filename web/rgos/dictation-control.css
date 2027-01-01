@@ -1,0 +1,120 @@
+.dictation-control {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  width: 94px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--hover), var(--edge));
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.dictation-control:enabled:hover {
+  background: var(--edge);
+}
+.dictation-control::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.dictation-control::after {
+  content: '';
+  position: absolute;
+  inset: -2px 0;
+}
+.dictation-control span {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+}
+.dictation-control i {
+  width: 2px;
+  height: 3px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.dictation-control[data-speaking='true'] i:nth-child(even) {
+  height: 10px;
+}
+.dictation-control[data-speaking='true'] i:nth-child(3) {
+  height: 14px;
+}
+.dictation-control[data-speaking='true'] span {
+  color: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-control[data-speaking='true'] i {
+    animation: dictation-tick 420ms ease-in-out infinite alternate;
+  }
+  .dictation-control i:nth-child(2) {
+    animation-delay: -240ms;
+  }
+  .dictation-control[data-speaking='true'] i:nth-child(3) {
+    animation-delay: -540ms;
+  }
+  .dictation-control i:nth-child(4) {
+    animation-delay: -100ms;
+  }
+  .dictation-control i:nth-child(5) {
+    animation-delay: -360ms;
+  }
+}
+@keyframes dictation-tick {
+  from {
+    transform: scaleY(0.45);
+  }
+  to {
+    transform: scaleY(1.25);
+  }
+}
+@media (max-width: 699px) {
+  .dictation-control {
+    height: 34px;
+  }
+  .dictation-control::after {
+    inset: -5px 0;
+  }
+}
+
+/* Give the live transcript the room normally used by the model selector. */
+:root .composer[data-dictating] .select-model {
+  display: none;
+}
+:root .composer[data-dictating] .dictation-control {
+  margin-left: auto;
+}
+:root .send-area .composer[data-dictating] .send {
+  background: var(--text);
+  color: var(--bg);
+}
+@media (max-width: 699px) {
+  :root .send-area .composer[data-dictating] {
+    padding-right: 8px;
+  }
+  :root .send-area .composer[data-dictating]::before {
+    right: 0;
+  }
+  :root .send-area .composer[data-dictating] .dictation-control {
+    margin: 0 6px 8px auto;
+  }
+  :root .send-area .composer[data-dictating] .send {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 8px;
+  }
+  :root .send-area .composer[data-dictating] .send::after {
+    content: '';
+    position: absolute;
+    inset: -5px -4px;
+  }
+}

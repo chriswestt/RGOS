@@ -178,7 +178,6 @@ svg.lucide {
 .ops,
 .handoff,
 .compose-error,
-.voice-notice,
 .update,
 .connection,
 .jump,
@@ -1473,11 +1472,6 @@ article .message-controls:is(:hover, :has(:focus-visible), :has([data-popup-open
     0 0 0 2px var(--bg),
     0 0 0 3px var(--sender-focus);
 }
-.composer .voice.recording {
-  background: #d32c32;
-  color: white;
-}
-.voice-notice,
 .compose-error {
   margin: 0 auto 8px;
   padding: 8px 12px;

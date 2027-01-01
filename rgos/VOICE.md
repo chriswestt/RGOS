@@ -25,7 +25,11 @@ Voice calls use the bot’s allowed subscriptions, fallback order and eligible c
 
 ## Dictate a message
 
-With the composer empty, choose **Dictate message** and then **Start**. Stop dictation before attaching a file, recording a screen or opening Studio. Opening a dialog or leaving the page ends listening. RGOS ignores late speech results from the interrupted take. Review the draft before sending it. Your browser may send audio to its recognition service.
+Tap the microphone beside the message box, or press **⌘D** on Mac. Your device may ask for microphone and speech permissions. The timer shows how long you’ve been dictating. Words appear after any text in the box and can change as the speech service refines them.
+
+Tap the square to stop and edit. Tap **Send** while speaking to finish dictation and send once the final words arrive. If recognition fails or leaves unconfirmed words, RGOS keeps the draft for review. Leaving the chat or opening a dialog stops listening and cancels a pending send. Late results are ignored.
+
+Dictation uses the device’s browser speech service, which may process audio remotely. On devices without speech recognition, use keyboard dictation for text. The microphone there records a voice note.
 
 ## Choose a recording microphone
 
@@ -33,7 +37,7 @@ In a supported browser, go to **Settings → General → Recording microphone �
 
 ## Send a voice note
 
-Choose the microphone button or **Chat tools → Record voice note**. If your browser offers **Live transcript**, enable it before recording to draft words as you speak. It is off by default. The browser may send audio to its speech service when enabled.
+Choose **Chat tools → Record voice note**. If your browser offers **Live transcript**, enable it before recording to draft words as you speak. It is off by default. The browser may send audio to its speech service when enabled.
 
 1. Choose **Start recording**. Pause and resume as needed. Stopping or leaving the screen finishes the take. Record up to five minutes and 25 MiB.
 2. Listen, edit the optional transcript or choose **Retake**. If transcription is unavailable or stops early, add the words yourself.
