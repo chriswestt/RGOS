@@ -286,7 +286,13 @@ test('closed read-only databases without WAL sidecars retain retired-context exc
   } finally {
     chmodSync(directory, 0o700)
   }
-  assert.deepEqual(readdirSync(directory).sort(), ['attachments', 'chat.sqlite', 'tasks.sqlite'])
+  // Big uploads keep their unfinished parts in a folder of their own.
+  assert.deepEqual(
+    readdirSync(directory)
+      .filter((name) => name !== 'uploads')
+      .sort(),
+    ['attachments', 'chat.sqlite', 'tasks.sqlite'],
+  )
   assert.deepEqual(readFileSync(chat(directory)), before)
   for (const marker of ['retired-scope', 'old-source', 'retired-destination', 'team_deliveries'])
     assert(!readFileSync(chat(dest)).includes(marker))
@@ -303,7 +309,7 @@ test('the hosted read-only backup mount can read both active WAL files', async (
   const { directory, app, work } = worker(t)
   await app.action(profile)
   await work.action({ ...task(), scope: work.status().scope })
-  const files = readdirSync(directory).filter((name) => name !== 'attachments')
+  const files = readdirSync(directory).filter((name) => !['attachments', 'uploads'].includes(name))
   assert(files.includes('chat.sqlite-wal') && files.includes('tasks.sqlite-wal'))
   try {
     for (const file of files) chmodSync(join(directory, file), 0o400)

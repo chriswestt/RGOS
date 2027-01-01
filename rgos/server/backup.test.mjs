@@ -269,6 +269,12 @@ test('big files stay out of the backup, are counted, and show as not available a
     sent.attachments.map((a) => a.id),
     ids,
   )
+  // The client gets the same stub as for a deleted file, for the big ones and
+  // the one he deleted. The file that travelled keeps its type.
+  assert.deepEqual(
+    sent.attachments.map((a) => a.type === 'application/x-rgos-deleted'),
+    [false, true, true, true],
+  )
   const req = { headers: {}, url: '/api/attachments/' + ids[1] }
   await assert.rejects(copy.attachments.serve(ids[1], req, {}, () => true))
   // The restored copy backs up again, with nothing left to leave out.

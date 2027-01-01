@@ -305,7 +305,6 @@ function clean(path, expected) {
 function holdWork(db) {
   db.exec(`BEGIN IMMEDIATE;
     DROP TABLE IF EXISTS uploads;
-    DROP TABLE IF EXISTS backup_absent;
     UPDATE routines SET paused=1,nextAt=NULL,revision=revision+1 WHERE paused<>1 OR nextAt IS NOT NULL;
     UPDATE routine_history SET reason='missed' WHERE reason IS NULL
       AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.requestId=routine_history.requestId);
@@ -326,6 +325,13 @@ function holdWork(db) {
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='postiz_plans'").get())
     db.exec(`UPDATE postiz_plans SET status='unknown' WHERE status='running';
       UPDATE postiz_plans SET status='dismissed' WHERE status='ready'`)
+  // A file the archive did not carry shows as not available, the same way as
+  // one he deleted (DELETED_TYPE in attachments.mjs), and takes no room.
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_absent'").get())
+    db.exec(`BEGIN IMMEDIATE;
+      UPDATE attachments SET type='application/x-rgos-deleted' WHERE id IN (SELECT id FROM backup_absent);
+      DROP TABLE backup_absent;
+      COMMIT;`)
   // A restored copy never runs an approval a second time, and no approval
   // given before the backup still opens a key.
   const has = (name) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)
