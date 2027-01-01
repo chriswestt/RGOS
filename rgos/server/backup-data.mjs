@@ -86,6 +86,7 @@ const avatarTables = { bot_initials: 'botId letters', avatar_reviews: 'messageId
 // Backups made before bots had tools have none of these.
 const agentTables = {
   agent_actions: 'messageId seq tool kind summary ok',
+  agent_update_times: 'messageId seq sentAt',
   agent_approvals: 'messageId summary details keys exec status result',
   agent_grants: 'requestId botId keys summary',
   agent_settings: 'name value',

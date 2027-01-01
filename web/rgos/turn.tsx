@@ -68,6 +68,20 @@ function Day({ label, at }: { label: string; at: number }) {
     </div>
   )
 }
+export function WorkUpdate({ message, day, cont }: { message: Message; day?: string; cont: boolean }) {
+  return (
+    <div className={cont ? 'turn continuation' : 'turn'}>
+      {day && <Day label={day} at={message.createdAt} />}
+      <article className="theirs work-update" title={clock(message.createdAt)}>
+        <div className="bubble">
+          <div className="msg">
+            <Answer text={message.text} sender={message.botId ?? undefined} />
+          </div>
+        </div>
+      </article>
+    </div>
+  )
+}
 // Where a message sits against the one above it.
 export function spacing(message: { createdAt: number; answeredAt?: number; botId: string | null }, before?: Message) {
   const at = message.answeredAt ?? message.createdAt
@@ -340,16 +354,6 @@ export const Turn = memo(function Turn({
           )}
         </div>
       )}
-      {!own &&
-        m.updates?.map((text, i) => (
-          <div className="theirs work-update" key={i}>
-            <div className="bubble">
-              <div className="msg">
-                <Answer text={text} sender={m.botId ?? undefined} />
-              </div>
-            </div>
-          </div>
-        ))}
       <article
         className={
           own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'

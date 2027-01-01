@@ -524,11 +524,15 @@ test('a bot writes to the owner while it works, apart from its steps and its ans
       return 'Fixed both.'
     })
   }
+  const started = Date.now()
   const runId = await f.send('Fix the two links, and have Bea check them.')
   const reply = async () => (await f.messages(runId)).find((m) => m.botId === f.botId && !m.handoffTo)
   for (let i = 0; i < 400 && (await reply()).updates?.length !== 2; i++) await settle()
   // The owner sees them before the answer exists.
   assert.equal((await reply()).status, 'working')
+  const times = (await reply()).updateTimes
+  assert.equal(times.length, 2)
+  assert.ok(started <= times[0] && times[0] <= times[1] && times[1] <= Date.now())
   assert.deepEqual((await reply()).updates, ['On it, checking now.', 'Found it. Fixing the second one.'])
   release()
   await f.finished(runId)
@@ -536,6 +540,7 @@ test('a bot writes to the owner while it works, apart from its steps and its ans
   assert.deepEqual(heard, [true, false, false])
   assert.equal(done.text, 'Fixed both.')
   assert.equal(done.updates.length, 2)
+  assert.deepEqual(done.updateTimes, times)
   // Each step counts once, and a message is not a step.
   assert.deepEqual(done.actions.filter((a) => a.ok).map((a) => a.tool), ['computer_run', 'ask_teammate'])
   assert.doesNotMatch(JSON.stringify(await f.messages()), /sk_live/)

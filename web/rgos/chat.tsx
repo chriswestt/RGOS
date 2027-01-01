@@ -101,6 +101,7 @@ import {
   repliable,
   spacing,
   Turn,
+  WorkUpdate,
   type TurnHandlers,
 } from './turn'
 import type { DraftBook } from './draft-book'
@@ -423,20 +424,39 @@ export function Chat({
     if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
   }, [files, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
-  const { rows, typing, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
+  const { rows, timeline, typing, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
     const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
     const messages = state.messages.filter((m) => m.threadId === thread.id)
     // A pending reply is a presence indicator, not a slot between messages.
     // The task picker still lists every request, including queued follow-ups.
     const indicators = new Map<string, Message>()
-    const rows: Message[] = []
+    // Progress replies stay where they arrived, even when the pending turn
+    // moves or finishes. Older hosts saved their sequence but no send time.
+    const timeline: (Message & { update?: true })[] = []
     for (const m of messages) {
+      if (m.botId) {
+        m.updates?.forEach((text, i) => {
+          timeline.push({
+            update: true,
+            id: m.id + ':update:' + i,
+            createdAt: m.updateTimes?.[i] ?? m.createdAt,
+            botId: m.botId,
+            threadId: m.threadId,
+            runId: m.runId,
+            status: 'done',
+            provider: null,
+            text,
+          })
+        })
+      }
       if (m.botId && m.status === 'working' && m.progress?.phase !== 'computer') {
         const current = indicators.get(m.botId)
         if (!current || (current.queued && !m.queued)) indicators.set(m.botId, m)
-      } else rows.push(m)
+      } else timeline.push(m)
     }
-    rows.sort((a, b) => (a.answeredAt ?? a.createdAt) - (b.answeredAt ?? b.createdAt))
+    timeline.sort((a, b) => (a.answeredAt ?? a.createdAt) - (b.answeredAt ?? b.createdAt))
+    // Only real message IDs can be selected, quoted or sent to the server.
+    const rows = timeline.filter((m) => !m.update)
     const typing = [...indicators.values()]
     const byId = new Map(messages.map((m) => [m.id, m]))
     const runIds = new Set(messages.map((m) => m.runId))
@@ -455,7 +475,7 @@ export function Chat({
         .map((m) => [m.runId, m.id]),
     )
     const runs = new Map(state.runs.map((r) => [r.id, r]))
-    return { rows, typing, byId, related, lastInRun, failedTurn, runs, requests }
+    return { rows, timeline, typing, byId, related, lastInRun, failedTurn, runs, requests }
   }, [state.messages, state.runs, thread.id])
   // Mount a small window around the selected message. Search and export still
   // have the complete transcript. Keep the reader's place when prepending.
@@ -464,10 +484,10 @@ export function Chat({
   const [page, showPage] = useState<{ focus?: MessageFocus; first: number; end?: number }>()
   const anchor = useRef<{ row: Element; top: number } | undefined>(undefined)
   const range = page?.focus === focus ? page : undefined
-  const targetIndex = focus && !range ? rows.findIndex((row) => row.id === focus.id) : -1
-  const end = Math.min(rows.length, range?.end ?? (targetIndex >= 0 ? targetIndex + batch / 2 : rows.length))
+  const targetIndex = focus && !range ? timeline.findIndex((row) => row.id === focus.id) : -1
+  const end = Math.min(timeline.length, range?.end ?? (targetIndex >= 0 ? targetIndex + batch / 2 : timeline.length))
   const first = Math.max(0, Math.min(end - batch, range?.first ?? end - batch))
-  const visibleRows = useMemo(() => rows.slice(first, end), [rows, first, end])
+  const visibleRows = useMemo(() => timeline.slice(first, end), [timeline, first, end])
   const today = new Date().toDateString()
   // Day labels follow the calendar, so work them out again after midnight.
   const turns = useMemo(
@@ -479,7 +499,7 @@ export function Chat({
   function earlier() {
     const row = list.current?.querySelector('.turn')
     if (row) anchor.current = { row, top: row.getBoundingClientRect().top }
-    showPage({ focus, first: Math.max(0, first - batch), end: end === rows.length ? undefined : end })
+    showPage({ focus, first: Math.max(0, first - batch), end: end === timeline.length ? undefined : end })
   }
   useLayoutEffect(() => {
     const point = anchor.current
@@ -817,11 +837,11 @@ export function Chat({
     follow.current = true
     promptJump('')
   }
-  const atLatest = useEffectEvent(() => end === rows.length)
+  const atLatest = useEffectEvent(() => end === timeline.length)
   const followSizeChange = useEffectEvent(() => {
     // Decoding media, loading fonts and resizing the composer can all move
     // the last line. Keep following only if the reader was already there.
-    if (!focus && follow.current && end === rows.length) bottom()
+    if (!focus && follow.current && end === timeline.length) bottom()
   })
   const fitDraft = useEffectEvent(() => {
     const el = field.current
@@ -874,7 +894,7 @@ export function Chat({
       follow.current = false
     if (atLatest() && follow.current) bottom()
     else promptJump('New messages')
-  }, [latest?.id, latest?.text, latest?.botId, rows.length])
+  }, [latest?.id, latest?.text, latest?.botId, timeline.length])
   // A message that was just sent is always brought into view.
   const newest = leaving.at(-1)?.key
   useLayoutEffect(() => {
@@ -1367,6 +1387,7 @@ export function Chat({
   })
 
   function renderTurn({ m, before, day, cont }: (typeof turns)[number]) {
+    if (m.update) return <WorkUpdate key={m.id} message={m} day={day} cont={cont} />
     const run = runs.get(m.runId)
     const last = lastInRun.get(m.runId) === m.id
     const selected = focus?.id === m.id
@@ -2203,11 +2224,11 @@ export function Chat({
             // attachment has enlarged the transcript, before the resize observer.
             // A reader scrolling up moves away from the previous offset.
             const distance = el.scrollHeight - el.clientHeight - el.scrollTop
-            if (!focus && follow.current && end === rows.length && distance > 1 && !movedUp(el)) {
+            if (!focus && follow.current && end === timeline.length && distance > 1 && !movedUp(el)) {
               bottom()
               return
             }
-            follow.current = end === rows.length && distance <= 1
+            follow.current = end === timeline.length && distance <= 1
             if (follow.current) {
               lastBottom.current = el.scrollTop
               lastHeight.current = el.scrollHeight
@@ -2247,17 +2268,17 @@ export function Chat({
                 </button>
               )}
               {turns.map(renderTurn)}
-              {end < rows.length && (
+              {end < timeline.length && (
                 <button
                   className="pill history-page"
                   onClick={() =>
-                    showPage({ focus, first, end: end + batch >= rows.length ? undefined : end + batch })
+                    showPage({ focus, first, end: end + batch >= timeline.length ? undefined : end + batch })
                   }
                 >
                   Later messages
                 </button>
               )}
-              {end === rows.length &&
+              {end === timeline.length &&
                 leaving.map((row, i) => (
                   <OutboundTurn
                     key={row.key}
@@ -2275,7 +2296,7 @@ export function Chat({
                     edit={() => editUnsent(row.key)}
                   />
                 ))}
-              {end === rows.length &&
+              {end === timeline.length &&
                 typing.map((m) => renderTurn({ m, before: latest, day: undefined, cont: false }))}
             </div>
           )}

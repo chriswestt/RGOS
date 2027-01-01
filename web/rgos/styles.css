@@ -1156,13 +1156,6 @@ article.mine {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.work-update {
-  display: flex;
-  margin-bottom: 4px;
-}
-.work-update + article .bubble {
-  border-top-left-radius: 6px;
-}
 .teammate-message summary {
   width: fit-content;
   max-width: 100%;

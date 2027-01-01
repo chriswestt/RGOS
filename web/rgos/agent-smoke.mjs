@@ -188,10 +188,10 @@ try {
     await expect(list).toBeHidden()
   }
   // What the bot wrote while it worked comes first, each in its own bubble.
-  const said = page.locator('.turn', { has: answer }).locator('.work-update .bubble')
-  // One is there while the bot is still typing, too.
-  await expect(page.locator('.turn', { has: page.locator('.live-task') }).locator('.work-update')).toHaveText('On it, reading the news sites now.')
+  const said = mine.locator('.work-update .bubble').filter({ hasNotText: 'reading the news sites' })
   await expect(said).toHaveText(work.updates)
+  await expect(mine.locator('.work-update').last()).toHaveText('On it, reading the news sites now.')
+  await expect(mine.locator('.turn:has(.live-task) .work-update')).toHaveCount(0)
   const top = async (l) => (await l.boundingBox()).y
   assert.ok((await top(said.first())) < (await top(said.last())) && (await top(said.last())) < (await top(answer)))
   if (process.env.RGOS_SCREENSHOTS) await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/updates.png', animations: 'disabled' })

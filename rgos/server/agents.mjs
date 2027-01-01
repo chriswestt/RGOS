@@ -86,6 +86,10 @@ export function createAgents({
       messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       seq INTEGER NOT NULL, tool TEXT NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, ok INTEGER NOT NULL,
       PRIMARY KEY (messageId, seq)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS agent_update_times (
+      messageId TEXT NOT NULL, seq INTEGER NOT NULL, sentAt INTEGER NOT NULL,
+      PRIMARY KEY (messageId, seq),
+      FOREIGN KEY (messageId, seq) REFERENCES agent_actions(messageId, seq) ON DELETE CASCADE) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS agent_approvals (
       messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
       summary TEXT NOT NULL, details TEXT NOT NULL, keys TEXT NOT NULL, exec TEXT, status TEXT NOT NULL, result TEXT);
@@ -219,7 +223,13 @@ export function createAgents({
     if (sent.length >= maxUpdates) return 'That is enough updates for one job. Finish it and answer.'
     if (sent.some((row) => row.summary === text)) return repeated
     const seq = one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM agent_actions WHERE messageId=?', ctx.job.messageId).n
-    write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", ctx.job.messageId, seq, text)
+    const save = () => {
+      write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", ctx.job.messageId, seq, text)
+      write('INSERT INTO agent_update_times VALUES (?,?,?)', ctx.job.messageId, seq, Date.now())
+    }
+    // A reply converted into a progress update already has a transaction.
+    if (db.isTransaction) save()
+    else transaction(save)
     notify({ type: 'progress', runId: ctx.job.runId, threadId: ctx.job.threadId })
   }
 
@@ -922,7 +932,9 @@ export function createAgents({
       const list = JSON.stringify(ids)
       const actions = new Map()
       for (const row of many(
-        'SELECT messageId,tool,kind,summary,ok FROM agent_actions WHERE messageId IN (SELECT value FROM json_each(?)) ORDER BY messageId,seq',
+        `SELECT messageId,tool,kind,summary,ok,sentAt FROM agent_actions
+         LEFT JOIN agent_update_times USING (messageId,seq)
+         WHERE messageId IN (SELECT value FROM json_each(?)) ORDER BY messageId,seq`,
         list,
       )) {
         if (!actions.has(row.messageId)) actions.set(row.messageId, [])
@@ -938,7 +950,7 @@ export function createAgents({
       for (const [id, rows] of actions) {
         const said = rows.filter((row) => row.tool === 'update')
         if (!said.length) continue
-        updates.set(id, said.map((row) => row.summary))
+        updates.set(id, said)
         actions.set(id, rows.filter((row) => row.tool !== 'update'))
       }
       if (!actions.size && !approvals.size) return snapshot
@@ -953,7 +965,10 @@ export function createAgents({
           const keys = card ? names(parsed(card.keys, [])) : []
           return {
             ...m,
-            ...(said && { updates: said }),
+            ...(said && {
+              updates: said.map((row) => row.summary),
+              updateTimes: said.map((row) => row.sentAt),
+            }),
             ...(did?.length && {
               actions: did.slice(-shown).map((row) => ({ tool: row.tool, kind: row.kind, summary: row.summary, ok: row.ok === 1 })),
               ...(did.length > shown && {
