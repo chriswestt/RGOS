@@ -12,6 +12,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { openChatTools, showChatTool } from './check-ui.mjs'
+import { openEarlier } from './check-ui-d.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-history-'))
 const path = join(directory, 'chat.sqlite')
@@ -142,6 +143,8 @@ try {
   const current = await range()
   assert.equal(current.end, history.length)
   await button('Earlier messages').click()
+  // The older rows arrive a moment after the press.
+  for (let i = 0; i < 50 && (await range()).first >= current.first; i++) await page.waitForTimeout(100)
   const previous = await range()
   assert.ok(previous.first < current.first && previous.end === current.end)
 
@@ -163,11 +166,14 @@ try {
   const target = await range()
   assert.ok(target.first > 0 && target.end < history.length)
   await button('Earlier messages').click()
+  for (let i = 0; i < 50 && (await range()).first >= target.first; i++) await page.waitForTimeout(100)
   const older = await range()
   assert.ok(older.first < target.first && older.end === target.end)
   await button('Later messages').click()
+  for (let i = 0; i < 50 && (await range()).end <= older.end; i++) await page.waitForTimeout(100)
   const newer = await range()
-  assert.ok(newer.first === older.first && newer.end > older.end)
+  // Scrolling near the top can bring in more of the older rows by itself.
+  assert.ok(newer.first <= older.first && newer.end > older.end)
   await button('Jump to latest').click()
   await visible(latest)
   await page.goBack()
@@ -214,12 +220,12 @@ try {
   await button('Restore').tap()
   await button('Restore').waitFor({ state: 'detached' })
   await runtime.action({ type: 'send', threadId: archive.threadId, text: question, requestId: randomUUID() })
-  await button('New messages').waitFor()
+  await button('1 new message').waitFor()
   await visible(focused)
-  await button('New messages').tap()
+  await button('1 new message').tap()
   await visible(log.getByText('Completed request 3'))
   assert.ok(prompts[2].prompt.includes(marker))
-  await button('Earlier messages in context').last().tap()
+  await openEarlier(page, log.locator('article.theirs').last(), 'tap')
   await page.getByRole('menuitem', { name: /Linden-0428/ }).tap()
   await visible(focused)
   assert.equal(page.url(), link)

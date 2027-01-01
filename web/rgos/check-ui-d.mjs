@@ -11,3 +11,9 @@ export async function openReplyTo(page, press = 'click') {
     await page.getByRole('menuitem', { name: /^Reply to · / })[press]()
   }
 }
+
+// What a bot was given for an answer is listed from that answer's own menu.
+export async function openEarlier(page, answer, press = 'click') {
+  await answer.getByRole('button', { name: 'Message actions', exact: true }).press('Enter')
+  await page.getByRole('menuitem', { name: /^\d+ earlier messages?$/ })[press]()
+}
