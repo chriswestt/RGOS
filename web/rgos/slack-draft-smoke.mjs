@@ -50,7 +50,9 @@ try {
   page.on('pageerror', (e) => faults.push(e.message))
   await page.context().route('**/*', (r) => {
     const url = new URL(r.request().url())
-    if (url.origin !== origin || /\/api\/(?:integrations|gmail-draft)/.test(url.pathname)) {
+    // The sidebar asks whether apps are set up. Any action on an app is a fault.
+    const setup = url.pathname === '/api/integrations' && r.request().method() === 'GET'
+    if (url.origin !== origin || (!setup && /\/api\/(?:integrations|gmail-draft)/.test(url.pathname))) {
       faults.push('Unexpected network request')
       return r.abort()
     }
