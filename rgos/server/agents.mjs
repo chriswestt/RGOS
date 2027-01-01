@@ -15,6 +15,8 @@ const maxActions = 500
 const tapped = 'Approved.'
 const shown = 80
 const maxUpdates = 12
+// Not a step of the work, so it is never listed as one.
+const unsaid = 'Had not told the owner yet'
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
 const clip = (value, max) => (value.length > max ? value.slice(0, max - 1) + '…' : value)
 const webTools = {
@@ -387,6 +389,18 @@ export function createAgents({
         summary: 'Stopped: permissions changed',
         kind: 'read',
       }
+    // The owner hears what a bot is starting before it starts. Asked in words
+    // alone, some models went straight to work, so the first step waits once.
+    if (ctx.live && !ctx.greeted && name !== 'update_owner') {
+      ctx.greeted = true
+      if (!one('SELECT 1 FROM agent_actions WHERE messageId=? LIMIT 1', ctx.job.messageId))
+        return {
+          ok: false,
+          content: 'Nothing ran yet. First call update_owner with one line that says what you are starting, then make this same call again.',
+          summary: unsaid,
+          kind: 'read',
+        }
+    }
     const act = ctx.kinds.get(name) === 'act'
     if (!act) return toolbox.call(ctx, name, args)
     if (setting('approvals') && held(name, args ?? {})) return hold(ctx, name, args ?? {})
@@ -651,7 +665,7 @@ export function createAgents({
           onProgress: ({ label }) => progress(label),
           onAction(entry) {
             // A step that changes something saves its own receipt before it starts, and an update is its own.
-            if (entry.kind !== 'act' && !(entry.tool === 'update_owner' && entry.ok)) record(job, entry)
+            if (entry.kind !== 'act' && !(entry.tool === 'update_owner' && entry.ok) && entry.summary !== unsaid) record(job, entry)
             changed()
           },
         })

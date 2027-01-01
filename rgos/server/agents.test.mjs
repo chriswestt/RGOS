@@ -36,8 +36,13 @@ async function client(mcp, work) {
   try {
     await request('initialize', { protocolVersion: '2025-11-25' })
     return await work(async (name, args = {}) => {
-      const { result } = await request('tools/call', { name, arguments: args })
-      return { ok: !result.isError, text: result.content[0].text }
+      const call = async () => {
+        const { result } = await request('tools/call', { name, arguments: args })
+        return { ok: !result.isError, text: result.content[0].text }
+      }
+      const answer = await call()
+      // Like a model told to speak first. What it says is tested on its own.
+      return /^Nothing ran yet\. First call update_owner/.test(answer.text) && !work.silent ? call() : answer
     })
   } finally {
     child.kill()
@@ -546,6 +551,40 @@ test('a bot writes to the owner while it works, apart from its steps and its ans
   assert.deepEqual(scheduled, [false, false])
 })
 
+test('a bot that starts working in silence is told to speak first, once', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  const heard = []
+  f.play = async ({ run }) => {
+    const work = async (call) => {
+      heard.push((await call('computer_run', { command: 'ls' })).ok)
+      heard.push((await call('update_owner', { text: 'On it, looking now.' })).ok)
+      heard.push((await call('computer_run', { command: 'ls' })).ok)
+      return 'Done.'
+    }
+    work.silent = true
+    return run(work)
+  }
+  const runId = await f.ask('Look at the folder.')
+  assert.deepEqual(heard, [false, true, true])
+  assert.equal(machine.ran.length, 1)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.deepEqual(reply.updates, ['On it, looking now.'])
+  assert.deepEqual(reply.actions.map((a) => [a.tool, a.ok]), [['computer_run', true]])
+  // One that never listens still gets its work done.
+  heard.length = 0
+  f.play = async ({ run }) => {
+    const work = async (call) => {
+      for (let i = 0; i < 3; i++) heard.push((await call('computer_run', { command: 'pwd' })).ok)
+      return 'Done.'
+    }
+    work.silent = true
+    return run(work)
+  }
+  await f.ask('Look again.')
+  assert.deepEqual(heard, [false, true, true])
+})
+
 test('a bot works the way its playbook says', async (t) => {
   const machine = computer()
   const read = machine.read
@@ -909,6 +948,7 @@ test('a step that never reported back still shows after a restart, and the turn 
   f.play = async ({ prompt, run, signal }) => {
     if (/Private delegated task/.test(prompt)) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
     return run(async (call) => {
+      await call('update_owner', { text: 'On it.' })
       void call('ask_teammate', { teammate: 'Bea', request: 'Check the list.' })
       await call('computer_run', { command: 'send-emails' })
     })

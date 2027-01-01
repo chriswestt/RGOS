@@ -118,6 +118,6 @@ If the owner takes a model away from a bot while it works, its tools refuse to r
 
 ## How a bot writes while it works
 
-The owner's December chats with the old team showed the difference he felt: those bots answered within a minute with one line about what they were starting, in about 7 of 10 jobs before the first tool, then sent short updates. `update_owner` gives a turn the same rhythm. Each message is kept as an `agent_actions` row with tool `update`, shown as its own bubble above the answer, and left out of the list of steps. At most 12 per reply, 700 characters each, never with a key in it.
+The owner's December chats with the old team showed the difference he felt: those bots answered within a minute with one line about what they were starting, in about 7 of 10 jobs before the first tool, then sent short updates. `update_owner` gives a turn the same rhythm. Asked in words alone, ChatGPT wrote first in 1 of 13 turns, so the first tool call of a silent bot is held once and it is told to speak first. Each message is kept as an `agent_actions` row with tool `update`, shown as its own bubble above the answer, and left out of the list of steps. At most 12 per reply, 700 characters each, never with a key in it.
 
 `agents/<slug>/PLAYBOOK.md` in the workspace holds what a bot learned from those chats: what the owner expects, how to answer, real examples, what he corrected. The first 7,000 characters go into every turn of that bot. Without the file the turn works as before.
