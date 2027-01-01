@@ -9,6 +9,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPairing } from '../../rgos/server/phone-host.mjs'
 import { PROVIDERS, binaries, runWithFallback } from '../../rgos/server/providers.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const listeners = new Set()
 const calls = []
@@ -198,8 +199,7 @@ try {
   await reject({ ...release(since), provider: 'chatgpt' }, 400)
   assert.equal((await hold()).since, since)
 
-  await btn('Chat tools').tap()
-  await page.getByRole('menuitem', { name: 'Connect apps', exact: true }).tap()
+  await pickChatTool(page, 'Connect apps', 'tap')
   await expect(btn('Manage Claude', dialog)).toContainText('Usage limit')
   await btn('Manage Claude', dialog).tap()
   await expect(limit).toContainText('Skipped on new tasks')

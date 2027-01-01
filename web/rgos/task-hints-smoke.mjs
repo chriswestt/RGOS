@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createWorkService } from '../../rgos/server/work-service.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
 async function listen(server) {
@@ -94,8 +95,7 @@ try {
   const access = button('Check team task access')
   const pref = () => page.evaluate(() => sessionStorage.getItem('rgos:task-hints:v1'))
   const open = async () => {
-    await button('Chat tools').tap()
-    await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
+    await pickChatTool(page, 'Team tasks', 'tap')
     await expect(toggle).toBeVisible()
   }
   const close = async () => {

@@ -8,6 +8,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const calls = [],
@@ -135,7 +136,8 @@ try {
   const review = button('Review brief')
   const submit = button('Send to specialists')
   const open = async () => {
-    await button('Chat tools', page).tap()
+    await openChatTools(page, 'tap')
+    await showChatTool(page, 'Ask specialists', 'tap')
     await choice.tap()
     await expect(panel).toBeVisible()
   }
@@ -315,8 +317,8 @@ try {
   await expect(
     page.getByRole('log', { name: 'Messages' }).getByText('Mika specialist answer', { exact: true }),
   ).toBeVisible()
-  await button('Chat tools', page).tap()
-  await expect(page.getByRole('menu')).toBeVisible()
+  await openChatTools(page, 'tap')
+  await showChatTool(page, 'Ask specialists', 'tap')
   await expect(choice).toBeVisible()
   assert.deepEqual(errors, [])
   console.log(

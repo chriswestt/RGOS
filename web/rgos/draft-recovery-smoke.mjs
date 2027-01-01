@@ -10,6 +10,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-drafts-'))
 const listeners = new Set()
@@ -94,8 +95,7 @@ try {
   const chip = (p = page) => p.locator('.dr-open')
   const choice = () => page.evaluate(() => localStorage.getItem('rgos.keep-drafts.v1'))
   const settings = async () => {
-    await button('Chat tools').click()
-    await menu('Settings').click()
+    await pickChatTool(page, 'Settings')
     await expect(toggle).toBeVisible()
   }
   const capture = async (name) => {

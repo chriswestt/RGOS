@@ -11,6 +11,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { openStorage } from '../../rgos/server/storage.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS, runWithFallback } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-preview-'))
@@ -132,8 +133,7 @@ try {
   await snap(desk, 'desktop')
   await snap(phone, 'phone')
   const inspect = async (page) => {
-    await button(page, 'Chat tools').click()
-    await page.getByRole('menuitem', { name: 'Current tasks', exact: true }).click()
+    await pickChatTool(page, 'Current tasks')
     await page.getByRole('button', { name: /^Task activity for / }).click()
   }
   const closeActivity = (page) =>

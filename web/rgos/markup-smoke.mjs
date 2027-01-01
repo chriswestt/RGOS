@@ -11,6 +11,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'rgos-markup-'))
 const listeners = new Set()
@@ -81,8 +82,7 @@ try {
   const canvas = dialog.locator('canvas')
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
   const open = async () => {
-    await button('Chat tools').tap()
-    await page.getByRole('menuitem', { name: 'Draw', exact: true }).tap()
+    await pickChatTool(page, 'Draw', 'tap')
     await expect(dialog).toBeVisible()
   }
   const capture = async (name) => {

@@ -10,6 +10,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createIntegrations } from '../../rgos/server/integrations.mjs'
 import { accountPage, accountsUrl } from '../../rgos/server/composio.fixture.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const calls = []
 const reads = []
@@ -414,8 +415,7 @@ try {
   const preview = dialog.getByRole('textbox', { name: 'Text to add' })
   const open = async (source) => {
     const count = calls.length
-    await page.getByRole('button', { name: 'Chat tools' }).tap()
-    await page.getByRole('menuitem', { name: 'Add from apps' }).tap()
+    await pickChatTool(page, 'Add from apps', 'tap')
     await expect(dialog).toHaveAccessibleName('Add from apps')
     if (source) await button(new RegExp('^' + source)).tap()
     assert.equal(calls.length, count, 'Choosing a source must not read from it')

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 const tick = String.fromCharCode(96)
 const fence = tick.repeat(3)
@@ -148,8 +149,9 @@ try {
   await btn('Message actions', reply).press('Enter')
   await menu('Copy message').click()
   await expect.poll(() => page.evaluate(() => window.copied)).toBe(plan)
-  await btn('Chat tools').click()
+  await openChatTools(page)
   const download = page.waitForEvent('download')
+  await showChatTool(page, 'Export conversation')
   await menu('Export conversation').click()
   const body = await readFile(await (await download).path(), 'utf8')
   assert(body.includes(plan) && body.includes(task))

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createWorkService } from '../../rgos/server/work-service.mjs'
+import { openChatTools, pickChatTool, showChatTool } from './check-ui.mjs'
 
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
 async function listen(server) {
@@ -113,8 +114,7 @@ try {
   const notes = input('Evidence or note')
   const save = button('Save status')
   const open = async (label = 'Private board') => {
-    await button('Chat tools', page).tap()
-    await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
+    await pickChatTool(page, 'Team tasks', 'tap')
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText(label)
   }
@@ -167,10 +167,10 @@ try {
   await page.goto(origin + '/n/' + threadId)
   await field.fill(unsent)
   // Sharing with another installation is absent. Chat memory and bot collaboration remain.
-  await button('Chat tools', page).tap()
+  await openChatTools(page, 'tap')
   await expect(page.getByRole('menuitem', { name: 'Team knowledge' })).toHaveCount(0)
-  await expect(page.getByRole('menuitem', { name: 'Chat memory' })).toBeVisible()
-  await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
+  await showChatTool(page, 'Chat memory', 'tap')
+  await (await showChatTool(page, 'Team tasks', 'tap')).tap()
   await expect(dialog).toContainText('Private board')
   await expect(dialog).not.toContainText('Connect team tasks')
   await button('Close').tap()

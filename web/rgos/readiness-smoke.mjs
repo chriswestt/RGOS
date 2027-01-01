@@ -8,6 +8,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const routes = ['computer/setup', 'integrations', 'team-tasks', 'visuals', 'ocr'].map(
@@ -166,8 +167,7 @@ try {
       })
   }
   async function settings() {
-    await button('Chat tools', page).tap()
-    await page.getByRole('menuitem', { name: 'Settings', exact: true }).tap()
+    await pickChatTool(page, 'Settings', 'tap')
     await expect(general).toBeVisible()
   }
   async function check(trigger = button('Launch checks', general)) {

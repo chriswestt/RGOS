@@ -7,6 +7,7 @@ import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 // Private fixture only. Model output supplies the original message and all
 // later saves pass through the same authenticated API as the installed UI.
@@ -103,8 +104,7 @@ try {
     const composer = page.getByRole('textbox', { name: 'Message', exact: true })
     const draft = 'Private draft, still unsent'
     const shelf = async () => {
-      await press(btn('Chat tools', page))
-      await press(page.getByRole('menuitem', { name: 'Documents', exact: true }))
+      await pickChatTool(page, 'Documents', mobile ? 'tap' : 'click')
       await expect(library).toBeVisible()
     }
     const ask = async () => {

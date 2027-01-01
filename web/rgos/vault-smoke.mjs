@@ -8,6 +8,7 @@ import { chromium, webkit, expect } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createVault } from '../../rgos/server/vault.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-vault-ui-'))
 const vault = createVault({ directory, key: randomBytes(32) })
@@ -75,8 +76,8 @@ try {
   await expect(field).toHaveValue('Keep this draft')
   await page.reload()
   await expect(field).toHaveValue('Keep this draft')
-  await page.getByRole('button', { name: 'Chat tools' }).click()
-  await page.getByText('Shared vault', { exact: true }).click()
+  await openChatTools(page)
+  await (await showChatTool(page, 'Shared vault')).click()
   await page.getByText('Demo', { exact: true }).click()
   await expect(page.getByText('SERVICE_ACCESS_KEY')).toBeVisible()
   await screenshot('detail')

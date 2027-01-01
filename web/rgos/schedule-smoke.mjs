@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, pickChatTool, showChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 let clock = Date.parse('2027-04-01T08:00:00Z')
@@ -116,7 +117,8 @@ try {
   await page.goto(origin + '/n/' + group.threadId)
   await field.fill('Every Friday at 8, review the pipeline')
   await expect(hint).toHaveCount(0)
-  await btn('Chat tools').tap()
+  await openChatTools(page, 'tap')
+  await showChatTool(page, 'Copy private link', 'tap')
   await expect(menu('Schedule message')).toHaveCount(0)
   const chat = origin + '/n/' + alice.threadId
   await page.goto(chat)
@@ -174,8 +176,7 @@ try {
   await expect(toggle).not.toBeChecked()
   await close()
   await expect(link).toHaveCount(0)
-  await btn('Chat tools').click()
-  await menu('Routines').click()
+  await pickChatTool(page, 'Routines')
   await toggle.click()
   await expect(toggle).toBeChecked()
   await close()
@@ -187,8 +188,7 @@ try {
   await tick('2027-04-02T14:16:00Z')
   assert.equal(runs.length, 1)
   assert(runs[0].prompt.endsWith('Current task: check the final edit against our creative brief.'))
-  await btn('Chat tools').click()
-  await menu('Routines').click()
+  await pickChatTool(page, 'Routines')
   await expect(toggle).toHaveCount(0)
   await btn('View Trailer review').click()
   await expect(dialog).toContainText('Completed')
@@ -231,8 +231,7 @@ try {
     await expect(hint).toHaveCount(0)
   }
   await field.fill('Send my notes back to me')
-  await btn('Chat tools').tap()
-  await menu('Schedule message').tap()
+  await pickChatTool(page, 'Schedule message', 'tap')
   await expect(prompt).toHaveValue('Send my notes back to me')
   await date.fill('2027-01-01')
   await ok.check()

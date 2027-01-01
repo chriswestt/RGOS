@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, pickChatTool } from './check-ui.mjs'
 
 let clock = Date.parse('2027-04-01T08:00:00Z')
 const changes = new Set()
@@ -64,8 +65,7 @@ try {
   const dialog = page.getByRole('dialog')
   const button = (name) => dialog.getByRole('button', { name, exact: true })
   const open = async () => {
-    await page.getByRole('button', { name: 'Chat tools' }).tap()
-    await page.getByRole('menuitem', { name: 'Routines' }).tap()
+    await pickChatTool(page, 'Routines', 'tap')
     await expect(dialog).toHaveAccessibleName('Routines')
   }
   async function capture(label) {
@@ -88,7 +88,7 @@ try {
   const zone = dialog.getByRole('combobox', { name: 'Time zone', exact: true })
   const firstChat = origin + '/n/' + alice.threadId
   await page.goto(origin + '/n/' + group.threadId)
-  await page.getByRole('button', { name: 'Chat tools' }).click()
+  await openChatTools(page)
   await expect(page.getByRole('menuitem', { name: 'Routines' })).toHaveCount(0)
   await page.goto(firstChat)
   const draft = page.getByLabel('Message', { exact: true })

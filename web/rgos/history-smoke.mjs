@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-history-'))
 const path = join(directory, 'chat.sqlite')
@@ -225,8 +226,9 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
   // Export must include offscreen rows exactly once and in original order.
-  await button('Chat tools').tap()
+  await openChatTools(page, 'tap')
   const pendingDownload = page.waitForEvent('download')
+  await showChatTool(page, 'Export conversation', 'tap')
   await menu('Export conversation').tap()
   const download = await pendingDownload
   let exported = ''

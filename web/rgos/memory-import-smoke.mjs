@@ -10,6 +10,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { openStorage } from '../../rgos/server/storage.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-memory-import-'))
@@ -89,8 +90,7 @@ try {
     await expect(draft).toBeVisible()
   }
   const menu = async (name) => {
-    await btn('Chat tools', page).click()
-    await page.getByRole('menuitem', { name, exact: true }).click()
+    await pickChatTool(page, name)
   }
   const capture = async (name) => {
     await expect

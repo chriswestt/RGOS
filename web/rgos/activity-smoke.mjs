@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS, runWithFallback } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 const listeners = new Set()
 const gates = new Map()
 const inspecting = []
@@ -209,8 +210,7 @@ try {
   const openTasks = async () => {
     await expect(launcher).toHaveCount(0)
     await expect(quickStop).toHaveCount(0)
-    await btn('Chat tools').click()
-    await page.getByRole('menuitem', { name: 'Current tasks', exact: true }).click()
+    await pickChatTool(page, 'Current tasks')
   }
   const jumpTo = async (runId, status, label) => {
     const target = (await runtime.snapshot()).messages.find(
@@ -376,8 +376,7 @@ try {
   await menu(article.filter({ hasText: 'First frame checked' }), 'Task activity')
   await expect(btn('Edit and resend', dialog)).toBeVisible()
   await btn('Close', dialog).click()
-  await btn('Chat tools').click()
-  await page.getByRole('menuitem', { name: 'Chat memory', exact: true }).click()
+  await pickChatTool(page, 'Chat memory')
   await dialog.getByLabel('Show', { exact: true }).selectOption('excluded')
   await expect(dialog.getByText('Earlier shared content stays out of recall')).toHaveCount(2)
   await expect(btn('Restore recall', dialog)).toHaveCount(0)

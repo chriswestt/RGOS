@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const listeners = new Set()
 const prompts = []
@@ -47,8 +48,7 @@ try {
   const dialog = page.getByRole('dialog', { name: 'Chat memory' })
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const open = async () => {
-    await btn('Chat tools').click()
-    await page.getByRole('menuitem', { name: 'Chat memory', exact: true }).click()
+    await pickChatTool(page, 'Chat memory')
     await expect(dialog).toContainText('Chat history only')
   }
   const field = page.getByRole('textbox', { name: 'Message', exact: true })

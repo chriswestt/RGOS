@@ -12,6 +12,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 
 import { fakeCalls, phonePlan, meetingPlan, phoneId, meetingId } from '../../rgos/server/calls.fixture.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-calls-'))
@@ -74,8 +75,7 @@ try {
     dialog.getByRole(name.startsWith('Search ') ? 'searchbox' : 'textbox', { name, exact: true })
   const check = (name) => dialog.getByText(name, { exact: true })
   const open = async () => {
-    await button('Chat tools').click()
-    await page.getByRole('menuitem', { name: 'Calls and meetings' }).click()
+    await pickChatTool(page, 'Calls and meetings')
     await expect(field('Phone number')).toBeVisible()
   }
   const capture = async (name) => {

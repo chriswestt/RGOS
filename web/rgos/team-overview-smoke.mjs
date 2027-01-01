@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createWorkService } from '../../rgos/server/work-service.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
 async function listen(server) {
@@ -126,8 +127,7 @@ try {
       })
   }
   const open = async () => {
-    await button('Chat tools', page).tap()
-    await page.getByRole('menuitem', { name: 'Team tasks', exact: true }).tap()
+    await pickChatTool(page, 'Team tasks', 'tap')
     await expect(dialog).toContainText('Private board')
   }
   const back = async () => {

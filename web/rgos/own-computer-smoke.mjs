@@ -12,6 +12,7 @@ import { hostComputer } from '../../rgos/server/computer.mjs'
 import { createComputerLink } from '../../rgos/server/noca.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const chunk = (type, data) => {
   const body = Buffer.concat([Buffer.from(type), data])
@@ -89,8 +90,7 @@ try {
   await expect(setup).toContainText('Studio Mac · Ready')
 
   await page.goto(origin + '/n/' + threadId)
-  await button('Chat tools').click()
-  await page.getByRole('menuitem', { name: 'Use my computer', exact: true }).click()
+  await pickChatTool(page, 'Use my computer')
   await expect(page.getByRole('menu')).toHaveCount(0)
   const card = page.getByRole('region', { name: 'Harbor is using your computer' })
   let think

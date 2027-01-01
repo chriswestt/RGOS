@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 function mockSpeech() {
   const log = { started: 0, cancelled: 0, aborted: 0, spoken: [], problems: [] }
@@ -228,7 +229,7 @@ try {
   }
   const menu = page.getByRole('menuitem', { name: 'Voice mode', exact: true })
   async function open() {
-    await button('Chat tools').tap()
+    await openChatTools(page, 'tap')
     await menu.tap()
     await expect(dialog).toBeVisible()
   }
@@ -622,8 +623,8 @@ try {
   await button('Group', page.locator('.roster')).tap()
   await expect(page).toHaveURL(origin + '/n/' + group.threadId)
   await expect(page.locator('.call-button')).toHaveCount(0)
-  await button('Chat tools').tap()
-  await expect(page.getByRole('menuitem', { name: 'Record voice note' })).toBeVisible()
+  await openChatTools(page, 'tap')
+  await showChatTool(page, 'Record voice note', 'tap')
   await expect(menu).toHaveCount(0)
   assert.deepEqual(errors, [])
   console.log(

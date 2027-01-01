@@ -13,6 +13,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-browser-files-'))
 const listeners = new Set()
 const attachments = createAttachments({
@@ -156,8 +157,7 @@ try {
   const btn = (name) => p.getByRole('button', { name, exact: true })
   const menu = (name) => p.getByRole('menuitem', { name, exact: true })
   const openTool = async (name) => {
-    await btn('Chat tools').click()
-    await menu(name).click()
+    await pickChatTool(page, name)
   }
   const shot = async (name) => {
     if (process.env.RGOS_SCREENSHOTS)

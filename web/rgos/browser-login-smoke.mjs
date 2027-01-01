@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createSubscriptions } from '../../rgos/server/subscriptions.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const engine = wk ? 'WebKit' : 'Chrome'
@@ -202,8 +203,7 @@ try {
   ]) {
     await page.goto(origin + '/n/' + thread.threadId)
     if (wk && id === 'chatgpt') {
-      await b('Chat tools', page).first().click()
-      await page.getByRole('menuitem', { name: 'Connect apps', exact: true }).click()
+      await pickChatTool(page, 'Connect apps')
     } else await b('Connect apps', page).first().click()
     await b('Connect ' + provider).click()
     const confirm = b('Connect ' + (id === 'claude' ? client : provider))

@@ -7,6 +7,7 @@ import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const clock = Date.parse('2027-06-01T07:00:00Z')
@@ -112,8 +113,7 @@ try {
     const address = base + '/n/' + threadId
     await page.goto(address)
     await composer.fill(draft)
-    await press(button('Chat tools', page))
-    await press(page.getByRole('menuitem', { name: 'Routines', exact: true }))
+    await pickChatTool(page, 'Routines', mobile ? 'tap' : 'click')
     await press(button('New routine'))
     await dialog.getByLabel('Name', { exact: true }).fill(title)
     await dialog.getByLabel('Message', { exact: true }).fill(prompt)

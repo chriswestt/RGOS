@@ -8,6 +8,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 function pdf() {
   const line = 'BT /F1 12 Tf 20 80 Td (Total 493) Tj ET'
@@ -234,8 +235,7 @@ try {
       /redacted-note|private-note|private\.txt|omit-this|unknown bytes|XXX/,
     )
     const open = async () => {
-      await button('Chat tools').click()
-      await page.getByRole('menuitem', { name: 'Read a document' }).click()
+      await pickChatTool(page, 'Read a document')
       await expect(page.getByRole('dialog', { name: 'Read a document' })).toBeVisible()
     }
     // Verify both picker and drop. Only the first file starts while its read

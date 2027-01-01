@@ -8,6 +8,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 // Minimal selectable, multi-page PDF with valid offsets and one embedded
 // action. Nothing except the two visible text strings should be imported.
@@ -137,8 +138,7 @@ try {
   const alert = dialog.getByRole('alert')
   const pick = (input) => dialog.locator('input[type=file]').setInputFiles(input)
   const open = async () => {
-    await page.getByRole('button', { name: 'Chat tools' }).tap()
-    await page.getByRole('menuitem', { name: 'Read a document' }).tap()
+    await pickChatTool(page, 'Read a document', 'tap')
     await expect(dialog).toHaveAccessibleName('Read a document')
   }
   const check = async (name) => {

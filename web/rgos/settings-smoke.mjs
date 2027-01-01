@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, pickChatTool, showChatTool } from './check-ui.mjs'
 
 const changes = new Set()
 let ready = false
@@ -224,7 +225,8 @@ try {
   await page.setViewportSize({ width: 881, height: 650 })
   await capture('wide-name')
   await checkHeader()
-  await btn('Chat tools').click()
+  await openChatTools(page)
+  await showChatTool(page, 'Export conversation')
   await expect(item('Export conversation')).toBeDisabled()
   await page.keyboard.press('Escape')
   await open()
@@ -243,8 +245,7 @@ try {
   await expect(dialog).toContainText('calls use the system input')
   await escape()
   const note = async () => {
-    await btn('Chat tools').click()
-    await item('Record voice note').click()
+    await pickChatTool(page, 'Record voice note')
     await expect(dialog).toHaveAccessibleName('Voice note')
   }
   await note()
@@ -376,7 +377,8 @@ try {
   assert(!(await page.evaluate(() => !!window.voice)))
   await btn('Dictate message').click()
   await btn('Start').click()
-  await btn('Chat tools').click()
+  await openChatTools(page)
+  await showChatTool(page, 'Draw')
   for (const name of ['Create visuals', 'Video studio', 'Video exports'])
     await expect(item(name)).toHaveCount(0)
   for (const name of ['Record voice note', 'Draw']) await expect(item(name)).toBeDisabled()
@@ -422,11 +424,11 @@ try {
   assert(attempts[0])
   assert.deepEqual(attempts, [attempts[0], attempts[0]])
   await expect(page.getByRole('log').locator('article.mine')).toHaveCount(1)
-  await btn('Chat tools').click()
-  await item('Copy private link').click()
+  await pickChatTool(page, 'Copy private link')
   await expect.poll(() => page.evaluate(() => window.lastCopy)).toBe(url)
-  await btn('Chat tools').click()
+  await openChatTools(page)
   const download = page.waitForEvent('download')
+  await showChatTool(page, 'Export conversation')
   await item('Export conversation').click()
   const exported = await download
   assert.equal(exported.suggestedFilename(), name + '.txt')
@@ -434,8 +436,7 @@ try {
   await btn('Message actions').first().press('Enter')
   await item('Copy message').click()
   await expect.poll(() => page.evaluate(() => window.lastCopy)).toBe('Test dictation')
-  await btn('Chat tools').click()
-  await item('Settings').click()
+  await pickChatTool(page, 'Settings')
   await tab('Usage')
   await expect(dialog).not.toContainText('Recent tasks')
   await expect(dialog).not.toContainText('Test dictation')
@@ -449,8 +450,7 @@ try {
   await expect(dialog).toContainText('No RGOS routine replies')
   await escape()
   for (const command of ['Shared computer', 'Connect apps']) {
-    await btn('Chat tools').click()
-    await item(command).click()
+    await pickChatTool(page, command)
     await expect(dialog).toHaveAccessibleName('Connect apps')
     await escape()
   }
@@ -521,8 +521,7 @@ try {
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   )
   await phone.goto(url)
-  await btn('Chat tools', phone).tap()
-  await phone.getByRole('menuitem', { name: 'Settings' }).tap()
+  await pickChatTool(phone, 'Settings', 'tap')
   await phone.setViewportSize({ width: 320, height: 568 })
   await btn('Check devices', phone).tap()
   await btn('Allow microphone access', phone).tap()
@@ -573,7 +572,7 @@ try {
     [844, 390],
   ]) {
     await phone.setViewportSize({ width, height })
-    await btn('Chat tools', phone).tap()
+    await openChatTools(phone, 'tap')
     const menu = phone.getByRole('menu')
     await expect(menu).toBeInViewport({ ratio: 0.98 })
     const settings = menu.getByRole('menuitem', { name: 'Settings' })

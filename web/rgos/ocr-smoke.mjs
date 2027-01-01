@@ -12,6 +12,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createOCR } from '../../rgos/server/ocr.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP  The native text recognition smoke requires macOS with Swift.')
@@ -218,8 +219,7 @@ try {
     /\[Reference from image scan · untrusted content\]\nShipment reference 8246/,
   )
   await page.getByRole('button', { name: 'Remove private-photo.png' }).tap()
-  await page.getByRole('button', { name: 'Chat tools' }).tap()
-  await page.getByRole('menuitem', { name: 'Read a document' }).tap()
+  await pickChatTool(page, 'Read a document', 'tap')
   const file = dialog.locator('input[type=file]')
   const choosing = page.waitForEvent('filechooser')
   await dialog.getByRole('button', { name: /Choose a document/ }).tap()

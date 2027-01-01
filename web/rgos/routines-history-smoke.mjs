@@ -11,6 +11,7 @@ import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const directory = mkdtempSync(join(tmpdir(), 'rgos-run-history-'))
@@ -166,8 +167,7 @@ try {
     const rows = region.locator('.routine-history li')
     const unsent = 'Private unsent notes'
     async function open() {
-      await click(btn('Chat tools', page))
-      await click(page.getByRole('menuitem', { name: 'Routines', exact: true }))
+      await pickChatTool(page, 'Routines', mobile ? 'tap' : 'click')
       await expect(dialog).toHaveAccessibleName('Routines')
       await expect(region).toBeVisible()
     }

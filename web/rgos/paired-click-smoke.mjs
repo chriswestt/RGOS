@@ -2,6 +2,7 @@
 // payload emitted by the disposable paired fixture. No OS alerts are shown.
 import { expect } from '@playwright/test'
 import assert from 'node:assert/strict'
+import { pickChatTool } from './check-ui.mjs'
 
 export async function pairedClick({ page, button, push, sent }) {
   const origin = new URL(page.url()).origin
@@ -82,8 +83,7 @@ export async function pairedClick({ page, button, push, sent }) {
 
   // Tapping a notice while editing must not discard the modal's work.
   await remove.tap()
-  await button('Chat tools').tap()
-  await page.getByRole('menuitem', { name: 'Schedule message', exact: true }).tap()
+  await pickChatTool(page, 'Schedule message', 'tap')
   const schedule = page.getByRole('dialog', { name: 'Schedule message' })
   const message = schedule.getByRole('textbox', { name: 'Message', exact: true })
   await message.fill('Only in this editor')

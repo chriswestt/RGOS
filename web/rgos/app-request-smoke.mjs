@@ -10,6 +10,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { openStorage } from '../../rgos/server/storage.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-app-review-'))
@@ -107,8 +108,7 @@ try {
   await button('Add from Google Docs').click()
   await expect(dialog.getByRole('textbox')).toHaveValue(link)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await button('Chat tools').click()
-  await page.getByRole('menuitem', { name: 'Add from apps' }).click()
+  await pickChatTool(page, 'Add from apps')
   await expect(dialog).toHaveAccessibleName('Add from apps')
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   assert.equal(reads.length, 0)

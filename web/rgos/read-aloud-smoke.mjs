@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 function mockSpeech() {
   const local = {
@@ -234,8 +235,7 @@ try {
   assert.equal((await log()).cancel, before.cancel + 1)
   assert.equal((await log()).spoken.length, before.spoken.length)
   await read()
-  await button('Chat tools').tap()
-  await page.getByRole('menuitem', { name: 'Read a document' }).tap()
+  await pickChatTool(page, 'Read a document', 'tap')
   await expect(player).toHaveCount(0)
   await button('Close', page.getByRole('dialog')).tap()
   await page.setViewportSize({ width: 1280, height: 800 })

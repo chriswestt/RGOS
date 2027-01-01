@@ -10,6 +10,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, showChatTool } from './check-ui.mjs'
 
 const wk = process.env.RGOS_WEBKIT === '1'
 const directory = mkdtempSync(join(tmpdir(), 'rgos-details-'))
@@ -318,8 +319,8 @@ try {
     await click(button('Close canvas', canvas))
     await expect(canvas).toHaveCount(0)
     if (!mobile) {
-      await button('Chat tools', page).click()
-      const draw = page.getByRole('menuitem', { name: 'Draw', exact: true })
+      await openChatTools(page)
+      const draw = await showChatTool(page, 'Draw')
       await expect(draw).toBeVisible()
       await expect(
         page.getByRole('menuitem', { name: /Video studio|Video exports|Create visuals/i }),

@@ -10,6 +10,7 @@ import process from 'node:process'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool } from './check-ui.mjs'
 
 let calls = 0
 const prompts = []
@@ -74,8 +75,7 @@ try {
   const box = (page, label) => page.getByRole('textbox', { name: label, exact: true })
   const btn = (page, label) => button(page, label).click()
   const more = async (page) => {
-    await btn(page, 'Chat tools')
-    await page.getByRole('menuitem', { name: 'Skills', exact: true }).click()
+    await pickChatTool(page, 'Skills')
   }
   const capture = async (page, name) => {
     const bad = await page.evaluate(() =>
