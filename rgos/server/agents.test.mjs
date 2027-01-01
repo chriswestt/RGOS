@@ -129,6 +129,8 @@ function fixture(t, options = {}) {
     memoryOptions: { env: {} },
     availability: async () => Object.fromEntries(PROVIDERS.map((id) => [id, { ready: true }])),
     agentTurns: true,
+    // A turn that starts again after a break does not wait here.
+    carryWait: () => 0,
     runWithFallback: async (order, prompt, hooks) => {
       const call = { order, prompt, tools: hooks.tools, signal: hooks.signal }
       calls.push(call)
@@ -1254,13 +1256,14 @@ test('work that already happened is never retried, and the next turn is told abo
   assert.doesNotMatch(f.calls[0].prompt, /broke off/)
   for (const { prompt } of f.calls.slice(1)) {
     assert.match(prompt, /This turn broke off partway and is starting again in a new session/)
-    assert.match(prompt, /Steps that changed something and are done: \["Ran a script in the workspace"/)
-    assert.match(prompt, /Never do one of those a second time/)
+    assert.match(prompt, /Steps that changed something and finished: \["Ran a script in the workspace"/)
+    assert.match(prompt, /must not happen a second time/)
+    assert.doesNotMatch(prompt, /call update_owner before any tool/)
   }
   const reply = (await f.messages(runId)).find((m) => m.botId)
   assert.equal(reply.status, 'paused')
-  assert.equal(reply.text, 'I got partway and then hit a problem. What I did is listed below. Choose Resume to carry on.')
-  assert.deepEqual(reply.actions.map((a) => a.tool), ['computer_run', 'carry_on', 'computer_run', 'carry_on', 'computer_run'])
+  assert.equal(reply.text, 'I got partway and then hit a problem. Choose Resume and I carry on from where I stopped.')
+  assert.deepEqual(reply.actions.map((a) => a.tool), ['computer_run', 'computer_run', 'computer_run'])
   assert.equal((await f.messages(runId)).filter((m) => !m.botId).length, 1)
   // Resume carries on in the same reply, with the same list.
   f.play = async () => 'All sent.'
@@ -1278,7 +1281,7 @@ test('work that already happened is never retried, and the next turn is told abo
   }
   const limited = await f.send('Email the second list.')
   await f.finished(limited, 'paused')
-  assert.match((await f.messages(limited)).find((m) => m.botId).text, /^Usage limit reached partway through\. What I did is listed below\. Choose Resume to carry on\.$/)
+  assert.equal((await f.messages(limited)).find((m) => m.botId).text, 'Usage limit reached partway through. Choose Resume and I carry on from where I stopped.')
   f.play = async () => 'All sent.'
   await f.ask('Carry on.')
   assert.match(f.calls.at(-1).prompt, /Your previous turn in this chat broke off before it finished, after starting or doing this: \["Ran a script in the workspace"\]/)
@@ -1492,7 +1495,7 @@ test('a step that never reported back still shows after a restart, and the turn 
   const lead = messages.find((m) => m.botId === f.botId && !m.text.startsWith('@'))
   // It had begun to change something, and says so. Resume carries on from the list.
   assert.equal(lead.status, 'paused')
-  assert.equal(lead.text, 'I was interrupted partway. What I did is listed below. Choose Resume to carry on.')
+  assert.equal(lead.text, 'I was interrupted partway. Choose Resume and I carry on from where I stopped.')
   assert.deepEqual(lead.actions.at(-1), { tool: 'computer_run', kind: 'act', summary: 'Started computer_run, not confirmed', ok: false })
   assert.equal(again.runtime.taskDetails(runId).status, 'paused')
   // The teammate's unfinished turn ended with the asker.
@@ -3822,6 +3825,67 @@ test('a scheduled run that breaks off starts again by itself', async (t) => {
   assert.equal(said.filter((m) => !m.botId).length, 1)
 })
 
+test('a scheduled run that keeps breaking after a change ends, so the next run is not held up', async (t) => {
+  let later = 0
+  const f = await team(t, { botComputer: computer(), routineOptions: { now: () => Date.now() + later } })
+  await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+    title: 'Report', prompt: 'Write the report.', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  f.play = async ({ run }) => {
+    await run((call) => call('computer_run', { command: 'build' }))
+    cut()
+  }
+  later = 16 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  const [scheduled] = (await f.runtime.snapshot()).runs
+  await f.finished(scheduled.id, 'error')
+  assert.equal(f.calls.length, 3)
+  const reply = (await f.messages(scheduled.id)).find((m) => m.botId)
+  assert.equal(reply.status, 'error')
+  assert.equal(reply.text, 'I got partway and then hit a problem. What I did is listed below. Send it again to carry on.')
+  // The next scheduled time runs.
+  f.play = async () => 'Report written.'
+  later = 32 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  const runs = (await f.runtime.snapshot()).runs
+  assert.equal(runs.length, 2)
+  await f.finished(runs.find((r) => r.id !== scheduled.id).id)
+})
+
+test('a turn that starts again waits a moment first, and Stop during the wait ends it', async (t) => {
+  const waits = []
+  const f = await team(t, {
+    botComputer: computer(),
+    carryWait: (failure, tries) => (waits.push([failure, tries]), 80),
+  })
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'Done.'
+    await run((call) => call('team_list'))
+    cut()
+  }
+  const runId = await f.send('Check the team.')
+  for (let i = 0; i < 300 && !waits.length; i++) await settle()
+  assert.deepEqual(waits, [['failed', 1]])
+  await settle(30)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.runtime.taskDetails(runId).status, 'working')
+  await f.finished(runId)
+  assert.equal(f.calls.length, 2)
+  // Stopped while it waits, it never starts.
+  f.play = async ({ run }) => {
+    await run((call) => call('team_list'))
+    cut()
+  }
+  const before = f.calls.length
+  const stopped = await f.send('Check again.')
+  for (let i = 0; i < 300 && waits.length < 2; i++) await settle()
+  await f.runtime.action({ type: 'stop', runId: stopped })
+  await settle(200)
+  assert.equal(f.calls.length, before + 1)
+  assert.equal(f.runtime.taskDetails(stopped).status, 'stopped')
+})
+
 test('the next try is told which steps are done and which failed', async (t) => {
   const machine = computer()
   const work = machine.run
@@ -3840,13 +3904,36 @@ test('the next try is told which steps are done and which failed', async (t) => 
   }
   await f.ask('Mail the list and post it.')
   const { prompt } = f.calls[1]
-  assert.match(prompt, /Steps that changed something and are done: \["Ran a script in mail"\]\. Never do one of those a second time\./)
-  assert.match(prompt, /Tried and failed, so not done: \["computer_run did not work"\]\./)
-  assert.doesNotMatch(prompt, /Started, with no word on how it ended/)
+  assert.match(prompt, /Steps that changed something and finished: \["Ran a script in mail"\]\. Whatever among them sent, posted, paid, booked or created something outside must not happen a second time/)
+  assert.match(prompt, /Reported a failure: \["computer_run did not work"\]\. Look before you repeat one of those too\./)
+  assert.doesNotMatch(prompt, /Cut off with no word on how it ended/)
 })
 
-// What happens today, written down: the tap's keys stay with the first try.
-test('an approved follow-up that breaks off starts again without the approval', async (t) => {
+test('a step cut off with the turn is not called failed: the next try is told to find out', async (t) => {
+  const machine = computer()
+  let started
+  machine.run = async (input, options) =>
+    new Promise((_, reject) => {
+      started = true
+      options?.signal?.addEventListener('abort', () => reject(options.signal.reason))
+    })
+  const f = await team(t, { botComputer: machine })
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'Checked first.'
+    void run((call) => call('computer_run', { command: 'send-emails' })).catch(() => {})
+    for (let i = 0; i < 300 && !started; i++) await settle()
+    cut()
+  }
+  const runId = await f.ask('Email the list.')
+  const { prompt } = f.calls[1]
+  assert.match(prompt, /Cut off with no word on how it ended: \["Stopped during computer_run"\]\. Each may have happened, in part or in full\. Find out before you do it again\./)
+  assert.doesNotMatch(prompt, /Reported a failure/)
+  assert.doesNotMatch(prompt, /and finished:/)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.deepEqual(reply.actions[0], { tool: 'computer_run', kind: 'act', summary: 'Stopped during computer_run', ok: false })
+})
+
+test('an approved follow-up that breaks off before it changed anything keeps the approval', async (t) => {
   const machine = computer()
   const f = await team(t, { botComputer: machine })
   f.play = async ({ run }) => (await run((call) => call(...askToPay)), 'Card.')
@@ -3865,8 +3952,32 @@ test('an approved follow-up that breaks off starts again without the approval', 
   assert.equal(tries, 2)
   const { prompt } = f.calls.at(-1)
   assert.match(prompt, broke)
+  assert.match(prompt, /The owner approved this request of yours/)
+  assert.equal(paid.ok, true)
+  assert.equal(machine.ran.length, 1)
+})
+
+test('an approved follow-up that breaks off after paying cannot pay again', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  f.play = async ({ run }) => (await run((call) => call(...askToPay)), 'Card.')
+  const first = await f.ask('pay the hosting')
+  let tries = 0
+  let again
+  f.play = async ({ run }) => {
+    if (++tries === 1) {
+      await run((call) => call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }))
+      cut()
+    }
+    again = await run((call) => call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }))
+    return 'Paid once.'
+  }
+  await approve(f, first)
+  assert.equal(tries, 2)
+  const { prompt } = f.calls.at(-1)
+  assert.match(prompt, broke)
   assert.doesNotMatch(prompt, /The owner approved this request of yours|you may use these keys/)
-  assert.equal(paid.ok, false)
-  assert.match(paid.text, /need the owner’s approval first/)
-  assert.deepEqual(machine.ran, [])
+  assert.equal(again.ok, false)
+  assert.match(again.text, /need the owner’s approval first/)
+  assert.equal(machine.ran.length, 1)
 })

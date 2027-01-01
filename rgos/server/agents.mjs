@@ -127,9 +127,20 @@ export function createAgents({
       requestId TEXT PRIMARY KEY, botId TEXT NOT NULL, keys TEXT NOT NULL, summary TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     UPDATE agent_approvals SET status='unknown' WHERE status='running';
-    -- After a restart, a turn that had begun to change something says so. The owner sees
-    -- what it did, and Resume carries on from that list in the same reply.
-    UPDATE messages SET text='I was interrupted partway. What I did is listed below. Choose Resume to carry on.'
+    -- After a restart, a scheduled run that had begun to change something ends, so the next
+    -- one is not held up. The owner sees what it did.
+    UPDATE messages SET status='error', text='I was interrupted partway. What I did is listed below. Send it again to carry on.'
+      WHERE status='paused' AND id IN (SELECT messageId FROM jobs WHERE state='paused')
+      AND id IN (SELECT messageId FROM agent_actions WHERE kind='act')
+      AND runId IN (SELECT r.id FROM runs r JOIN routine_history h ON h.requestId=r.requestId);
+    UPDATE jobs SET state='error' WHERE state='paused'
+      AND messageId IN (SELECT messageId FROM agent_actions WHERE kind='act')
+      AND runId IN (SELECT r.id FROM runs r JOIN routine_history h ON h.requestId=r.requestId);
+    UPDATE runs SET status='error' WHERE status='paused'
+      AND EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='error')
+      AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='paused');
+    -- His own request says so and waits. Resume carries on in the same reply, from what it did.
+    UPDATE messages SET text='I was interrupted partway. Choose Resume and I carry on from where I stopped.'
       WHERE status='paused' AND text='Interrupted. Resume to continue.'
       AND id IN (SELECT messageId FROM jobs WHERE state='paused')
       AND id IN (SELECT messageId FROM agent_actions WHERE kind='act')`)
@@ -162,7 +173,7 @@ export function createAgents({
     const finish = () => write(
       'UPDATE agent_actions SET summary=?,ok=? WHERE messageId=? AND seq=?',
       clip(String(summary || 'Done'), 140),
-      ok ? 1 : 0,
+      ok === -1 ? -1 : ok ? 1 : 0,
       job.messageId,
       seq,
     )
@@ -188,6 +199,18 @@ export function createAgents({
     if (reached.size > 1000) reached.delete(reached.values().next().value)
   }
   const stepped = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND tool<>'update'", job.messageId)
+  const changed = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", job.messageId)
+  // This bot's reply to the request before this one in the same chat.
+  const previous = (job) =>
+    !job.parent &&
+    one(
+      `SELECT a.id,r.id AS runId,r.status FROM runs r JOIN jobs j ON j.runId=r.id AND j.parent IS NULL
+      JOIN messages a ON a.id=j.messageId AND a.botId=? AND a.threadId=r.threadId
+      WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?) ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
+      job.botId,
+      job.threadId,
+      job.runId,
+    )
   const excuses = (job, { text, questions }) => {
     const words = (text ?? '').replace(/[’‘]/g, "'")
     return !!computer && !questions && words.length <= 700 && unable.test(words) && excuse.test(words) && !stepped(job)
@@ -1628,7 +1651,8 @@ export function createAgents({
     try {
       result = await toolbox.call(ctx, name, args)
     } catch (error) {
-      confirm(ctx.job, seq, { summary: 'Stopped during ' + name, ok: false })
+      // Cut off with the turn, it may still have happened: that is not known, so it is not called failed.
+      confirm(ctx.job, seq, { summary: 'Stopped during ' + name, ok: ctx.signal.aborted ? -1 : false })
       throw error
     } finally {
       // Refused before it reached the page: the approved press is still owed.
@@ -1815,9 +1839,21 @@ export function createAgents({
     handover,
     // True once a turn has used a tool, not counting its own updates.
     stepped,
-    // The turn broke off and starts again by itself. The list of steps says so.
-    carried(job) {
-      if (stepped(job)) record(job, { tool: 'carry_on', kind: 'read', summary: 'Picked up where it broke off', ok: true })
+    // True once any try of this reply began a step that changes something.
+    changed,
+    // The reply is tried again after a break. An approval the broken try never got to
+    // use is still good. Once something changed, it may have been used: he is asked again.
+    retry(job) {
+      const grant = unused.get(job.messageId)
+      if (grant && !changed(job))
+        write('INSERT OR IGNORE INTO agent_grants VALUES (?,?,?,?)', grant.requestId, grant.botId, grant.keys, grant.summary)
+    },
+    // The reply before this one in the chat, when it waits paused after changing something
+    // and this turn is about to be told to finish it.
+    takesOver(job) {
+      const last = previous(job)
+      if (last?.status === 'paused' && job.scope?.canRead(last.runId) && changed({ messageId: last.id }))
+        return { id: last.id, runId: last.runId }
     },
     // Which clients may run this turn with tools, or nothing for a text turn.
     eligible(job, order, answerOnly) {
@@ -2129,22 +2165,24 @@ export function createAgents({
         // told the owner and how far it got goes in writing.
         const told = many("SELECT summary FROM agent_actions WHERE messageId=? AND tool='update' ORDER BY seq", job.messageId)
           .map((row) => clip(veil(row.summary), 400))
-        const taken = one("SELECT count(*) AS n FROM agent_actions WHERE messageId=? AND tool NOT IN ('update','carry_on')", job.messageId).n
-        // A step that changed something is done, failed, or started with no word on how it ended.
-        const acts = (ok) =>
-          many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' AND ok=? ORDER BY seq", job.messageId, ok)
-            .map((row) => row.summary)
-            .slice(ok === 1 ? -40 : -10)
-        const last =
-          !job.parent &&
-          one(
-            `SELECT a.id,r.id AS runId,r.status FROM runs r JOIN jobs j ON j.runId=r.id AND j.parent IS NULL
-            JOIN messages a ON a.id=j.messageId AND a.botId=? AND a.threadId=r.threadId
-            WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?) ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
-            job.botId,
-            job.threadId,
-            job.runId,
+        const taken = one("SELECT count(*) AS n FROM agent_actions WHERE messageId=? AND tool<>'update'", job.messageId).n
+        // The last try of this reply did not end with an answer. One sent back for a second try did.
+        const broke =
+          (taken > 0 || told.length > 0) &&
+          !!one(
+            "SELECT 1 FROM task_attempts WHERE jobId=? AND seq=(SELECT max(seq) FROM task_attempts WHERE jobId=?) AND outcome<>'ok'",
+            job.id,
+            job.id,
           )
+        // A step that changed something finished, reported a failure, or was cut off with no word on how it ended.
+        const acts = (ok) => {
+          const all = many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' AND ok=? ORDER BY seq", job.messageId, ok)
+            .map((row) => row.summary)
+          const most = ok === 1 ? 40 : 10
+          return all.length > most ? 'the last ' + most + ' of ' + all.length + ': ' + JSON.stringify(all.slice(-most)) : JSON.stringify(all)
+        }
+        const any = (ok) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act' AND ok=?", job.messageId, ok)
+        const last = previous(job)
         // An exchange the owner excluded from recall stays out of this too.
         const before =
           last && ['error', 'stopped', 'paused'].includes(last.status) && job.scope.canRead(last.runId) ? steps(last.id) : []
@@ -2255,28 +2293,28 @@ export function createAgents({
                 ' If the page is gone, that is expected.'
               : '',
             ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
-            back
-              ? again.length
+            broke
+              ? 'This turn broke off partway and is starting again in a new session, so you remember none of it. You had taken ' +
+                taken +
+                (taken === 1 ? ' step.' : ' steps.') +
+                (told.length
+                  ? ' Your updates to the owner so far, which he has read: ' + JSON.stringify(told.slice(-12)) + '. Do not repeat them, and do not send another opening line.'
+                  : '') +
+                (any(1)
+                  ? ' Steps that changed something and finished: ' +
+                    acts(1) +
+                    '. Whatever among them sent, posted, paid, booked or created something outside must not happen a second time, so look at what is in place first. Rebuilding your own files is fine.'
+                  : '') +
+                (any(-1)
+                  ? ' Cut off with no word on how it ended: ' + acts(-1) + '. Each may have happened, in part or in full. Find out before you do it again.'
+                  : '') +
+                (any(0) ? ' Reported a failure: ' + acts(0) + '. Look before you repeat one of those too.' : '') +
+                (computer ? ' The files and notes you made are still on your computer.' : '') +
+                ' Check what is already in place, carry on from where you stopped and finish the request.'
+              : again.length
                 ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +
                   JSON.stringify(again.slice(-40)) +
                   '. Do not do any of it a second time. Check what is already in place and carry on from there.'
-                : ''
-              : taken || told.length
-                ? 'This turn broke off partway and is starting again in a new session, so you remember none of it. You had taken ' +
-                  taken +
-                  (taken === 1 ? ' step.' : ' steps.') +
-                  (told.length
-                    ? ' Your updates to the owner so far, which he has read: ' + JSON.stringify(told.slice(-12)) + '. Do not repeat them, and do not send another opening line.'
-                    : '') +
-                  (acts(1).length
-                    ? ' Steps that changed something and are done: ' + JSON.stringify(acts(1)) + '. Never do one of those a second time.'
-                    : '') +
-                  (acts(-1).length
-                    ? ' Started, with no word on how it ended: ' + JSON.stringify(acts(-1)) + '. Find out whether each one happened before you do it again.'
-                    : '') +
-                  (acts(0).length ? ' Tried and failed, so not done: ' + JSON.stringify(acts(0)) + '.' : '') +
-                  (computer ? ' The files and notes you made are still on your computer.' : '') +
-                  ' Check what is already in place, carry on from where you stopped and finish the request.'
                 : '',
             before.length
               ? halted
@@ -2318,7 +2356,7 @@ export function createAgents({
                   ? 'You already sent the owner this: ' + JSON.stringify(back.text) + '. They have read it.'
                   : 'You were about to stop with only a promise' + (back.text ? ': ' + JSON.stringify(back.text) : '') + '.') +
                 ' Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what has not happened and what is missing. Writing it in a file is not sending it.'
-              : updates
+              : updates && !broke
               ? 'For routine management, go straight to the routine tools without an opening message or progress updates. Otherwise, unless you can answer right now without tools or a web search, call update_owner before any tool, command or web search. One line that says what you are starting, in your own words, like "On it, checking Postiz now."'
               : '',
           ].filter(Boolean),
@@ -2340,8 +2378,7 @@ export function createAgents({
       write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", messageId)
       // A bot sent back for a second try keeps the files it already sent. So does one that
       // carries on after a break: it is told what it had done and does not send them again.
-      if (!second(messageId) && !one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", messageId))
-        attachments?.drop?.(messageId)
+      if (!second(messageId) && !changed({ messageId })) attachments?.drop?.(messageId)
     },
     // Called after any job ends, so a waiting bot hears from its teammate.
     settled(jobId) {

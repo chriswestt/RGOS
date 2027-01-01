@@ -39,6 +39,8 @@ const runtime = createRuntime({
   path: ':memory:',
   memoryOptions: { env: {} },
   agentTurns: true,
+  // A turn that starts again after a break does not wait here.
+  carryWait: () => 0,
   availability: async () => ({ claude: { ready: true } }),
   onChange: () => listeners.forEach((fn) => fn()),
   botComputer: {
@@ -73,7 +75,7 @@ const server = createApp({
   dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
 })
 
-const paused = 'I got partway and then hit a problem. What I did is listed below. Choose Resume to carry on.'
+const paused = 'I got partway and then hit a problem. Choose Resume and I carry on from where I stopped.'
 let browser
 try {
   server.listen(0, '127.0.0.1')
@@ -180,16 +182,10 @@ try {
   await expect(page.getByRole('menuitem', { name: 'Send again' }), 'story 2: Send again in the reply menu').toHaveCount(0)
   await page.getByRole('menuitem', { name: 'Task activity', exact: true }).click()
   const trail = dialog.locator('.action-trail > button')
-  await expect(trail, 'story 2: the step count is wrong').toHaveText('5 steps')
+  await expect(trail, 'story 2: the step count is wrong').toHaveText('3 steps')
   await trail.click()
   const steps = dialog.locator('.action-trail ol li')
-  await expect(steps, 'story 2: the steps are not listed').toHaveText([
-    /Ran a script/,
-    'Picked up where it broke off',
-    /Ran a script/,
-    'Picked up where it broke off',
-    /Ran a script/,
-  ])
+  await expect(steps, 'story 2: the steps are not listed').toHaveText([/Ran a script/, /Ran a script/, /Ran a script/])
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 

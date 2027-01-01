@@ -618,6 +618,8 @@ function desk(t, { path = ':memory:', ...options } = {}) {
     memoryOptions: { env: {} },
     availability: async () => ({ claude: { ready: true }, chatgpt: { ready: true } }),
     agentTurns: true,
+    // A turn that starts again after a break does not wait here.
+    carryWait: () => 0,
     makeAgents(deps) {
       const real = createAgents(deps)
       return {
@@ -1796,7 +1798,7 @@ test('after two more tries a turn that changed something pauses, and Resume fini
   let state = await d.look()
   assert.equal(state.status(first), 'paused')
   const [reply] = state.replies(first)
-  assert.equal(reply.text, 'I got partway and then hit a problem. What I did is listed below. Choose Resume to carry on.')
+  assert.equal(reply.text, 'I got partway and then hit a problem. Choose Resume and I carry on from where I stopped.')
   await delay(50)
   assert.equal(d.calls.length, 3)
   await d.app.action({ type: 'resume', runId: first.runId })
@@ -1844,7 +1846,7 @@ test('a usage limit after a change is not tried again, and Resume carries on in 
   await delay(50)
   assert.equal(d.calls.length, 1)
   const [reply] = (await d.look()).replies(first)
-  assert.equal(reply.text, 'Usage limit reached partway through. What I did is listed below. Choose Resume to carry on.')
+  assert.equal(reply.text, 'Usage limit reached partway through. Choose Resume and I carry on from where I stopped.')
   await d.app.action({ type: 'resume', runId: first.runId })
   const again = await d.call(2)
   assert.match(again.prompt, broke)
@@ -1854,14 +1856,36 @@ test('a usage limit after a change is not tried again, and Resume carries on in 
   assert.equal(state.replies(first)[0].id, reply.id)
 })
 
-test('while a run waits paused partway, a new message still gets its own reply', async (t) => {
+test('his next message takes over a reply that waits paused partway, which then offers no Resume', async (t) => {
   const d = await joined(t)
   const first = await limited(d)
+  assert.equal((await d.look()).status(first), 'paused')
   const second = await d.say('what is on today')
   const own = await d.call(2)
   assert.match(own.prompt, /Current task: what is on today/)
+  // It is told to finish what the older reply left, so that one cannot be carried on as well.
+  assert.match(own.prompt, /Your previous turn in this chat broke off before it finished/)
+  const taken = await d.look()
+  assert.equal(taken.status(first), 'error')
+  assert.equal(taken.replies(first)[0].status, 'error')
+  assert.equal(taken.replies(first)[0].text, 'Usage limit reached partway through. I carry on in my next reply.')
+  await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /not available/)
   own.done('Nothing.')
   const state = await d.when(second, 'done')
   assert.deepEqual(state.replies(second).map((m) => m.text), ['Nothing.'])
+  assert.equal(d.calls.length, 2)
+})
+
+test('a reply paused before it changed anything stays resumable when he sends something else', async (t) => {
+  const d = await joined(t, { carryOn: 0 })
+  const first = await d.say('look up the list')
+  const turn = await d.turn(1)
+  await d.use(turn, look)
+  turn.fail('transient')
+  await d.when(first, 'paused')
+  const second = await d.say('what is on today')
+  ;(await d.call(2)).done('Nothing.')
+  const state = await d.when(second, 'done')
   assert.equal(state.status(first), 'paused')
+  assert.equal(state.replies(first)[0].text, 'Service temporarily unavailable. Resume to retry.')
 })

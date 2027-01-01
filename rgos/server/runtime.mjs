@@ -180,8 +180,10 @@ export function createRuntime({
   vault,
   agentTurns = false,
   agentSlots,
-  // How often a turn with tools that broke off starts again by itself before it asks him.
+  // How often a turn with tools that broke off starts again by itself before it asks him,
+  // and how long it waits first. A service that is down for a moment gets time to come back.
   carryOn = 2,
+  carryWait = (failure, tries) => (failure === 'transient' ? 15000 : 2000) * tries,
   // Lets a test stand beside a running turn.
   makeAgents = createAgents,
 }) {
@@ -193,6 +195,9 @@ export function createRuntime({
   const active = new Map()
   // Jobs that started again by themselves, and how often. A tap on Resume starts the count anew.
   const carried = new Map()
+  // Jobs waiting a moment before they start again.
+  const held = new Map()
+  const partwayEnd = ' Choose Resume and I carry on from where I stopped.'
   const writing = createWriting()
   let closed = false
   function transaction(fn) {
@@ -1325,6 +1330,23 @@ export function createRuntime({
         const asked = !job.parent && one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         // Saved for this request before the tools open, from what the owner typed.
         agents.handover(ownWords(job), getThread(job.threadId))
+        // This turn is told to finish what the reply before it left undone. That older
+        // reply stops offering Resume, so the same work cannot be carried on twice.
+        const over = agents.takesOver(job)
+        if (over && one('SELECT 1 FROM messages WHERE id=? AND status=? AND text LIKE ?', over.id, 'paused', '%' + partwayEnd)) {
+          transaction(() => {
+            write(
+              "UPDATE messages SET status='error', text=replace(text, ?, ' I carry on in my next reply.') WHERE id=?",
+              partwayEnd,
+              over.id,
+            )
+            write("UPDATE jobs SET state='error' WHERE runId=? AND state='paused'", over.runId)
+            if (!one("SELECT 1 FROM jobs WHERE runId=? AND state IN ('queued','active','paused')", over.runId))
+              write("UPDATE runs SET status='error' WHERE id=? AND status='paused'", over.runId)
+          })
+          transcript.record({ runId: over.runId })
+          notify({ type: 'message', runId: over.runId, threadId: job.threadId })
+        }
         session = await agents.begin({
           job,
           bot,
@@ -1441,16 +1463,34 @@ export function createRuntime({
     const status = transaction(() => {
       if (!skipped) tracking.finish(result, failure)
       if (carry) {
-        carried.set(job.id, (carried.get(job.id) ?? 0) + 1)
-        agents.carried(job)
+        const tries = (carried.get(job.id) ?? 0) + 1
+        carried.set(job.id, tries)
+        agents.retry(job)
         write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
+        const wait = carryWait(failure, tries)
+        if (wait > 0) {
+          const timer = setTimeout(() => {
+            held.delete(job.id)
+            if (!closed) pump()
+          }, wait)
+          timer.unref?.()
+          held.set(job.id, timer)
+        }
         return 'working'
       }
       carried.delete(job.id)
       if (failure) {
+        // What an earlier try of this reply changed still counts when a later try changed nothing.
+        const changed =
+          ['quota', 'rate', 'restricted', 'denied', 'failed', 'transient', 'unavailable'].includes(failure) &&
+          agents.changed(job)
+        const acted = job.acted || changed
         // After a step that changed something, Resume carries on from the list of what was done.
-        const partway = job.acted && !!session && !job.parent
-        const pause = partway || (!job.acted && ([
+        // A scheduled run ends instead, so the next one is not held up, and a board task settles.
+        const partway =
+          changed && !job.parent && !job.boardTask &&
+          !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId)
+        const pause = partway || (!acted && ([
           'quota',
           'rate',
           'unavailable',
@@ -1458,7 +1498,7 @@ export function createRuntime({
           'restricted',
           'quote_restricted',
         ].includes(failure) || (Object.hasOwn(computerNotes, failure) && !computerEnds.includes(failure))))
-        const note = job.acted
+        const note = acted
           ? (failure === 'quota'
               ? 'Usage limit reached partway through.'
               : failure === 'rate'
@@ -1468,8 +1508,7 @@ export function createRuntime({
                   : failure === 'denied'
                     ? 'I was cut off partway through.'
                     : 'I got partway and then hit a problem.') +
-            ' What I did is listed below.' +
-            (partway ? ' Choose Resume to carry on.' : ' Send it again to carry on.')
+            (partway ? partwayEnd : ' What I did is listed below. Send it again to carry on.')
           : Object.hasOwn(computerNotes, failure)
           ? computerNotes[failure]
           : job.computer && ['failed', 'denied', 'transient'].includes(failure)
@@ -1569,7 +1608,7 @@ export function createRuntime({
     while (!closed && active.size - agents.idle() < PARALLEL) {
       // Keep follow-ups in order while still allowing branches of the same
       // run and work in separate threads to execute concurrently.
-      const job = one(`SELECT j.*,m.threadId,m.botId FROM jobs j JOIN messages m ON m.id=j.messageId
+      const ready = db.prepare(`SELECT j.*,m.threadId,m.botId FROM jobs j JOIN messages m ON m.id=j.messageId
         JOIN runs r ON j.runId=r.id WHERE j.state='queued' AND NOT EXISTS
         (SELECT 1 FROM runs prior WHERE prior.status='working' AND prior.threadId=r.threadId
         AND prior.rowid < r.rowid)
@@ -1578,7 +1617,14 @@ export function createRuntime({
         AND NOT (j.parent IS NULL AND EXISTS(SELECT 1 FROM jobs a JOIN messages am ON am.id=a.messageId
           WHERE a.state='active' AND a.parent IS NULL AND a.runId<>j.runId
           AND am.threadId=m.threadId AND am.botId=m.botId))
-        ORDER BY j.rowid LIMIT 1`)
+        ORDER BY j.rowid`)
+      let job
+      for (const candidate of ready.iterate()) {
+        // Starting again after a break, it waits a moment first.
+        if (held.has(candidate.id)) continue
+        job = candidate
+        break
+      }
       if (!job) return
       write("UPDATE jobs SET state='active' WHERE id=?", job.id)
       // A different run may have freed this slot. Include the promoted
@@ -1969,6 +2015,11 @@ export function createRuntime({
       }
     } else {
       permissions.refresh(r.id)
+      // An approval the broken try never got to use is still good for this one.
+      for (const paused of many("SELECT id,messageId FROM jobs WHERE runId=? AND state='paused'", r.id)) {
+        carried.delete(paused.id)
+        agents.retry(paused)
+      }
       write("UPDATE jobs SET state='queued' WHERE runId=? AND state='paused'", r.id)
       write(
         `DELETE FROM messages WHERE runId=? AND status='paused'
@@ -2255,6 +2306,8 @@ export function createRuntime({
       memory.close()
       library?.close()
       for (const item of active.values()) item.controller.abort()
+      for (const timer of held.values()) clearTimeout(timer)
+      held.clear()
       agents.close()
       db.close()
     },
