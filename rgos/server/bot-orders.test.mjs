@@ -74,7 +74,8 @@ test('a teammate’s routine is switched on only by an order that names it', () 
     'Resume the Sales routines',
     'Can you turn on all the routines?',
     'ok just fucking turn on every routine',
-    'CEO, enable Sales’s morning check now',
+    'CEO, enable Sales’s Outreach check now',
+    'turn on Sales’s morning routine',
     'turn the Sales routine on again please',
     'turn on the routine for Sales',
     'start the routines of Sales',
@@ -102,13 +103,18 @@ test('a teammate’s routine is switched on only by an order that names it', () 
     'enable Sales to export the csv',
     'Start sales outreach to Acme yourself.',
     'start Sales on the new leads',
+    'start the Sales background check',
+    'start the Sales credit check',
+    'start the Sales status check',
+    'start the Sales fee schedule',
+    'enable Sales payment schedules',
     'Turn on Rachel’s inbox routine.',
     'What is on today?',
     '',
   ])
     assert.equal(on(text), false, text)
   // Each bot by its own name, and the longer name first.
-  assert.equal(on('Turn on Media Buyer’s ads check', 'Media Buyer', 'Ads read'), true)
+  assert.equal(on('Turn on Media Buyer’s Ads read', 'Media Buyer', 'Ads read'), true)
   assert.equal(on('Which is the best evaluation method?', 'EVA', 'Daily plan'), false)
   assert.equal(on('turn on the daily plan', 'EVA', 'Daily plan'), true)
   // The sentence the refusal suggests, with a title that has an apostrophe.

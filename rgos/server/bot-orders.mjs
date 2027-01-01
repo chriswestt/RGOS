@@ -76,7 +76,8 @@ export function switchesOn(text, bot, title, names) {
   // The bot alone, its routine by title, or its "… routine". "Start the Sales report" names no routine.
   const noun = '(?:routines?|schedules?|checks?)'
   const what = new RegExp(
-    `^(?:${own}(?: ¤)?|${own}(?: (?:¤|[a-z0-9-]+))? ${noun}|(?:the |my |our )?(?:${own} )?¤(?: ${noun})?|(?:the |all |all the |all of the )?${noun} (?:for|of) ${own})$`,
+    // One other word may stand only before "routine": "Sales's morning routine", never "the Sales credit check".
+    `^(?:${own}(?: ¤)?(?: ${noun})?|${own}(?: [a-z0-9-]+)? routines?|(?:the |my |our )?(?:${own} )?¤(?: ${noun})?|(?:the |all |all the |all of the )?routines? (?:for|of) ${own})$`,
   )
   for (const [sentence, end] of clean.matchAll(/[^.!?;\n]+([.!?;]*)/g)) {
     const words = sentence.slice(0, sentence.length - end.length).trim().replace(/^(?:@§\d+§[,:]? |§\d+§ ?[,:] ?)/, '')
