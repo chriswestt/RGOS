@@ -42,6 +42,7 @@ import {
   Blocks,
   Check,
   CalendarClock,
+  Clock3,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -163,7 +164,7 @@ import { AppHint, AppRequest, type AppChoice } from './app-request'
 import { TaskHints, readWatch, writeWatch } from './task-hints'
 import type { Task } from './work-board'
 import { CurrentTasks } from './current-tasks'
-import { taskIndex, quickStop } from './task-index'
+import { taskIndex, quickStop, withoutSteered } from './task-index'
 
 import { Panel, lazyPanel } from './panels'
 import { useReadAloud } from './read-aloud'
@@ -742,10 +743,11 @@ function ChatView({
   const door = useExchangeDoor()
   const { all, talk, rows, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
     const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
-    const all = state.messages.filter((m) => m.threadId === thread.id)
+    const messages = withoutSteered(state.messages)
+    const all = messages.filter((m) => m.threadId === thread.id)
     const runs = new Map(state.runs.map((r) => [r.id, r]))
     // Messages between bots become one line here. The rest works on what is shown.
-    const talk = __BRANDED__ ? botTalk(state.messages, runs, state.threads, thread) : undefined
+    const talk = __BRANDED__ ? botTalk(messages, runs, state.threads, thread) : undefined
     const notes = __BRANDED__ ? savedNotes(state.messages) : undefined
     const rows = chatTimeline((talk?.rows ?? all).filter((m) => !notes?.has(m.id)))
     const byId = new Map(all.map((m) => [m.id, m]))
@@ -799,6 +801,13 @@ function ChatView({
   const openCards = open.map(({ id }) => id).join()
   const asking = new Set(open.map(({ botId }) => botId))
   const asks = (m: Message) => !!m.botId && asking.has(talk?.helpers.get(m.id) ?? m.botId)
+  // Who gets a message that waits for a working bot's next step.
+  const steeredBot = (runId: string) => {
+    const id =
+      state.messages.find((m) => m.runId === runId && m.botId)?.botId ??
+      all.findLast((m) => m.botId && m.status === 'working')?.botId
+    return state.bots.find((b) => b.id === id)?.name ?? agent.name
+  }
   const drawRows = (draw: (m: Message, before?: Message, next?: Message) => ReactNode) =>
     __BRANDED__ ? (
       <Rows
@@ -3667,6 +3676,14 @@ function ChatView({
                     {!own && m.approval && <ApprovalCard message={m} action={action} />}
                     {!own && !typing && !!m.steps?.length && <ToolSteps steps={m.steps} />}
                     {!sent && stuck && <Unsent again={sendWaiting} remove={release} busy={openingDrafts} />}
+                    {own && m.steer && (
+                      <div className="recall-status steer-status" role="status">
+                        {m.steer === 'seen' ? <Check size={14} /> : <Clock3 size={14} />}
+                        {m.steer === 'seen'
+                          ? 'Seen while working'
+                          : steeredBot(m.runId) + ' will see this at its next step'}
+                      </div>
+                    )}
                     {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (
                       <div className="recall-status">
                         <EyeOff size={13} />

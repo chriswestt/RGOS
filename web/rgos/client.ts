@@ -164,6 +164,8 @@ export type Message = {
   }
   steps?: ToolStep[]
   queued?: true
+  // On the owner's message: sent while a bot was working, to join that turn.
+  steer?: 'waiting' | 'seen'
   quoteRange?: QuoteRange
   id: string
   threadId: string

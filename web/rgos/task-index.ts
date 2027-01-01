@@ -11,6 +11,24 @@ export type CurrentTask = {
 export type Group = { paused: CurrentTask[]; working: CurrentTask[] }
 type Source = { run: Run; order: number; replies: number; first?: Message; byThread: Map<string, CurrentTask> }
 
+// A message sent while a bot works joins that turn. The turn already running
+// answers it, so its own run is no second task.
+const steeredRuns = (messages: Message[]) =>
+  new Set(messages.filter((m) => !m.botId && m.steer).map((m) => m.runId))
+
+// Such a run's own reply row never speaks: leave it out of the chat.
+export function withoutSteered(messages: Message[]) {
+  const steered = steeredRuns(messages)
+  if (!steered.size) return messages
+  return messages.filter(
+    (m) =>
+      !m.botId ||
+      !steered.has(m.runId) ||
+      m.status === 'paused' ||
+      (m.status !== 'working' && (!!m.text || !!m.attachments?.length)),
+  )
+}
+
 // A request belongs to its original chat and can also have several active
 // branches in a group. Keep one row per chat and run, with a jump target
 // from that chat only. A group must not inherit the private request text.
@@ -29,8 +47,11 @@ export function taskIndex(runs: Run[], messages: Message[]) {
     rows.push(entry)
     return entry
   }
+  const steered = steeredRuns(messages)
   for (const [order, run] of runs.entries()) {
     if (run.status !== 'working' && run.status !== 'paused') continue
+    // A paused one keeps its row, which holds Resume and Stop.
+    if (run.status === 'working' && steered.has(run.id)) continue
     const source = { run, order, replies: 0, byThread: new Map<string, CurrentTask>() }
     active.set(run.id, source)
     add(run.threadId, source)
