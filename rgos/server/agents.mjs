@@ -332,7 +332,8 @@ export function createAgents({
             WHERE mine.id=? AND (SELECT COUNT(*) FROM jobs WHERE runId=r.id AND parent IS NULL)=1
             AND NOT EXISTS(SELECT 1 FROM task_attempts t WHERE t.messageId=a.id AND (t.ended IS NULL OR t.ended>mine.createdAt))
             AND NOT EXISTS(SELECT 1 FROM messages x WHERE x.threadId=mine.threadId AND x.rowid>a.rowid
-              AND x.rowid<(SELECT MIN(rowid) FROM messages WHERE runId=mine.id))`,
+              AND x.rowid<(SELECT MIN(rowid) FROM messages WHERE runId=mine.id)
+              AND x.id NOT IN (SELECT messageId FROM steers WHERE state='answered'))`,
           job.botId,
           job.runId,
         ))

@@ -94,6 +94,8 @@ const agentTables = {
   agent_approvals: 'messageId summary details keys exec status result',
   agent_grants: 'requestId botId keys summary',
   agent_settings: 'name value',
+  steers: 'messageId runId jobId placeholderId replyId state',
+  attachment_transcripts: 'attachmentId text language duration failure at',
 }
 const tasks = {
   work_tasks: 'workspace id project title projectKey titleKey createdAt latest',
