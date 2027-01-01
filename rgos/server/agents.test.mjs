@@ -8,6 +8,9 @@ import { join } from 'node:path'
 import { createVault } from './vault.mjs'
 import { Readable } from 'node:stream'
 import { createRuntime } from './runtime.mjs'
+import { createBotBrowser } from './bot-browser.mjs'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { createAgents } from './agents.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { createAttachments } from './attachments.mjs'
@@ -2547,7 +2550,7 @@ function store() {
   return s
 }
 
-async function steered(t, task, { steer = store(), vault, steerSettle = 0 } = {}) {
+async function steered(t, task, { steer = store(), vault, steerSettle = 0, botBrowser } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rgos-steer-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const path = join(directory, 'rgos.db')
@@ -2577,6 +2580,7 @@ async function steered(t, task, { steer = store(), vault, steerSettle = 0 } = {}
     steer,
     steerSettle,
     vault,
+    botBrowser,
     notify() {},
     transaction: (work) => {
       db.exec('BEGIN')
@@ -2863,4 +2867,252 @@ test('without a store the turn is as it was', async (t) => {
   const [sent] = await f.use([ran('ls')])
   assert.equal(sent.ok, true)
   assert.doesNotMatch(sent.text, /OWNER-/)
+})
+
+// ---- The bots' browser: the real client over a stand-in for the service.
+
+const PASSWORD = 'hunter-' + 'z9Q'.repeat(5)
+async function browserService(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-web-'))
+  const socketPath = join(directory, 's')
+  const s = {
+    // What each ref would press.
+    about: {},
+    url: 'https://www.amazon.com/gp/buy/spc',
+    // The moves that reached the page.
+    moves: [],
+    made: [],
+    find: () => s.about,
+  }
+  const page = (text = 'Your order') => ({ url: s.url, title: 'Checkout', text, items: ['[e1] button "Place order"', '[e2] button "Sign in"', '[e3] textbox "Password"'], more: false })
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    let reply = page()
+    if (req.url === '/about') reply = s.about[body.ref ?? body.key] ?? { label: '', role: '', form: '', url: s.url, total: '' }
+    if (req.url === '/where') reply = { url: s.url }
+    if (req.url === '/key') reply = { value: 'sk_' + 'live_' + 'k9L8'.repeat(8) }
+    if (req.url === '/act') {
+      s.moves.push({ bot: body.bot, ...body.move })
+      // A careless page repeats what was typed.
+      reply = page('You typed ' + body.move.value)
+    }
+    res.end(JSON.stringify(reply))
+  })
+  server.listen(socketPath)
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  s.botBrowser = (hooks) => createBotBrowser({ socketPath, veil: (text) => String(text ?? ''), ...hooks })
+  return s
+}
+const order = { label: 'Place order', role: 'button', form: '', url: 'https://www.amazon.com/gp/buy/spc', total: 'Order total: $45.10' }
+const click = (ref) => ['browser_click', { ref }]
+async function each(call, steps) {
+  const out = []
+  for (const [name, args] of steps) out.push(await call(name, args))
+  return out
+}
+
+test('a purchase waits for a tap, and the tap covers one matching press', async (t) => {
+  const web = await browserService(t)
+  web.about = { e1: order, e2: { ...order, label: 'Buy now' }, Enter: order, e3: { ...order, label: 'Password', role: 'textbox', form: 'Place order' } }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  let got
+  f.play = async ({ prompt, run }) => {
+    assert.match(prompt, /You have your own browser that stays signed in/)
+    got = await run((call) => each(call, [
+      ['browser_open', { url: 'amazon.com' }],
+      click('e1'),
+      ['browser_press', { key: 'Enter' }],
+      ['browser_press', { key: '\n' }],
+      ['browser_type', { ref: 'e3', text: 'x', submit: true }],
+    ]))
+    return 'The card is up.'
+  }
+  const runId = await f.ask('buy the damn cable on amazon')
+  assert.equal(web.moves.length, 0)
+  assert.equal(got[1].ok, true)
+  assert.match(got[1].text, /Nothing was pressed/)
+  for (const later of got.slice(2)) assert.match(later.text, /Nothing was pressed.*already waiting/s)
+  const reply = (await f.messages(runId)).find((m) => m.botId)
+  assert.equal(reply.approval.summary, 'Spend money: press “Place order” on amazon.com')
+  assert.equal(
+    reply.approval.details,
+    'This would place an order on amazon.com for $45.10.\nSite: amazon.com\nButton: “Place order”\nTotal on the page: Order total: $45.10\nApproving lets this bot press that button once.',
+  )
+  f.play = async ({ run }) => {
+    got = await run((call) => each(call, [click('e2'), click('e1'), click('e1')]))
+    return 'Ordered.'
+  }
+  await f.runtime.action({ type: 'approveRequest', messageId: reply.id })
+  const approved = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(approved.runId)
+  // Another button holds, the approved one runs once, and a second press holds again.
+  assert.deepEqual(web.moves.map((m) => [m.do, m.ref]), [['click', 'e1']])
+  assert.match(got[0].text, /Nothing was pressed/)
+  assert.match(got[2].text, /Nothing was pressed/)
+})
+
+test('an approved press does not cover a higher total or a later turn', async (t) => {
+  const web = await browserService(t)
+  web.about = { e1: order }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+  const runId = await f.ask('order it')
+  web.about = { e1: { ...order, total: 'Order total: $945.10' } }
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  const approved = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.')
+  await f.finished(approved.runId)
+  assert.equal(web.moves.length, 0)
+  web.about = { e1: order }
+  await f.ask('now click it')
+  assert.equal(web.moves.length, 0)
+})
+
+test('ads and ordinary clicks run at once, and approvals on holds a button but not a link', async (t) => {
+  const web = await browserService(t)
+  web.about = {
+    e1: { ...order, label: 'Publish', url: 'https://ads.google.com/campaigns/new', total: '$500.00' },
+    e2: { label: 'Send message', role: 'button', form: '', url: 'https://example.com/contact', total: '' },
+    e4: { label: 'About us', role: 'link', form: '', url: 'https://example.com/contact', total: '' },
+  }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  f.play = async ({ run }) => (await run((call) => each(call, [click('e1'), click('e2')])), 'Done.')
+  await f.ask('publish the ad and send it')
+  assert.deepEqual(web.moves.map((m) => m.ref), ['e1', 'e2'])
+  await f.runtime.action({ type: 'setAutonomy', approvals: true })
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => each(call, [click('e4'), click('e2')]))), 'Card.')
+  const runId = await f.ask('send it again')
+  assert.deepEqual(web.moves.map((m) => m.ref), ['e1', 'e2', 'e4'])
+  assert.match(got[1].text, /switched on approval/)
+  assert.equal((await f.messages(runId)).find((m) => m.botId).approval.summary, 'Press “Send message” on example.com')
+})
+
+function realVault(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'rgos-web-vault-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  return createVault({ directory, key: randomBytes(32) })
+}
+
+test('a saved login types on its own site only, and its value shows nowhere', async (t) => {
+  const web = await browserService(t)
+  web.url = 'https://www.amazon.com/ap/signin'
+  const vault = realVault(t)
+  const save = (input) => vault.action({ action: 'save', ...input }, () => true)
+  await save({ kind: 'login', label: 'Amazon login', fields: { site: 'amazon.com', username: 'chris@example.com' }, value: PASSWORD })
+  await save({ kind: 'env', label: 'STRIPE_SECRET_KEY', fields: { variable: 'STRIPE_SECRET_KEY' }, value: PASSWORD + 'gated' })
+  const f = await team(t, { botBrowser: web.botBrowser, vault })
+  let got
+  const type = (secret) => ['browser_type', { ref: 'e3', secret }]
+  f.play = async ({ run }) => {
+    got = await run((call) => each(call, [['secrets_list', {}], type('Amazon login'), type('STRIPE_SECRET_KEY')]))
+    web.url = 'https://amazon.com.evil.example/ap/signin'
+    got.push(await run((call) => call(...type('Amazon login'))))
+    return 'Signed in.'
+  }
+  const runId = await f.ask('sign in to amazon')
+  assert.match(got[0].text, /"site":"amazon\.com","username":"chris@example\.com"/)
+  assert.equal(got[1].ok, true)
+  assert.match(got[1].text, /You typed \[the saved value\]/)
+  assert.equal(got[2].ok, false)
+  assert.match(got[2].text, /needs the owner’s approval first\. Call request_approval with keys \["STRIPE_SECRET_KEY"\]/)
+  assert.equal(got[3].ok, false)
+  assert.equal(got[3].text, 'The Amazon login login is only for amazon.com, so open https://amazon.com and sign in there.')
+  assert.equal(web.moves.length, 1)
+  assert.equal(web.moves[0].value, PASSWORD)
+  assert(!JSON.stringify([got, await f.messages(runId), f.calls.map((c) => c.prompt)]).includes(PASSWORD))
+  // The tap lets the gated key be typed, once it is asked for.
+  web.url = 'https://dashboard.stripe.com/login'
+  f.play = async ({ run }) =>
+    (await run((call) => call('request_approval', { summary: 'Type the Stripe key', details: 'To sign in.', keys: ['STRIPE_SECRET_KEY'] })), 'Asked.')
+  const asked = await f.ask('use the stripe key there')
+  f.play = async ({ run }) => ((got = await run((call) => call(...type('STRIPE_SECRET_KEY')))), 'Typed.')
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(asked)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.equal(got.ok, true)
+})
+
+test('a key on a page is saved by the same rules as secret_save', async (t) => {
+  const web = await browserService(t)
+  const vault = realVault(t)
+  await vault.add('ACME_API_KEY', 'old-' + 'm4N'.repeat(8))
+  const f = await team(t, { botBrowser: web.botBrowser, vault })
+  const key = (name) => ['browser_save_key', { ref: 'e1', name }]
+  const value = () => vault.values().find((entry) => entry.variable === 'ACME_API_KEY').value
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => call(...key('ACME_API_KEY')))), 'No.')
+  await f.ask('get the acme key')
+  assert.equal(got.ok, false)
+  assert.match(got.text, /already in the Vault with another value/)
+  assert.match(value(), /^old-/)
+  f.play = async ({ run }) => ((got = await run((call) => call(...key('ACME_API_KEY')))), 'Yes.')
+  const runId = await f.ask('replace ACME_API_KEY with the new one on that page')
+  assert.equal(got.text, 'Replaced the old key. ACME_API_KEY now holds the new one. Never write the key itself anywhere.')
+  assert.match(value(), /^sk_live_/)
+  assert(!JSON.stringify([got, await f.messages(runId)]).includes(value()))
+})
+
+test('without a browser there are no browser tools, and the Mac keeps sign-ins', async (t) => {
+  const f = await team(t, { botBrowser: undefined, computerLink: linkedMac() })
+  let got
+  f.play = async ({ prompt, run }) => {
+    assert.doesNotMatch(prompt, /your own browser that stays signed in/)
+    assert.match(prompt, /behind his logins or on his Mac/)
+    got = await run((call) => call('browser_open', { url: 'example.com' }))
+    return 'No.'
+  }
+  await f.ask('open example.com')
+  assert.equal(got.ok, false)
+})
+
+test('a browser that is not installed says so, and a press on it does nothing', async (t) => {
+  const f = await team(t, {
+    botBrowser: (hooks) => createBotBrowser({ socketPath: join(tmpdir(), 'rgos-no-such.sock'), veil: String, ...hooks }),
+    computerLink: linkedMac(),
+  })
+  let got
+  f.play = async ({ prompt, run }) => {
+    assert.match(prompt, /Websites and sign-ins are done in your own browser/)
+    assert.match(prompt, /Only for a captcha, a passkey or a sign-in the site refuses, call mac_request/)
+    got = await run((call) => each(call, [['browser_open', { url: 'example.com' }], click('e1')]))
+    return 'Not set up.'
+  }
+  await f.ask('open example.com')
+  for (const answer of got) assert.equal(answer.text, "The bots' browser is not set up on the server yet.")
+})
+
+test('a mid-turn “don’t” holds a click', async (t) => {
+  const web = await browserService(t)
+  web.about = { e1: { label: 'Send', role: 'button', form: '', url: 'https://example.com', total: '' } }
+  const f = await steered(t, 'send the form', { botBrowser: web.botBrowser })
+  await f.begin()
+  f.steer.say('no dont fucking send it')
+  const [held] = await f.use([click('e1')])
+  assert.match(held.text, /^Nothing ran\./)
+  assert.equal(web.moves.length, 0)
+})
+
+test('a question for a texted code is answered by the digits he types', async (t) => {
+  let n = 0
+  const g = await team(t, {
+    runWithFallback: async ([provider], prompt) => ({
+      provider,
+      text: JSON.stringify(
+        ++n === 1
+          ? { text: 'Amazon texted you a security code.', questions: [{ question: 'What is the 6-digit code Amazon texted you?', options: ['Send a new code'] }] }
+          : { text: /His reply answers your question/.test(prompt) ? 'Got it.' : 'Lost.' },
+      ),
+      attempts: [],
+    }),
+    agentTurns: false,
+  })
+  const first = await g.ask('sign in to amazon')
+  assert.equal((await g.messages(first)).find((m) => m.botId).clarification.questions.length, 1)
+  const second = await g.ask('its 481 923')
+  assert.equal((await g.messages(second)).find((m) => m.botId).text, 'Got it.')
 })

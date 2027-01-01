@@ -13,6 +13,8 @@ import { pageReader } from './browse.mjs'
 import { createVault } from './vault.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createBotComputer } from './bot-computer.mjs'
+import { createBotBrowser } from './bot-browser.mjs'
+import { veiler } from './veil.mjs'
 import { createAvatar } from './avatar.mjs'
 import { workspaceApps } from './composio-project.mjs'
 import { createWorkService } from './work-service.mjs'
@@ -128,8 +130,15 @@ server.listen(Number(port), '127.0.0.1', () => {
   const computer = hostComputer({ directory: data, socket: process.env.RGOS_BROWSER_SOCKET })
   const aboutHost = hostContext(computer)
   const browse = pageReader(process.env.RGOS_BROWSER_SOCKET)
+  // The bots' own computer and browser, separate services on this host.
+  const botComputer = createBotComputer({ socketPath: process.env.RGOS_COMPUTER_SOCKET, vault })
+  const webSocket = process.env.RGOS_WEB_SOCKET
+  const botBrowser = webSocket
+    ? (hooks) => createBotBrowser({ socketPath: webSocket, veil: veiler(vault), computer: botComputer, ...hooks })
+    : undefined
   runtime = createRuntime({
     browse,
+    botBrowser,
     library: openLibrary(process.env.RGOS_LIBRARY_FILE),
     vaultContext: async (job, signal) =>
       [vault && (await integrations.context(job, signal)), aboutHost(job)].filter(Boolean).join('\n') || undefined,
@@ -143,8 +152,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     onChange,
     attachments,
     computerLink,
-    // The bots' own computer, a separate service on this host.
-    botComputer: createBotComputer({ socketPath: process.env.RGOS_COMPUTER_SOCKET, vault }),
+    botComputer,
     integrations,
     vault,
     // Bots work with tools unless this installation switches that off.

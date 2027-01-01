@@ -71,7 +71,7 @@ test('worker accepts optional agent settings and only computer sockets under /ru
   }
   for (const slots of [1, 8]) {
     const socket = '/run/rgos-computer/exec.sock'
-    const env = read(`RGOS_AGENT_TURNS='off'\nRGOS_AGENT_SLOTS=${slots}\nRGOS_COMPUTER_SOCKET='${socket}'`)
+    const env = read(`RGOS_AGENT_TURNS='off'\nRGOS_AGENT_SLOTS=${slots}\nRGOS_COMPUTER_SOCKET='${socket}'\nRGOS_WEB_SOCKET='/run/rgos-web/web.sock'`)
     assert.equal(env.RGOS_AGENT_TURNS, 'off')
     assert.equal(env.RGOS_AGENT_SLOTS, String(slots))
     assert.equal(env.RGOS_COMPUTER_SOCKET, socket)
@@ -83,6 +83,7 @@ test('worker accepts optional agent settings and only computer sockets under /ru
     'RGOS_AGENT_SLOTS=9',
     "RGOS_AGENT_SLOTS='1.5'",
     "RGOS_COMPUTER_SOCKET='run/exec.sock'",
+    "RGOS_WEB_SOCKET='/tmp/web.sock'",
     "RGOS_COMPUTER_SOCKET='/run/'",
     "RGOS_COMPUTER_SOCKET='/tmp/exec.sock'",
     "RGOS_COMPUTER_SOCKET='/run/../tmp/exec.sock'",

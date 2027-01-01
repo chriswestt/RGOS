@@ -171,6 +171,8 @@ export function createRuntime({
   absorb,
   postiz,
   botComputer,
+  // The bots' browser: ({ secret, save }) => client. Absent when not configured.
+  botBrowser,
   transcribe = whisper,
   // How long a running turn's steps wait to hear a voice note sent to it.
   steerHearing = 120000,
@@ -473,6 +475,7 @@ export function createRuntime({
     postiz,
     vault,
     browse,
+    botBrowser,
     attachments,
     mac: computerLink,
     // A reply that starts to act has answered its question card.
@@ -799,7 +802,9 @@ export function createRuntime({
             ? 'You cannot start it from this answer. If the task needs their computer, tell them to send “Use Noka to” followed by the task. Never claim you used it here.'
             : job.parent
               ? 'If the task needs it, report the exact task back. Never claim you used it here.'
-              : 'For anything behind his logins or on his Mac, call mac_request with the exact task: he taps once and it runs. Never ask him to type a command. Never say you used his Mac before it ran.')
+              : botBrowser
+                ? 'Websites and sign-ins are done in your own browser. For what only his Mac can do, or a captcha, passkey or refused sign-in, call mac_request with the exact task: he taps once and it runs. Never ask him to type a command. Never say you used his Mac before it ran.'
+                : 'For anything behind his logins or on his Mac, call mac_request with the exact task: he taps once and it runs. Never ask him to type a command. Never say you used his Mac before it ran.')
         : '',
       'Roster: ' +
         JSON.stringify(

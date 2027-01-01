@@ -6,8 +6,18 @@ export const questionGuide = [
   'Pick sensible defaults yourself and say what you picked. Only when a choice is really the owner’s and a wrong guess would waste the work, ask.',
   'Write a brief introduction in "text" and add "questions":[{"question":"Which channels?","multiSelect":true,"allowSkip":true,"options":[{"label":"Email","description":"Reach existing subscribers","recommended":true},"Social"]}].',
   'Ask 1 to 5 short questions with 1 to 6 distinct choices. Default is one selection plus a custom alternative. Set allowFreeText:false for fixed choices. A short description, one recommended option and danger:true for a risky choice are optional.',
-  'Never use a question card to collect a password, key or other sensitive data. Do not include steps or handoffs with questions. Otherwise answer directly.',
+  'Never use a question card to collect a password, key or other sensitive data. The code a website just texted or emailed him to sign in is fine to ask for. Do not include steps or handoffs with questions. Otherwise answer directly.',
 ].join(' ')
+
+// The code a site just texted or emailed to sign in may be asked for. A password,
+// a recovery code or anything off a card may not.
+const codeSent = /\b(?:text(?:ed|s)?|sms|e-?mail(?:ed|s)?|sent|sends)\b/i
+const codeName = /\b(?:one[ -]time (?:pass)?codes?|security codes?)\b/gi
+const kept = /\b(?:password|recovery|backup|seed|card|cvv|cvc)/i
+const askable = (s) => (codeSent.test(s) && !kept.test(s) ? s.replace(codeName, 'code') : s)
+// A question for such a code, and an answer that is one.
+const wantsCode = (s) => /\b(?:code|digits)\b/i.test(s) && codeSent.test(s)
+const codeAnswer = /^(?:(?:it['’]?s|its|code(?: is)?|the code is|here) :?)?\s*\d(?:[ -]?\d){3,7}$/
 
 const clean = (s, n) =>
   typeof s === 'string' &&
@@ -15,8 +25,8 @@ const clean = (s, n) =>
   s.length <= n &&
   !/[\u0000-\u001f\u007f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(s) &&
   !credential(s) &&
-  !/https?:\/\/|\b(?:passwords?|passcodes?|one.time code|security code|recovery phrase|seed phrase|credentials?)\b/i.test(
-    s,
+  !/https?:\/\/|\b(?:passwords?|passcodes?|one.time code|security code|recovery (?:phrase|codes?)|backup codes?|card number|cvv|cvc|seed phrase|credentials?)\b/i.test(
+    askable(s),
   )
 
 const normalized = (s) => s.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
@@ -126,6 +136,7 @@ function matches(item, value) {
   const text = plainAnswer(value)
   if (!text || text.includes('?')) return false
   if (item.allowSkip && skipped(text)) return true
+  if (item.allowFreeText !== false && wantsCode(item.question) && codeAnswer.test(text)) return true
   function index(part) {
     const label = item.options.findIndex((o) => {
       const name = normalized(o)

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { credential } from './memory.mjs'
+import { siteOf } from './toolbox.mjs'
 
 export const shimPath = fileURLToPath(new URL('./mcp-shim.mjs', import.meta.url))
 
@@ -44,10 +45,36 @@ const labels = {
   routine_pause: 'Updating a routine',
   web_read: 'Reading a page',
   request_approval: 'Asking for approval',
+  browser_open: 'Opening a page',
+  browser_look: 'Reading the page',
+  browser_click: 'Clicking on the page',
+  browser_type: 'Typing on the page',
+  browser_press: 'Pressing a key',
+  browser_choose: 'Choosing from a list',
+  browser_upload: 'Uploading a file',
+  browser_download: 'Downloading a file',
+  browser_screenshot: 'Taking a picture of the page',
+  browser_save_key: 'Saving a key from the page',
+}
+
+// What the bot is doing in its browser, in words. Never anything it types.
+function browsing(name, args, ctx) {
+  const plain = (text) => typeof text === 'string' && text && !credential(text) && (text.length > 40 ? text.slice(0, 39) + '…' : text)
+  if (name === 'browser_open' && typeof args?.url === 'string') {
+    const site = plain(siteOf(args.url))
+    return site && `Opening ${site}`
+  }
+  if (name === 'browser_type' && args?.secret !== undefined) return 'Typing a saved login'
+  if (name === 'browser_click') {
+    const item = plain(ctx?.pageNames?.get(String(args?.ref).replace(/[[\]\s]/g, '')))
+    return item && `Clicking “${item}”`
+  }
 }
 
 // A step that takes minutes says which file it is on.
-function label(name, args) {
+export function label(name, args, ctx) {
+  const web = browsing(name, args, ctx)
+  if (web) return web
   const file = name === 'transcribe' && typeof args?.path === 'string' && args.path.split('/').filter(Boolean).pop()
   if (file && !credential(file)) return `Listening to ${file.length > 60 ? file.slice(0, 59) + '…' : file}`
   return Object.hasOwn(labels, name) ? labels[name] : 'Working'
@@ -90,7 +117,7 @@ export async function openBridge({ toolbox, ctx, onAction, onProgress, shim = sh
     if (method !== 'call') return { error: 'Unknown request.' }
     if (!kinds.has(name)) return { error: 'That tool is not available.' }
 
-    tell(onProgress, { tool: name, label: label(name, args) })
+    tell(onProgress, { tool: name, label: label(name, args, ctx) })
     let outcome
     try {
       outcome = await toolbox.call(ctx, name, args ?? {})

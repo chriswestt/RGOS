@@ -16,6 +16,7 @@ const allowed = new Set([
   'RGOS_AGENT_TURNS',
   'RGOS_AGENT_SLOTS',
   'RGOS_COMPUTER_SOCKET',
+  'RGOS_WEB_SOCKET',
   'COMPOSIO_API_KEY',
   'RGOS_COMPOSIO_USER_ID',
 ])
@@ -112,8 +113,9 @@ export function readWorker(path) {
     if (seen.has('RGOS_OWNER_COMPUTER')) requireSafe(env.RGOS_OWNER_COMPUTER === '1')
     if (seen.has('RGOS_AGENT_TURNS')) requireSafe(env.RGOS_AGENT_TURNS === 'off')
     if (seen.has('RGOS_AGENT_SLOTS')) requireSafe(/^[1-8]$/.test(env.RGOS_AGENT_SLOTS))
-    if (seen.has('RGOS_COMPUTER_SOCKET')) {
-      const socket = env.RGOS_COMPUTER_SOCKET
+    for (const name of ['RGOS_COMPUTER_SOCKET', 'RGOS_WEB_SOCKET']) {
+      if (!seen.has(name)) continue
+      const socket = env[name]
       requireSafe(
         socket.startsWith('/run/') && !socket.endsWith('/') && normalize(socket) === socket && !/\p{Cc}/u.test(socket),
       )

@@ -520,3 +520,22 @@ test('a separate request can get its own card without resolving or inheriting th
   assert.equal(JSON.parse(focused).id, state.messages[3].id)
   assert.ok(!focused.includes(message.id))
 })
+
+test('a code a site just sent may be asked for; passwords, recovery codes and cards still may not', () => {
+  const ask = (question) => normalizeQuestions([{ question, options: ['Send a new code'] }])
+  for (const question of [
+    'What is the 6-digit code Amazon texted you?',
+    'Enter the one-time code sent to your phone.',
+    'Which security code did Google email you?',
+  ])
+    assert.equal(ask(question)?.length, 1, question)
+  for (const question of [
+    'What is your password? I sent a code too.',
+    'What is the security code?',
+    'Send me the security code on the back of your card.',
+    'Which recovery code was emailed?',
+    'What is the CVV they texted?',
+    'What is your card number?',
+  ])
+    assert.equal(ask(question), undefined, question)
+})

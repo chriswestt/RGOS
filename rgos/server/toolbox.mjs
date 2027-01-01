@@ -312,7 +312,10 @@ async function chatRead(deps, ctx, { teammate, chat, limit = 20, contains, befor
 }
 
 async function secretSave(deps, ctx, { name, value }) {
-  const saved = await deps.secrets.save(name.trim(), value.trim(), ctx)
+  return secretReply(await deps.secrets.save(name.trim(), value.trim(), ctx))
+}
+
+function secretReply(saved) {
   if (saved.replaced)
     return done(`Replaced the old key. ${saved.name} now holds the new one. Never write the key itself anywhere.`, `Replaced ${saved.name} in the Vault`)
   return saved.already
@@ -1150,12 +1153,13 @@ const tools = [
   tool(
     'secrets_list',
     'read',
-    'List the names of the Vault keys you can pass to computer_run, and which need approval. Values are never shown.',
+    'List the names of the Vault keys you can pass to computer_run, which need approval, and the saved website logins with their site and username. Passwords and key values are never shown.',
     object(),
     needs('vault'),
     async (deps) => {
       const names = await deps.vault.names()
-      return done(names, `Checked Vault key names: ${names.length}`)
+      const logins = (await deps.vault.logins?.()) ?? []
+      return done(logins.length ? { keys: names, logins } : names, `Checked Vault key names: ${names.length}`)
     },
   ),
   tool(
@@ -1244,7 +1248,7 @@ const tools = [
   tool(
     'mac_request',
     'act',
-    'Ask to use the owner’s own Mac, for anything behind their logins or on their computer, such as getting an API key from a web dashboard. They tap once and it runs. Then end your turn.',
+    'Ask to use the owner’s own Mac, for what only that computer can do: its files and apps, or a captcha, a passkey or a sign-in a website refuses. Websites and ordinary sign-ins are not for this when you have your own browser. They tap once and it runs. Then end your turn.',
     object({ task: text(1000, 'The exact task, complete enough to carry out on the Mac.') }, ['task']),
     (deps, ctx) => !!deps.mac?.status().linked && !ctx.job?.parent,
     async (deps, ctx, { task }) => {
@@ -1260,6 +1264,148 @@ const tools = [
     },
   ),
 ]
+
+// ---- the bots' own browser
+
+// What each ref on the last page is called, so a step can be named in words.
+function seen(ctx, page) {
+  ctx.pageNames ??= new Map()
+  for (const item of page.items ?? []) {
+    const [, ref, name] = /^\[([^\]]+)\][^"]*"(.*?)"/.exec(item) ?? []
+    if (ref) ctx.pageNames.set(ref, name)
+  }
+}
+const target = (ctx, ref) => {
+  const name = ctx.pageNames?.get(String(ref).replace(/[[\]\s]/g, ''))
+  return name ? quoted(name) : 'something on the page'
+}
+export const siteOf = (url) => {
+  const address = String(url ?? '').trim()
+  return URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : 'https://' + address)?.hostname.replace(/^www\./, '') || 'a page'
+}
+// The items come before the text, so a cut never loses what can be pressed.
+function onPage(ctx, { url, title, text: words, items, more, path: file }, summary) {
+  seen(ctx, { items })
+  return done({ url, title, ...(file && { saved_to: file }), more, items, text: words }, summary)
+}
+// A step on the page. `out` marks one that may have sent something.
+async function move(deps, ctx, step, summary, out) {
+  const page = await deps.browser.act(ctx.bot.id, step, ctx, ctx.signal)
+  if (out) ctx.reach?.()
+  return onPage(ctx, page, summary)
+}
+const ref = text(20, 'The ref of the item on the page, such as e7.')
+const browsing = needs('browser')
+
+tools.push(
+  tool(
+    'browser_open',
+    'read',
+    'Open a web page in your own browser, which stays signed in between turns. Returns the address, title, text and the things you can press or type into, each with a ref.',
+    object({ url: text(2000, 'A public web address.') }, ['url']),
+    browsing,
+    async (deps, ctx, { url }) =>
+      onPage(ctx, await deps.browser.open(ctx.bot.id, url, ctx.signal), `Opened ${short(siteOf(url), 60)}`),
+  ),
+  tool(
+    'browser_look',
+    'read',
+    'Read your open page again, after it changed or when a ref is refused. With more, get the next part of a long page.',
+    object({ more: flag('The next part of the same page.') }),
+    browsing,
+    async (deps, ctx, { more }) =>
+      onPage(ctx, await deps.browser.look(ctx.bot.id, { more }, ctx.signal), 'Looked at the page'),
+  ),
+  tool(
+    'browser_click',
+    'act',
+    'Click one item on your page. A click that spends money is not made: the owner is asked first.',
+    object({ ref }, ['ref']),
+    browsing,
+    (deps, ctx, args) => move(deps, ctx, { do: 'click', ref: args.ref }, `Clicked ${target(ctx, args.ref)}`, true),
+  ),
+  tool(
+    'browser_type',
+    'act',
+    'Fill one box on your page. Give text for ordinary words, a username or a code, or secret for a saved password or key. secret is the name of a saved login (it types the password; secrets_list shows the username) or of a Vault key. submit presses Enter after.',
+    object(
+      {
+        ref,
+        text: { type: 'string', maxLength: 10000 },
+        secret: text(100, 'A saved login’s name or a Vault key name. Never the value.'),
+        submit: flag('Press Enter afterwards.'),
+      },
+      ['ref'],
+    ),
+    browsing,
+    (deps, ctx, { ref: at, text: words, secret, submit }) => {
+      if ((words === undefined) === (secret === undefined))
+        return fail('Give either text or secret.', 'Did not type')
+      return move(
+        deps,
+        ctx,
+        { do: 'type', ref: at, submit: !!submit, ...(secret === undefined ? { text: words } : { secret }) },
+        secret === undefined ? `Typed into ${target(ctx, at)}` : 'Typed a saved login',
+        submit,
+      )
+    },
+  ),
+  tool(
+    'browser_press',
+    'act',
+    'Press a key on your page, such as Enter, Tab, Escape or ArrowDown.',
+    object({ key: text(40) }, ['key']),
+    browsing,
+    (deps, ctx, { key }) =>
+      move(deps, ctx, { do: 'press', key: /^[\r\n]$/.test(key) ? 'Enter' : key }, `Pressed ${short(key, 20)}`, /enter$|space$|^\s$/i.test(key)),
+  ),
+  tool(
+    'browser_choose',
+    'act',
+    'Pick one choice in a drop-down list on your page.',
+    object({ ref, option: text(300, 'The choice as the list words it.') }, ['ref', 'option']),
+    browsing,
+    (deps, ctx, args) => move(deps, ctx, { do: 'choose', ref: args.ref, option: args.option }, `Chose ${quoted(args.option)}`),
+  ),
+  tool(
+    'browser_upload',
+    'act',
+    'Give your page a file from /workspace, up to 25 MB, through its file box or upload button.',
+    object({ ref, path: path('The file, relative to /workspace or absolute.') }, ['ref', 'path']),
+    browsing,
+    (deps, ctx, args) =>
+      move(deps, ctx, { do: 'upload', ref: args.ref, path: args.path }, `Uploaded ${short(args.path.split('/').pop(), 80)}`, true),
+  ),
+  tool(
+    'browser_download',
+    'act',
+    'Click a download on your page and save the file in /workspace, up to 25 MB.',
+    object({ ref, path: path('Where to save it, such as /workspace/report.pdf.') }, ['ref', 'path']),
+    browsing,
+    (deps, ctx, args) =>
+      move(deps, ctx, { do: 'download', ref: args.ref, path: args.path }, `Downloaded ${short(args.path.split('/').pop(), 80)}`),
+  ),
+  tool(
+    'browser_screenshot',
+    'read',
+    'Save a picture of your page in /workspace, to look at or to send with file_send.',
+    object({ path: path('Where to save it, such as /workspace/page.png.') }, ['path']),
+    browsing,
+    async (deps, ctx, args) => {
+      const saved = await deps.browser.shot(ctx.bot.id, args.path, ctx.signal)
+      return done(saved, 'Took a picture of the page')
+    },
+  ),
+  tool(
+    'browser_save_key',
+    'act',
+    'Save a key shown on your page straight into the Vault, without reading it. The same rules as secret_save: a new name is added, and a saved key is replaced only when the owner’s message of this turn says to.',
+    object({ ref, name: text(80, 'Capitals, ending in _KEY, _TOKEN, _SECRET or _PASSWORD.') }, ['ref', 'name']),
+    needs('browser', 'secrets'),
+    async (deps, ctx, args) =>
+      secretReply(await deps.browser.saveKey(ctx.bot.id, { ref: args.ref, name: args.name.trim() }, ctx.signal, ctx)),
+  ),
+)
 
 export function createToolbox(deps) {
   const veil = veiler(deps.vault)

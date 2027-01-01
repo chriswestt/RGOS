@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPostiz } from './postiz.mjs'
 import { createToolbox } from './toolbox.mjs'
+import { label as stepLabel } from './agent-bridge.mjs'
 
 const secret = 'sk-TOPSECRET1234567890'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -789,4 +790,70 @@ test('what only looks like a key counts in text, not in a picture or video', asy
   // A zero byte anywhere, even after the match, marks it as not text.
   const video = sending(inPieces(Buffer.concat([text, Buffer.alloc(10)]), 65536), { looks })
   assert.equal((await video.send()).ok, true)
+})
+
+// ---- the bots' browser
+
+const webPage = { url: 'https://www.shop.example/a', title: 'Shop', text: 'key ' + secret, items: ['[e1] button "Sign in"'], more: false }
+function browser(over) {
+  const calls = []
+  const rec = (name, reply) => async (...args) => (calls.push([name, ...args.filter((a) => !(a instanceof AbortSignal))]), reply)
+  return {
+    calls,
+    deps: {
+      open: rec('open', webPage),
+      look: rec('look', webPage),
+      about: rec('about', {}),
+      act: rec('act', { ...webPage, path: '/workspace/f.csv' }),
+      shot: rec('shot', { path: '/workspace/p.png' }),
+      saveKey: rec('saveKey', { name: 'ACME_API_KEY', already: false }),
+      ...over,
+    },
+  }
+}
+const browserRows = [
+  ['browser_open', { url: 'shop.example' }, 'Opened shop.example', 'read'],
+  ['browser_look', { more: true }, 'Looked at the page', 'read'],
+  ['browser_click', { ref: 'e1' }, 'Clicked “Sign in”', 'act'],
+  ['browser_type', { ref: 'e1', text: 'hello' }, 'Typed into “Sign in”', 'act'],
+  ['browser_type', { ref: 'e1', secret: 'Shop login', submit: true }, 'Typed a saved login', 'act'],
+  ['browser_press', { key: 'Escape' }, 'Pressed Escape', 'act'],
+  ['browser_choose', { ref: 'e1', option: 'Blue' }, 'Chose “Blue”', 'act'],
+  ['browser_upload', { ref: 'e1', path: '/workspace/a.pdf' }, 'Uploaded a.pdf', 'act'],
+  ['browser_download', { ref: 'e1', path: '/workspace/f.csv' }, 'Downloaded f.csv', 'act'],
+  ['browser_screenshot', { path: '/workspace/p.png' }, 'Took a picture of the page', 'read'],
+  ['browser_save_key', { ref: 'e1', name: 'ACME_API_KEY' }, 'Saved ACME_API_KEY in the Vault', 'act'],
+]
+
+test('the browser tools use the bot’s own tab, with closed schemas and veiled pages', async () => {
+  const web = browser()
+  const { deps } = fakes({ browser: web.deps, secrets: { save: async () => {} }, vault: { values: () => [{ variable: 'PAGE_KEY', value: secret }], names: async () => [] } })
+  const box = createToolbox(deps)
+  let sent = 0
+  const ctx = context({ reach: () => sent++ })
+  const listed = box.list(ctx)
+  for (const [name, args, summary, kind] of browserRows) {
+    assert.equal(listed.find((t) => t.name === name).inputSchema.additionalProperties, false)
+    const result = await box.call(ctx, name, args)
+    assert.deepEqual([result.ok, result.summary, result.kind], [true, summary, kind], name)
+    assert(!result.content.includes(secret), name)
+  }
+  assert.deepEqual(web.calls.map((c) => c[1]), web.calls.map(() => ctx.bot.id))
+  // Only what may have sent something counts as out.
+  assert.equal(sent, 3)
+  for (const args of [{ ref: 'e1' }, { ref: 'e1', text: 'a', secret: 'b' }])
+    assert.equal((await box.call(ctx, 'browser_type', args)).content, 'Give either text or secret.')
+})
+
+test('no browser, no browser tools', () => {
+  const box = createToolbox(fakes().deps)
+  assert(!box.list(context()).some((t) => t.name.startsWith('browser_')))
+})
+
+test('the step labels say what the browser is doing, never what is typed', () => {
+  const ctx = { pageNames: new Map([['e1', 'Sign in']]) }
+  assert.equal(stepLabel('browser_open', { url: 'https://www.amazon.com/x?q=1' }, ctx), 'Opening amazon.com')
+  assert.equal(stepLabel('browser_click', { ref: 'e1' }, ctx), 'Clicking “Sign in”')
+  assert.equal(stepLabel('browser_type', { ref: 'e1', secret: 'Amazon login' }, ctx), 'Typing a saved login')
+  assert.equal(stepLabel('browser_type', { ref: 'e1', text: '481923' }, ctx), 'Typing on the page')
 })
