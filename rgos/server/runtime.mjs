@@ -2041,6 +2041,11 @@ export function createRuntime({
       const allowed = allowances.approval('chatgpt')
       return () => !closed && allowed() && version === studioRevocations.get(botId)
     },
+    // Every open screen shows a deleted file as deleted at once.
+    fileRemoved(messageId) {
+      const row = one('SELECT runId,threadId FROM messages WHERE id=?', messageId)
+      if (row) notify({ type: 'message', runId: row.runId, threadId: row.threadId })
+    },
     inspectMemory(threadId, messageId) {
       getThread(threadId)
       if (messageId !== undefined)

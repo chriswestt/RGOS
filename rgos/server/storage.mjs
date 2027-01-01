@@ -57,6 +57,7 @@ export function openStorage({ directory, statfs = statfsSync }) {
         requireSpace()
         return runtime.deliverWebhook(id, key, data)
       },
+      fileRemoved: runtime.fileRemoved,
       inspectMemory: runtime.inspectMemory,
       importMemory(data, session) {
         if (data?.action === 'approve') requireSpace()

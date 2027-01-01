@@ -1376,7 +1376,11 @@ export function createAgents({
         const request =
           computer?.put && attachments?.listFor && one('SELECT id,threadId FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         if (request) {
-          const wanted = attachments.list(request.id).map((file) => ({ ...file, messageId: request.id, chat: request.threadId }))
+          // A file he deleted has no bytes to copy.
+          const wanted = attachments
+            .list(request.id)
+            .filter((file) => !file.deleted)
+            .map((file) => ({ ...file, messageId: request.id, chat: request.threadId }))
           // A teammate gets only the files of the message that started the request.
           if (!job.parent) {
             const recent = new Set(
@@ -1385,7 +1389,7 @@ export function createAgents({
                 .map((row) => row.id),
             )
             for (const file of attachments.listFor(job.threadId, { limit: 200 }))
-              if (recent.has(file.messageId)) wanted.push({ ...file, chat: job.threadId })
+              if (recent.has(file.messageId) && !file.deleted) wanted.push({ ...file, chat: job.threadId })
           }
           let copies = 0
           let bytes = 0
