@@ -45,7 +45,6 @@ Known not to be covered:
 
 - The spending check reads words (top of `web-spend.mjs`). It misses a shop whose plain "Continue" charges without showing a total; a button that is only an icon or picture, outside a form that says "pay"; other languages; one-click offers and saved cards that charge on "Continue", "Yes" or "Add" with no total and no sign of money in the address; words a site made up ("Unlock"); a switch or tick box that turns on a charge; a button drawn by script that does something else than it says; and a form that sends itself when a box is filled or on blur.
 - After a tap, the code does not tell one purchase from the next on that site. A second order in the same turn, at no higher total, rests on the bot's instruction.
-- What he calls off mid-turn does not take back a gated key already approved for commands. Past the held step, not running it rests on the model.
 - No model can see a screenshot.
 - A site that wants a human goes to the owner's Mac.
 - The model client's own web search does not pass the bridge, so a mid-turn message waits for the next tool call.

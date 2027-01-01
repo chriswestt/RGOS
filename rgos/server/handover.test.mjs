@@ -667,6 +667,60 @@ test('in a plain order, what the teammate is told or asked to do is not a wait o
   ])
     assert.deepEqual(who(text), [], text)
 })
+const calledOff = [
+  'dnt send it', 'dont send it', 'do not send that', 'donot send it', 'rather not', 'id rather not send it',
+  'actually nah', 'nah leave it', 'nah', 'no', 'no no no', 'wait', 'wait wait', 'hold', 'hold your horses',
+  'hang on', 'hang on a sec', 'one sec', 'one sec before you send', 'pause', 'pause that', 'whoa whoa', 'whoa',
+  'woah hold up', 'bro stop', 'stfu and stop', 'kill it', 'kill that', 'kill the send', 'dont', 'dnot send',
+  'dotn send it', 'stpo', 'stopp', 'cancle it', 'cancel that shit', 'not that one', 'thats the wrong client',
+  'wrong client', 'wrong one', 'wrong file', 'thats wrong', 'that price is wrong', 'not her', 'nvm', 'nm',
+  'forget bout it', 'forget about it', 'ignore that', 'ignore my last message', 'ignore what i said', 'disregard',
+  'disregard that', 'scrap that', 'scrap it', 'scratch it', 'bin it', 'delete that draft dont send', 'abandon it',
+  'abandon ship', 'call it off', 'back off', 'lay off', 'shelve it', 'shelve that', 'table it', 'table that for now',
+  'park it', 'save it as a draft', 'just draft it', 'draft only', 'keep it as a draft', 'keep it in drafts',
+  'i take it back', 'take that back', 'not anymore', 'no longer needed', 'dont bother', 'dont do it', 'let it be',
+  'let it go', 'leave it', 'leave it for now', 'leave that for tomorrow', 'send it tomorrow instead',
+  'tomorrow not today', 'not today', 'later', 'do it later', 'after i check', 'let me check first',
+  'let me see it first', 'i wanna see it first', 'show me before you send', 'before you send lemme see',
+  'only draft it', 'i changed my mind', 'nevermind that', 'never mind', 'no dont', 'no, dont send', 'bro no',
+  'fuck no', 'hell no', 'absolutely not', 'hard no', 'negative', 'nope', 'i said no', 'i dont want it sent',
+  'shouldnt send that', 'you shouldnt send it', 'should not go out', 'that shouldnt go out yet', 'cant send that',
+  'we cant send that', 'no need', 'no need to send it', 'its not needed', 'skip', 'skip her', 'skip the send',
+  'skip bob', 'drop bob', 'remove bob from it', 'take bob off', 'send it to nobody', 'stahp', 'stop stop', 'ABORT',
+  'im not sure about this', 'not sure anymore', 'maybe not', 'actually maybe not', 'on second thought no', 'scratch',
+  'unsend it', 'undo that', 'dont u dare', 'dont you fucking dare', 'NOOOO', 'noooo', 'nooo dont', 'noo',
+]
+const carriedOn = [
+  'dont forget the logo', 'never mind the typo, send it', 'nevermind the typo just send it',
+  'stop by Rachels chat first', 'wait til the ads are live then post', 'wait until its live then post it',
+  'no problem send it', 'not bad, ship it', 'cancel the old one and send the new one',
+  'leave the subject line as it is and send', 'no rush', 'no worries take your time', 'dont worry about the budget',
+  'dont stop', 'dont stop till its done', 'never stop', 'i dont care just send it', 'why dont you add a logo',
+  'add a stop sign to the logo', 'make it a non stop flight', 'the bus stop ad too', 'also add the cancel button',
+  'put "cancel anytime" in the footer', 'mention they can cancel anytime', 'subject should be dont miss out',
+  'headline: never pay full price', 'write "no fees" in it', 'no fees, say that in the email', 'no emojis',
+  'no emojis please', 'not too long', 'not so formal', 'make sure its not too long', 'dont make it too long',
+  'dont use emojis', 'never use the word synergy', 'yeah dont use that font', 'forget the blue, use red',
+  'leave out the price', 'leave the logo as it is', 'leave a note for bob', 'march only', 'use the march numbers',
+  'make it banana instead', 'also tell EVA', 'thanks man', 'and hurry up', 'send it now', 'go ahead', 'yes send it',
+  'ok go', 'perfect send', 'i cant wait to see it', 'dont forget to cc me', 'not gonna lie looks good send it',
+  'no cap this is fire send it', 'nah its good send it', 'no its fine send it', 'nope all good, send',
+  'wait is it done yet', 'wait til you see the numbers lol send them', 'stop asking and send it', 'stop being slow',
+  'dont ask me just do it', 'dont ask, send it', 'just do it dont check with me', 'no need to ask me just send',
+  'undo the bold', 'drop the price to 20', 'drop it in the shared folder', 'skip the intro and send',
+  'hold it to 3 sentences', 'change of plan add bob too', 'actually add bob too', 'actually make it shorter',
+  'use bob@x.com not the old one', 'send to bob not alice', 'and dont forget the attachment',
+  'the client said no rush', 'bob said stop by friday', 'its due at noon not 5', 'i said send it',
+  'halt the ads campaign and tell rachel', 'stop the ads too', 'pause the ads', 'also cancel my 3pm',
+  'abort mission lol jk send it', 'jk send it', 'just kidding send it', 'you never disappoint, send it',
+  'never better', 'no more than 100 words', 'no longer than a page', 'not only bob but alice too',
+  'if not bob then alice',
+]
+
+test('the reviewer’s take-backs withdraw, and its follow-ups keep what he allowed', () => {
+  assert.deepEqual(calledOff.filter((words) => !takesBack(words)), [])
+  assert.deepEqual(carriedOn.filter((words) => takesBack(words)), [])
+})
 
 test('a wait on his signal counts with "the", "on my", "pending" and no subject at all', () => {
   for (const wait of [

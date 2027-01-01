@@ -87,13 +87,13 @@ The owner does not have to wait for a reply to add something or call it off. His
 
 **How it arrives.** The words are added to a tool result, each line starting with a code such as `OWNER-1a2b3c4d`. The code is new each turn and only the briefing names it, so text from a page or file cannot pass for him. Saved keys show as names.
 
-**A step that changes something is held.** It does not run. The bot gets the message instead and decides again. Changing steps stay held until the bot has shown it read the words: a call that comes after they were returned, with no other call running and at least a second of quiet. Each web search in between holds one more changing step. Read steps run and carry the message back.
+**A step that changes something is held.** It does not run. The bot gets the message instead and decides again. Changing steps stay held until the bot has shown it read the words: a call that comes after they were returned, with no other call running and at least a second of quiet. A web search in between holds one more changing step, once for each message. Read steps run and carry the message back.
 
 **What it allows.** From delivery on it counts as his own words: it can name teammates, order a delete, switch on a routine or replace a key. A detail he adds or swaps leaves the rest allowed.
 
-**What it calls off.** "Don't", "stop", "wait", "cancel", "never mind", a "no" that opens what he says and the like (`takesBack()` in `handover.mjs`) withdraw what the turn was allowed: teammates, his earlier orders and a browser tap. A refused step then quotes what he said. A second try or **Resume** does not bring them back. It does not take back a gated key already approved for commands.
+**What it calls off.** "Don't", "stop", "wait", "cancel", "never mind", a "no" that opens what he says and the like (`takesBack()` in `handover.mjs`) withdraw what the turn was allowed: teammates, his earlier orders and what a tap approved: gated keys and the browser. A refused step then quotes what he said. A second try or **Resume** does not bring them back. A resumed turn is told what he wrote since, also when the reply to that was stopped or failed, and holds its first changing step.
 
-**When it cannot join.** A waiting message that calls something off, but may not join, holds every changing step until the turn ends. A teammate doing the work hears what he calls off too.
+**When it cannot join.** A waiting message that calls something off, but may not join, holds every changing step until the turn ends. Any other that may not join holds one step, unless it plainly adds ("also …", "and …", "… too"). A teammate doing the work hears everything he sends and holds its next changing step.
 
 **Voice notes.** A changing step waits while the note is heard, up to two minutes. If it cannot be heard, changing steps are held and the note runs as its own turn.
 

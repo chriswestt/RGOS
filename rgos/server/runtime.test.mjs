@@ -1518,3 +1518,89 @@ test('a resumed turn is told every take-back, however many messages followed', a
   assert.match(briefed, /"note 5"/)
   assert.doesNotMatch(briefed, /"note 4"/)
 })
+
+// Resume, then something happens to the turn that carried his "dont".
+for (const [name, end] of [
+  ['he stops it', (d, own, second) => d.app.action({ type: 'stop', runId: second.runId })],
+  ['it hits a limit', (d, own) => own.fail('quota')],
+  ['it fails', (d, own) => own.fail('denied')],
+])
+  test(`a resumed send still waits when ${name} before answering his “dont”`, async (t) => {
+    const d = await joined(t)
+    const first = await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    const second = await d.say('no wait dont send that')
+    await d.use(turn, look)
+    turn.fail('transient')
+    const own = await d.call(2)
+    await d.app.action({ type: 'resume', runId: first.runId })
+    await end(d, own, second)
+    const again = await d.call(3)
+    assert.match(again.prompt, /wrote these in this chat, in order\..*no wait dont send that/)
+    const [, held] = await d.use(again, ['update_owner', { text: 'On it.' }], run('send-invoice'))
+    assert.equal(held.ok, false)
+    assert.match(held.text, /no wait dont send that/)
+    assert.deepEqual(d.ran, [])
+  })
+
+for (const words of ['thats the wrong client', 'hang on', 'no wait']) {
+  test(`a teammate about to send waits once for “${words}”`, async (t) => {
+    const d = await joined(t)
+    await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+    await d.say('tell Rachel to send the invoice to bob')
+    const turn = await d.turn(1)
+    const asking = session(t, turn.hooks.tools.mcp)(toRachel)
+    const helper = await d.call(2)
+    await d.say(words)
+    const call = session(t, helper.hooks.tools.mcp)
+    const held = await call(run('rachel-send'))
+    assert.equal(held.ok, false)
+    assert(held.text.includes(words), held.text)
+    assert.deepEqual(d.ran, [])
+    helper.done('Held.')
+    await asking
+  })
+  test(`“${words}” behind a message that cannot join holds the send`, async (t) => {
+    const d = await joined(t)
+    await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    await d.say('here is the other one', { model: 'chatgpt' })
+    await d.say(words)
+    const [sent] = await d.use(turn, run('send-invoice'))
+    assert.equal(sent.ok, false)
+    assert(sent.text.includes(words), sent.text)
+    assert.deepEqual(d.ran, [])
+  })
+}
+
+test('behind a message that cannot join, an addition holds nothing and anything else holds once', async (t) => {
+  for (const [words, held] of [['also cc dan', false], ['its the march one', true]]) {
+    const d = await joined(t)
+    await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    await d.say('and the other one', { model: 'chatgpt' })
+    await d.say(words)
+    const [sent] = await d.use(turn, run('send-invoice'))
+    assert.equal(sent.ok, !held, words)
+    if (held) {
+      await read()
+      assert.equal((await d.use(turn, run('send-invoice')))[0].ok, true)
+    }
+    d.app.close()
+  }
+})
+
+test('earlier web searches hold his message up once at most', async (t) => {
+  const d = await joined(t)
+  await d.say('research then send')
+  const turn = await d.turn(1)
+  for (let i = 0; i < 3; i++) turn.hooks.tools.onEvent({ type: 'tool', provider: 'claude', name: 'web_search' })
+  await d.say('in euros')
+  await d.use(turn, look)
+  const answers = []
+  for (let i = 0; i < 2; i++) {
+    await read()
+    answers.push((await d.use(turn, run('send')))[0].ok)
+  }
+  assert.deepEqual(answers, [false, true])
+})

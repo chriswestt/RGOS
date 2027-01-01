@@ -2754,12 +2754,15 @@ test('with no way to message anyone, a message naming a teammate waits, and a ho
   const f = await steered(t, 'Send the invoice.')
   await f.begin()
   f.steer.say('fucking tell Rachel to check it')
-  const [sent] = await f.use([ran('ls')])
+  // It waits for its own turn. The step in hand waits once for him to be read.
+  const [once, sent] = await f.use([ran('ls'), ran('ls')])
+  assert.match(once.text, /fucking tell Rachel to check it/)
   assert.equal(sent.ok, true)
   assert.equal(f.steer.queue.length, 1)
   f.steer.say('stop, dont send anything')
   const [read, held] = await f.use([['team_list', {}], ran('send-invoice')])
-  assert.doesNotMatch(read.text, /OWNER-|Rachel to check/)
+  // It is not handed over, but the bot reads what it says.
+  assert.match(read.text, /stop, dont send anything/)
   assert.match(held.text, /hold on.*next turn/)
   assert.equal(f.steer.queue.length, 2)
   assert.deepEqual(f.machine.ran.map((run) => run.command), ['ls'])
@@ -3352,6 +3355,101 @@ test('an approved total covers one paying press, a higher one or another site as
   assert.equal(steps.next, undefined)
 })
 
+// A take-back mid-turn against what a tap had allowed. The pause lets the next
+// step count as one chosen after his words were read.
+const heard = () => settle(1100)
+const why = 'He said “no wait dont” after allowing this. Carry on without it, or ask him if he still wants it.'
+async function approve(f, runId) {
+  const card = (await f.messages(runId)).find((m) => m.botId && m.approval)
+  const before = new Set((await f.messages()).map((m) => m.runId))
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const line = (await f.messages()).find((m) => !m.botId && m.text === 'Approved.' && !before.has(m.runId))
+  await f.finished(line.runId)
+  return line.runId
+}
+const pay = ['computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }]
+const askToPay = ['request_approval', { summary: 'Pay the hosting', details: 'Invoice 12.', keys: ['STRIPE_SECRET_KEY'] }]
+
+for (const [words, kept] of [['no wait dont', false], ['march only', true]])
+  test(`“${words}” mid-turn ${kept ? 'keeps' : 'takes back'} an approved key`, async (t) => {
+    const machine = computer()
+    const f = await team(t, { botComputer: machine })
+    f.play = async ({ run }) => (await run((call) => call(...askToPay)), 'Card.')
+    const first = await f.ask('pay the hosting')
+    let got
+    f.play = async ({ run }) => {
+      await f.send(words)
+      got = await run(async (call) => {
+        const held = await call(...pay)
+        await heard()
+        return [held, await call(...pay), ...(kept ? [] : [await call(...askToPay)])]
+      })
+      return 'Okay.'
+    }
+    const second = await approve(f, first)
+    assert.match(got[0].text, /^Nothing ran/)
+    assert.equal(got[1].ok, kept, got[1].text)
+    assert.equal(machine.ran.length, kept ? 1 : 0)
+    if (kept) return
+    assert.equal(got[1].text, why)
+    // A new card and a new tap work as usual.
+    f.play = async ({ run }) => ((got = await run((call) => call(...pay))), 'Paid.')
+    await approve(f, second)
+    assert.equal(got.ok, true, got.text)
+    assert.equal(machine.ran.length, 1)
+  })
+
+for (const [words, kept] of [['no wait dont', false], ['march only', true]])
+  test(`“${words}” mid-turn ${kept ? 'keeps' : 'takes back'} an approved browser press`, async (t) => {
+    const web = await browserService(t)
+    web.about = { e1: order }
+    const f = await team(t, { botBrowser: web.botBrowser })
+    f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
+    const first = await f.ask('order it')
+    let got
+    f.play = async ({ run }) => {
+      await f.send(words)
+      got = await run(async (call) => {
+        const held = await call(...click('e1'))
+        await heard()
+        return [held, await call(...click('e1')), ...(kept ? [] : [await call(...click('e1'))])]
+      })
+      return 'Okay.'
+    }
+    const second = await approve(f, first)
+    assert.equal(got[1].ok, kept, got[1].text)
+    assert.equal(web.moves.length, kept ? 1 : 0)
+    if (kept) return
+    assert.equal(got[1].text, why)
+    // Trying once more puts a new card up, and that tap covers it.
+    assert.match(got[2].text, /Nothing was pressed/)
+    f.play = async ({ run }) => ((got = await run((call) => call(...click('e1')))), 'Ordered.')
+    await approve(f, second)
+    assert.equal(got.ok, true, got.text)
+    assert.equal(web.moves.length, 1)
+  })
+
+test('a later try never gets back a key he called off', async (t) => {
+  const f = await steered(t, 'Approved.')
+  const grant = () =>
+    f.db
+      .prepare('INSERT OR REPLACE INTO agent_grants SELECT requestId,?,?,? FROM runs WHERE id=?')
+      .run(f.job.botId, JSON.stringify(['STRIPE_SECRET_KEY']), 'Pay', f.job.runId)
+  grant()
+  await f.begin()
+  f.steer.say('no wait dont')
+  const [held] = await f.use([pay])
+  assert.match(held.text, /^Nothing ran/)
+  await f.session.close()
+  // Also with the message gone and the approval handed to the reply again.
+  f.steer.held.length = 0
+  grant()
+  await f.begin()
+  const [refused] = await f.use([pay])
+  assert.equal(refused.text, why)
+  assert.deepEqual(f.machine.ran, [])
+  assert.doesNotMatch(f.session.briefing.join('\n'), /you may use these keys/)
+})
 test('a tap does not pay for something else that shows no total', async (t) => {
   const at = (label, url, total = '', extra) => ({ label, role: 'button', url, total, ...extra })
   const approved = at('Pay now', 'https://shop.example.com/checkout', 'Total: $32.39')

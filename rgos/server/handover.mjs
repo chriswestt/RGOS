@@ -631,44 +631,93 @@ function before(read, self, earlier, reply) {
   return new Set()
 }
 
-// Whether a message sent while a bot works calls something off: then the step in
-// hand waits and what the turn was allowed needs his words again. A detail he
-// adds or swaps ("march only", "make it banana instead") is no take-back.
-const callsOff = set("stop cancel abort halt nvm nevermind undo jk don't never")
+// Whether a message sent while a bot works calls something off, so that what the
+// turn was allowed needs his words again. Holding a step until he is read does
+// not depend on this. A detail he adds or swaps is no take-back.
+const typos = new Map(Object.entries({ dnt: "don't", donot: "don't", dotn: "don't", dnot: "don't", stpo: 'stop', stopp: 'stop', stahp: 'stop', cancle: 'cancel' }))
 const callOffs = phrases(
-  'hold on|hold off|hold up|hold it|hold that|never mind|forget it|forget that|forget about|scratch that|changed my mind|change of plan|not yet|not now|second thought|second thoughts|' +
-    "check with me|ask me first|run it by me|show me first|skip it|skip that|drop it|drop that|just kidding|i'll do it|ill do it|let me do it",
+  'hang on|hold on|hold off|hold up|hold your horses|one sec|never mind|nevermind|nvm|nm|forget it|forget that|forget about|forget bout|scratch that|changed my mind|take it back|take that back|' +
+    'call it off|back off|lay off|abandon ship|let it be|let it go|not yet|not now|not today|not anymore|not sure|not needed|no longer needed|maybe not|second thought|second thoughts|' +
+    'rather not|should not|tomorrow instead|draft only|only draft|just draft|as a draft|in drafts|wrong client|wrong one|wrong file|thats wrong|is wrong|' +
+    'let me check|let me see|see it first|check with me|ask me first|run it by me|show me first|show me before|before you send|after i check|' +
+    "to nobody|to no one|i'll do it|ill do it|let me do it|just kidding|jk",
 )
-const harmlessNo = phrases(
-  "no rush|no worries|no worry|no problem|no prob|no probs|no biggie|no stress|no pressure|no big deal|not a problem|not a big deal|not bad|no doubt|don't worry|don't forget|can't wait|cant wait",
-)
-const noes = set('no nope nah naw not')
-const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and but so or bro man dude fuck fucking ugh omg lol shit damn')
-// Only "her", "it" and the like, or "alone": "leave a note for Bob" is an order.
-const leftAlone = set('it her him them that this those these alone')
-export function takesBack(text) {
-  return sentences(words(String(text ?? '').slice(-longest))).some(({ list: all }) => {
-    const list = []
-    for (let i = 0; i < all.length; ) {
-      const fine = take(all, i, harmlessNo)
-      if (fine) i += fine
-      else list.push(all[i++])
+const always = set('nope nah naw negative whoa woah disregard ignore unsend abandon shouldnt shouldn\'t')
+const noes = set('no not')
+const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and but so or bro man dude fuck fucking hell hard absolutely ugh omg lol shit damn i said')
+// "No emojis", "not too long": how it should be, not whether to go on.
+const details = set('emojis emoji fees fee cap hashtags caps swearing exclamation bullets too so only gonna as overly super bad rush worries worry problem prob probs biggie stress pressure doubt big')
+// "Don't forget …", "don't make it long": what to do, not that he wants none of it.
+const doings = set('stop forget worry use make add include mention put write say be ask check care miss')
+const fillers = set('bro man dude please pls now rn lol shit fuck fucking the-fuck already')
+// "Stop it", "kill the send" call it off. "Stop the ads", "cancel my 3pm" are work.
+const halting = set('stop cancel abort halt kill pause hold skip drop leave scrap scratch bin shelve table park undo')
+const things = set('it that this them her him everything all')
+const sends = set('send email message post order')
+const goes = set('send ship post')
+const turnedDown = set("don't not never cant can't shouldnt shouldn't before stop cancel kill hold pause skip abandon wait only draft dare need rather until til after if let")
+// Right before it, these make it a noun or a no: "the send", "no send".
+const denied = set('the a no')
+
+// A go that he did not turn down: "never mind the typo, send it".
+function goAt(list) {
+  return list.findLastIndex((word, i) => {
+    if (!(goes.has(word) || (word === 'go' && list[i + 1] === 'ahead') || (word === 'do' && list[i + 1] === 'it'))) return false
+    if (denied.has(list[i - 1])) return false
+    for (let at = i - 1; at >= 0 && at >= i - 3; at--) {
+      if ([',', 'and', 'then', 'just'].includes(list[at])) break
+      if (turnedDown.has(list[at]) || (list[at] === 'no' && list[at + 1] === 'need')) return false
     }
-    return list.some((word, i) => {
-      if (callsOff.has(word) || take(list, i, callOffs)) return true
-      if (word === 'leave') return leftAlone.has(list[i + 1]) || list.slice(i + 2, i + 7).some((next) => next === 'alone' || next === 'as')
-      // "Wait for the report then send" orders the steps. Any other "wait" holds.
-      if (word === 'wait') {
-        const then = list.indexOf('then', i)
-        return !(['for', 'until', 'till', 'til'].includes(list[i + 1]) && then > 0 && !list.slice(i, then).some((next) => next === 'i' || next === 'me' || next === 'my'))
-      }
-      // A "no" that opens what he says, or a part of it.
-      if (!noes.has(word)) return false
-      let at = i - 1
-      while (at >= 0 && beforeNo.has(list[at])) at--
-      return at < 0 || list[at] === ','
-    })
+    return true
   })
+}
+function stopsIt(list, i) {
+  const word = list[i]
+  if (["don't", 'never'].includes(list[i - 1])) return false
+  const comma = list.indexOf(',', i)
+  const rest = list.slice(i + 1, comma < 0 ? list.length : comma).filter((next) => !fillers.has(next))
+  const [next, then] = rest
+  if (next === undefined) return word !== 'leave' || list.length === 1
+  if (next === word || ['sending', 'posting', 'emailing', 'and'].includes(next)) return true
+  if (things.has(next) && !['to', 'in', 'into', 'on', 'at', 'as'].includes(then)) return true
+  if (next === 'alone') return true
+  if (['the', 'that'].includes(next) && sends.has(then)) return true
+  // "Skip her", "drop bob".
+  return (word === 'skip' || word === 'drop') && rest.length === 1
+}
+function off(list, i) {
+  const word = list[i]
+  const next = list[i + 1]
+  if (word === "don't") return !doings.has(next) && !(next === 'you' && list[i - 1] === 'why')
+  if (list[i - 1] === "don't") return false
+  if (take(list, i, callOffs)) return true
+  if (always.has(word)) return true
+  if (word === 'never') return ['send', 'post', 'email', 'do', 'message'].includes(next)
+  if (word === 'remove') return list[i + 2] === 'from' && things.has(list[i + 3])
+  if (word === 'take') return list[i + 2] === 'off'
+  if (word === 'later') return i === list.length - 1 && list.length <= 4
+  if (halting.has(word)) return stopsIt(list, i)
+  if (word === 'cant' || word === "can't" || word === 'cannot') return sends.has(next)
+  if (word === 'wait') {
+    if (['cant', "can't"].includes(list[i - 1])) return false
+    // "Wait, is it done?" asks. "Wait for the report then send" orders the steps.
+    if (['is', 'are', 'did', 'does', 'what', 'how', 'whats'].includes(next)) return false
+    const then = list.indexOf('then', i)
+    return !(['for', 'until', 'till', 'til'].includes(next) && then > 0 && !list.slice(i, then).some((own) => own === 'i' || own === 'me' || own === 'my'))
+  }
+  if (!noes.has(word)) return false
+  if (next === 'need') return true
+  if (details.has(next) || ((next === 'more' || next === 'longer') && list[i + 2] === 'than')) return false
+  let at = i - 1
+  while (at >= 0 && beforeNo.has(list[at])) at--
+  return at < 0 || list[at] === ','
+}
+export function takesBack(text) {
+  const list = words(String(text ?? '').slice(-longest).replace(/\bno{2,}\b/gi, 'no'))
+    .filter((word) => !'.!?;\n…:'.includes(word))
+    .map((word) => typos.get(word) ?? word)
+  const go = goAt(list)
+  return list.some((_, i) => i >= go && off(list, i))
 }
 
 /**
