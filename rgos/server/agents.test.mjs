@@ -3581,3 +3581,24 @@ test('a press that has plainly only moved on keeps the tap for the step that pay
   assert.equal(two.paid, 2)
   assert.equal(two.next, undefined)
 })
+
+test('where a press lands decides whether the tap is still there', async (t) => {
+  const first = amazon('Buy now', '/dp/B0')
+  const next = amazon('Place order', '/checkout')
+  for (const path of ['/cart?paid=1', '/checkout/order-received/77', '/payment/result', '/checkout/finished', '/checkout/complete', '/checkout/success',
+    '/checkout/thanks', '/checkout/thank-you', '/checkout/confirmation', '/checkout/receipt', '/checkout?status=success']) {
+    const { paid } = await afterTap(t, [first, next], { lands: ['https://www.amazon.com' + path] })
+    assert.equal(paid, 1, path)
+  }
+  const got = await afterTap(t, [first, next], { lands: ['https://www.amazon.com/checkout/summary'], result: 'We got it. It ships today.' })
+  assert.equal(got.paid, 1)
+  for (const path of ['/gp/buy/spc/handlers/display.html', '/order/summary', '/order/review', '/checkout/summary']) {
+    const { paid } = await afterTap(t, [first, next], { lands: ['https://www.amazon.com' + path] })
+    assert.equal(paid, 2, path)
+  }
+  // The shop's own checkout under it is still the same purchase.
+  const own = { ...next, url: 'https://checkout.amazon.com/pay' }
+  assert.equal((await afterTap(t, [first, own], { lands: [own.url] })).paid, 2)
+  const other = { ...next, url: 'https://amazon.evil.example/checkout' }
+  assert.equal((await afterTap(t, [first, other], { lands: [other.url] })).paid, 1)
+})
