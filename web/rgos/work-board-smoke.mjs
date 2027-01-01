@@ -120,6 +120,10 @@ try {
   }
   const capture = async (name) => {
     await page.evaluate(() => document.fonts.ready)
+    // A phone sheet slides up, and is measured once it has arrived.
+    await dialog.evaluate((root) =>
+      Promise.all(root.getAnimations().map((animation) => animation.finished.catch(() => {}))),
+    )
     const overflow = await dialog.evaluate((root) => {
       const box = root.getBoundingClientRect()
       return (
