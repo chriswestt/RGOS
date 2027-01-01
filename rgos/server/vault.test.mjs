@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createVault } from './vault.mjs'
+import { veiler } from './veil.mjs'
 import { createRuntime } from './runtime.mjs'
 
 function setup(t) {
@@ -534,4 +535,143 @@ test('a bare pasted key is saved, under the name the bot asked for', async (t) =
   // Written out with its name, it replaces the old one, as before.
   await vault.absorb('OTHER_API_KEY=' + next + 'x')
   assert.equal(vault.secret('OTHER_API_KEY').value, next + 'x')
+})
+
+const password = 'Tr0ub4dor "and" \\ 3 horses'
+async function signIns(t) {
+  const vault = createVault(setup(t))
+  const save = (kind, label, fields, value) => vault.action({ action: 'save', kind, label, fields, value }, valid)
+  await save('login', 'Amazon login', { site: 'https://www.amazon.com/signin', username: 'me@example.org' }, password)
+  await save('login', 'Google work', { site: 'google.com', username: 'work@example.org' }, 'work-pass-phrase-1')
+  await save('login', 'Google home', { site: 'Google.com', username: 'home@example.org' }, 'work-pass-phrase-1-longer')
+  await save('login', 'Nowhere', { username: 'me' }, 'short7!')
+  await save('env', 'Forms', { variable: 'FORM_TOKEN' }, 'value-for-forms')
+  await save('env', 'Money', { variable: 'STRIPE_API_KEY' }, 'value-for-money')
+  return { vault, save }
+}
+
+test('saved logins are listed by label, site and username, never a value', async (t) => {
+  const { vault } = await signIns(t)
+  assert.deepEqual(vault.logins(), [
+    { label: 'Amazon login', site: 'amazon.com', username: 'me@example.org' },
+    { label: 'Google work', site: 'google.com', username: 'work@example.org' },
+    { label: 'Google home', site: 'google.com', username: 'home@example.org' },
+    { label: 'Nowhere', site: '', username: 'me' },
+  ])
+})
+
+test('a login is typed only on its own site over https', async (t) => {
+  const { vault } = await signIns(t)
+  const work = { value: 'work-pass-phrase-1', kind: 'login', gated: false }
+  for (const url of ['https://google.com', 'https://accounts.google.com/x', 'https://GOOGLE.com:443/', 'https://google.com./'])
+    assert.deepEqual(vault.forPage('Google work', url), work, url)
+  assert.equal(vault.forPage('  google   WORK ', 'https://google.com').value, work.value)
+  assert.equal(vault.forPage('googlework', 'https://google.com').value, work.value)
+  assert.equal(vault.forPage('Google home', 'https://google.com').value, work.value + '-longer')
+  assert.equal(vault.forPage('[Amazon login saved in Vault]', 'https://smile.amazon.com').value, password)
+  for (const url of [
+    'https://google.com.evil.io/',
+    'https://evilgoogle.com/',
+    'https://google.com@evil.io/',
+    'https://evil.io\\@google.com/',
+    'https://gооgle.com/',
+    'http://google.com/',
+    'https://google.com:8443/',
+    'https://142.250.0.1/',
+    'https://[::1]/',
+    'data:text/html,google.com',
+    'google.com',
+    '',
+    undefined,
+  ])
+    for (const field of [undefined, 'username'])
+      assert.throws(
+        () => vault.forPage('Google work', url, { field }),
+        { message: 'The Google work login is only for google.com, so open https://google.com and sign in there.' },
+        String(url),
+      )
+  assert.throws(() => vault.forPage('Nowhere', 'https://example.org'), /no website saved/)
+})
+
+test('a sign-in form gets the username, and a key goes on any https page', async (t) => {
+  const { vault } = await signIns(t)
+  assert.deepEqual(vault.forPage('google home', 'https://google.com', { field: 'username' }), {
+    value: 'home@example.org',
+    kind: 'login',
+    gated: false,
+  })
+  assert.deepEqual(vault.forPage('form_token', 'https://anything.example'), { value: 'value-for-forms', kind: 'env', gated: false })
+  assert.deepEqual(vault.forPage('STRIPE_API_KEY', 'https://anything.example'), { value: 'value-for-money', kind: 'env', gated: true })
+  assert.throws(() => vault.forPage('FORM_TOKEN', 'http://anything.example'), /https/)
+  assert.throws(() => vault.forPage('FORM_TOKEN', 'https://a.example', { field: 'username' }), /no username/)
+  let refused
+  try {
+    vault.forPage('the fuckin amazn one', 'https://amazon.com')
+  } catch (error) {
+    refused = error.message
+  }
+  assert.equal(refused, 'Nothing in the Vault has that name, so use the name exactly as the Vault lists it.')
+})
+
+test('an entry with no password set says so', async (t) => {
+  const options = setup(t)
+  const { createCipheriv } = await import('node:crypto')
+  const { writeFileSync } = await import('node:fs')
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', options.key, iv)
+  const row = { id: 'x', kind: 'login', label: 'Bare', revision: 1, fields: { site: 'example.org', username: 'me' } }
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify([row])), cipher.final()])
+  writeFileSync(join(options.directory, 'vault.enc'), Buffer.concat([iv, cipher.getAuthTag(), encrypted]))
+  const vault = createVault(options)
+  assert.throws(() => vault.forPage('Bare', 'https://example.org'), /no password saved/)
+  assert.deepEqual(vault.values(), [])
+  assert.equal(await vault.context({ task: 'hey' }), undefined)
+})
+
+test('a login password is veiled under its label everywhere a bot reads', async (t) => {
+  const { vault } = await signIns(t)
+  const veil = veiler(vault)
+  const name = '[Amazon login saved in Vault]'
+  assert.equal(veil('page says ' + password + ' ok'), 'page says ' + name + ' ok')
+  assert.equal(veil(JSON.stringify({ value: password })), JSON.stringify({ value: name }))
+  const history = [{ text: 'use ' + password }].map((m) => ({ ...m, text: veil(m.text) }))
+  assert.equal(history[0].text, 'use ' + name)
+  assert.equal(vault.containsSecret('use ' + password), true)
+  assert.equal(vault.containsSecret(JSON.stringify({ value: password })), true)
+  // The longer password is never half shown, and usernames stay readable.
+  assert.equal(
+    veil('work-pass-phrase-1-longer work-pass-phrase-1 work@example.org'),
+    '[Google home saved in Vault] [Google work saved in Vault] work@example.org',
+  )
+  // Short ones only as whole words.
+  assert.equal(veil('short7! xshort7!x'), '[Nowhere saved in Vault] xshort7!x')
+  // A pasted one is swapped for the label too.
+  assert.equal((await vault.absorb('its ' + password + ' dumbass')).text, 'its ' + name + ' dumbass')
+})
+
+test('a password that is a word of a label never breaks into a saved name', async (t) => {
+  const vault = createVault(setup(t))
+  const save = (label, value) =>
+    vault.action({ action: 'save', kind: 'login', label, fields: { site: 'example.org', username: 'me' }, value }, valid)
+  await save('Netflix main', 'zebra-stripes-99')
+  await save('Other', 'Netflix')
+  const veil = veiler(vault)
+  const once = veil('zebra-stripes-99 and Netflix')
+  assert.equal(once, '[Netflix main saved in Vault] and [Other saved in Vault]')
+  assert.equal(veil(once), once)
+})
+
+test('every turn names the saved logins and their sites, and nothing else of them', async (t) => {
+  const { vault } = await signIns(t)
+  const plain = await vault.context({ task: 'order more of that shit' })
+  assert.match(plain, /Amazon login \(amazon\.com\), Google work \(google\.com\), Google home \(google\.com\)\./)
+  assert.ok(plain.length < 320)
+  const named = await vault.context({ task: 'check google work' })
+  assert.match(named, /"site":"google\.com"/)
+  const all = await vault.context({ task: 'whats in the vault' })
+  for (const text of [plain, named, all]) {
+    for (const hidden of [password, 'work-pass-phrase-1', 'short7!', 'me@example.org', 'work@example.org', 'value-for-'])
+      assert.ok(!text.includes(hidden), hidden)
+  }
+  assert.equal(await vault.context({ task: 'hi', webhook: {} }), undefined)
 })
