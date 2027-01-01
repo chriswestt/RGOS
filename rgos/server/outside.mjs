@@ -44,13 +44,15 @@ export function mayLeave(command, keys) {
   left = left.replace(/\bpython3? -c (?:'([^']*)'|"([^"$`\\]*)")/g, (_, one, two) => (plainPython(one ?? two) ? 'true' : 'unknown'))
   left = left.replace(/\bpython3?(?: -)?(?=\s*(?:[|;&>\n]|$))/g, () => (inside.some(({ before }) => /\bpython3?\b/.test(before)) ? 'true' : 'unknown'))
   if (exits.test(left)) return true
-  // Quoted words hold no commands, except what the shell works out inside double quotes.
+  // Quoted words hold no commands, except what the shell works out inside double
+  // quotes. Read from left to right, so an apostrophe in a text or note opens nothing.
   left = left
-    .replace(/'[^']*'/g, 'x')
-    .replace(/"((?:[^"\\]|\\.)*)"/g, (_, text) => (/\$\(|`/.test(text) ? '$(' + text.split(/\$\(|`/).slice(1).join('; ') : 'x'))
     .replace(/\\\n/g, ' ')
-    .replace(/\d?>{1,2}\s*&?\s*[^\s;|&()]+/g, ' ')
+    .replace(/'[^']*'|"((?:[^"\\]|\\[\s\S])*)"|\\[\s\S]|(^|\s)#[^\n]*/g, (all, text, gap) =>
+      text === undefined ? (gap === undefined ? 'x' : gap) : /\$\(|`/.test(text) ? ' $(' + text.split(/\$\(|`/).slice(1).join('; ') : 'x',
+    )
   if (/['"]/.test(left)) return true
+  left = left.replace(/\d?>{1,2}\s*&?\s*[^\s;|&()]+/g, ' ')
   return left.split(/\n|;|&&|\|\||[|&()`]|\$\(/).some((part) => {
     const words = part.trim().split(/\s+/).filter(Boolean)
     while (words.length && (/^\w+=\S*$/.test(words[0]) || ['if', 'then', 'else', 'do', 'while', 'until', '!', '{', '$'].includes(words[0]))) words.shift()

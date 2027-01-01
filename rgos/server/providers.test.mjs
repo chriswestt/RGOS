@@ -219,8 +219,13 @@ function codexAgent(input) {
   log({type:'thread.started'})
   log({type:'turn.started'})
   const call={id:'item_1',type:'mcp_tool_call',server:mode==='agent-server'?'other':'rgos',
-    tool:mode==='agent-name'?'unlisted':'spike_echo',arguments:{},result:null,error:null,status:'in_progress'}
+    tool:'spike_echo',arguments:{},result:null,error:null,status:'in_progress'}
   if (mode==='agent-command') return log({type:'item.started',item:{id:'item_0',type:'command_execution'}})
+  if (mode==='agent-notice') {
+    log({type:'item.completed',item:{id:'item_0',type:'error',message:'Reconnecting... 1/5'}})
+    log({type:'item.completed',item:{id:'item_8',type:'mcp_tool_call',server:'codex',tool:'list_mcp_resources',arguments:{},status:'completed'}})
+    log({type:'item.completed',item:{...call,id:'item_9',tool:'shell',status:'failed',error:{message:'That tool is not available.'}}})
+  }
   log({type:'item.started',item:call})
   if (mode==='agent-fail-after') return transient()
   log({type:'item.completed',item:{...call,status:'completed',result:{content:[{type:'text',text:'ok'}]}}})
@@ -733,7 +738,12 @@ test('Codex agent mode allows RGOS tools and web search only', async (t) => {
   assert.ok(args.includes('mcp_servers.rgos.tool_timeout_sec=900'))
   assert.ok(args.includes('mcp_servers.rgos.startup_timeout_sec=20'))
   assert.equal(args.at(-1), '-')
-  for (const mode of ['server', 'name', 'command']) {
+  // A notice, a look for resources and a misspelled tool end nothing: none of them ran a step.
+  await f.mode('chatgpt', 'agent-notice')
+  events.length = 0
+  assert.equal(await runProvider('chatgpt', 'still here', { tools }), 'still here')
+  assert.deepEqual(events, ['spike_echo', 'web_search'])
+  for (const mode of ['server', 'command']) {
     await f.mode('chatgpt', 'agent-' + mode)
     await assert.rejects(runProvider('chatgpt', 'check', { tools }), { code: 'denied' }, mode)
   }

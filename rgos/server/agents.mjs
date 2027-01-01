@@ -20,9 +20,16 @@ const unsaid = 'Had not told the owner yet'
 // An answer that only says what the bot is about to do, and waits for nothing from the owner.
 const promise =
   /(?:^|[.!\n,:]\s*)(?:i'll|i will|i'm (?:going to|gonna|about to|now|keeping|moving|sending|pulling|checking|updating|fixing|writing|removing|adding|switching|putting|rebuilding|working))\b(?! (?:assume|default|treat|remember|stop|be|wait|let you|avoid|never|not|skip|keep (?:it|that|this) in mind)\b)/i
+// The program a model runs in tells it that its own folder is read-only. A bot
+// that repeats that without one step has not looked at this computer at all.
+const excuse =
+  /\b(?:read-?only|sandbox(?:ed)?)\b|\b(?:no|don't have|do not have|without|lack|isn't|is not)\b[^.\n]{0,30}\b(?:shell|terminal|file ?system|file|command(?:-line)?|computer|workspace|write) (?:access|tools?|permissions?)\b/i
 // Something that would have left RGOS, told as done just now.
 const sending =
-  /\b(?:i|i've|i have|i just|just)(?: (?:just|already|now|also|have|went ahead and))* (?:sent|messaged|answered|replied|responded|emailed|texted|dm(?:'?d|ed)|posted|published|uploaded|scheduled|queued|booked|invited|told|notified|reached out|followed up|submitted|approved|paid|launched)\b|\b(?:messages?|repl(?:y|ies)|emails?|dms?|posts?|reels?|invites?|follow-?ups?) (?:is|are|went|have gone|has gone|have been|has been) (?:out|sent|live|posted|scheduled|queued)\b/i
+  /\b(?:i|i've|i have|i just|just)(?: (?:just|already|now|also|have|went ahead and))* (?:sent|messaged|answered|replied|responded|emailed|texted|dm(?:'?d|ed)|posted|published|uploaded|scheduled|queued|booked|invited|told|notified|reached out|followed up|submitted|approved|paid|launched)\b/i
+// The same told about the thing itself. After a look at the app it may just be what the bot found there.
+const out =
+  /\b(?:messages?|repl(?:y|ies)|emails?|dms?|posts?|reels?|invites?|follow-?ups?) (?:is|are|went|have gone|has gone|have been|has been) (?:out|sent|live|posted|scheduled|queued)\b/i
 const earlier = /\b(?:yesterday|earlier|previously|last (?:week|night|month|time)|ago|this morning|(?:on |since )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}|haven't|have not|didn't|did not|not|never|nothing|once|when|if|you)\b/i
 const repeated = 'You already said that.'
 const waiting_on_owner =
@@ -131,8 +138,9 @@ export function createAgents({
   }
 
   const routineRun = (job) => !!one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId)
-  // A reply ends the turn. Two kinds of reply are not the last word: one that
-  // only promises, and one that says something went out when nothing could have.
+  // A reply ends the turn. Three kinds of reply are not the last word: one that
+  // only promises, one that says something went out when nothing could have, and
+  // one that calls the computer read-only without having tried it.
   // The bot is sent back once for each reply, never twice, also after a restart.
   const secondKey = (messageId) => 'second:' + messageId
   const second = (messageId) => parsed(one('SELECT value FROM agent_settings WHERE name=?', secondKey(messageId))?.value, null)
@@ -141,6 +149,8 @@ export function createAgents({
     reached.add(messageId)
     if (reached.size > 1000) reached.delete(reached.values().next().value)
   }
+  const stepped = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND tool<>'update'", job.messageId)
+  const excuses = (job, { text }) => !!computer && !stepped(job) && excuse.test((text ?? '').replace(/[’‘]/g, "'"))
   const claims = (job, { text, questions }) =>
     !job.parent &&
     !questions &&
@@ -149,7 +159,7 @@ export function createAgents({
     (text ?? '')
       .replace(/[’‘]/g, "'")
       .split(/(?<=[.!?\n])\s*/)
-      .some((sentence) => sending.test(sentence) && !earlier.test(sentence))
+      .some((sentence) => (sending.test(sentence) || (out.test(sentence) && !stepped(job))) && !earlier.test(sentence))
   const promises = (job, { text, questions, appRequest }) => {
     const words = text?.trim().replace(/[’‘]/g, "'") ?? ''
     return (
@@ -169,7 +179,7 @@ export function createAgents({
   function sendBack(job, reply) {
     try {
       if (isClosed() || second(job.messageId)) return false
-      const kind = claims(job, reply) ? 'claim' : promises(job, reply) ? 'promise' : ''
+      const kind = claims(job, reply) ? 'claim' : excuses(job, reply) ? 'excuse' : promises(job, reply) ? 'promise' : ''
       if (!kind) return false
       // A reply with a key in it is never repeated, to the owner or to a model.
       const text = secretLike(reply.text) ? '' : reply.text.trim().slice(0, 1500)
@@ -862,6 +872,10 @@ export function createAgents({
               ? 'You were about to tell the owner that something was sent, posted or booked' +
                 (back.text ? ': ' + JSON.stringify(back.text) : '') +
                 '. But no step of this turn could have done that: nothing used a key, a connected app or the network. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done before this message, say when that was. Telling the owner something was done when it was not is the one thing you may never do.'
+              : back?.kind === 'excuse'
+              ? 'You were about to tell the owner that you cannot use this computer' +
+                (back.text ? ': ' + JSON.stringify(back.text) : '') +
+                '. You had not tried it once. That notice is about the program you run in. computer_run, file_read and file_write work and can write. Do the task with them now, then report the result. Only if a call really fails, say what its error was.'
               : back?.kind === 'promise'
               ? (back.told
                   ? 'You already sent the owner this: ' + JSON.stringify(back.text) + '. They have read it.'

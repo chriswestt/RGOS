@@ -466,7 +466,13 @@ function invoke(
     const receive =
       protocol?.receive ??
       ((event) => {
-        if (!inspect(event, events.length)) return stop(failure('denied'))
+        if (!inspect(event, events.length)) {
+          // Names only, never content: enough to see later what ended the turn.
+          const label = (value) => String(value ?? '-').replace(/[^\w./-]/g, '').slice(0, 40)
+          const part = event.item ?? event.message?.content?.find?.((c) => c?.type === 'tool_use') ?? {}
+          console.error('RGOS ended a turn on', label(profile.id), label(event.type), label(event.subtype), label(part.type), label(part.server), label(part.tool ?? part.name), label(event.message?.stop_reason))
+          return stop(failure('denied'))
+        }
         if (!partial || event.type !== 'stream_event') events.push(event)
       })
     function inspectEvent(line) {
@@ -921,12 +927,17 @@ function codexAgentArgs({ web, mcp }) {
   return [...args, '-']
 }
 
+const mcpLookups = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 function codexAgentInspector({ web, mcp, onTool }) {
   const seen = new Set()
   return (event) => {
     const item = event.item
     // Its own to-do list is a note to itself, not an action.
-    if (!item || ['agent_message', 'reasoning', 'todo_list'].includes(item.type)) return true
+    // An error item is a notice, such as a lost connection it is opening again.
+    if (!item || ['agent_message', 'reasoning', 'todo_list', 'error'].includes(item.type)) return true
+    // It may look for resources, which RGOS has none of, or misspell a tool. The
+    // bridge turns that down by itself, and the turn goes on.
+    if (item.type === 'mcp_tool_call' && (mcpLookups.has(item.tool) || (item.server === 'rgos' && mcp && !mcp.tools.includes(item.tool)))) return true
     let name
     if (item.type === 'web_search' && web) name = 'web_search'
     else if (item.type === 'mcp_tool_call' && item.server === 'rgos' && mcp?.tools.includes(item.tool))

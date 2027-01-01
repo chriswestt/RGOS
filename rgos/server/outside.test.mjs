@@ -15,6 +15,8 @@ test('only a command in full view that touches nothing but files is surely local
     'python3 -c "print(1 + 1)"',
     'X=1; echo $X > out.txt',
     'echo "$(date)" >> log.md',
+    `echo "Here's the report" >> report.md # don't send`,
+    `grep "it's; fine" a.md | sort`,
   ])
     assert.equal(mayLeave(command), false, command)
   for (const command of [
@@ -58,6 +60,10 @@ test('only a command in full view that touches nothing but files is surely local
     'cat send.py | python3',
     'python3 < send.py',
     'echo "unfinished',
+    `echo "Here's the report" | python3 send.py --subject "Today's report"`,
+    `# don't wait\n./send.sh 'now'`,
+    `echo it\\'s; ./send.sh 'now'`,
+    `echo "a \\" b"; ./send.sh "c"`,
     'mystery',
   ])
     assert.equal(mayLeave(command), true, command)

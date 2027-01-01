@@ -835,6 +835,43 @@ test('spending waits for one tap, then the bot carries on with the key', async (
   assert.equal((await f.messages(later)).find((m) => m.botId).text, 'Refused')
 })
 
+test('a bot that calls the computer read-only without trying it is sent back to try', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  let turn = 0
+  const excuse = 'I couldn’t create the file because this workspace is read-only.'
+  f.play = async ({ run }) => (turn++ ? run(async (call) => (await call('computer_run', { command: 'echo hi > a.txt' }), 'The file is there: a.txt.')) : excuse)
+  const reply = (await f.messages(await f.ask('Make the file.'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.equal(machine.ran.length, 1)
+  assert.match(f.calls.at(-1).prompt, /You had not tried it once/)
+  assert.deepEqual([reply.updates, reply.text], [undefined, 'The file is there: a.txt.'])
+  // After a real try it is the bot's finding, and one that insists is not asked for ever.
+  turn = 0
+  f.play = async ({ run }) => (turn++, run(async (call) => (await call('file_read', { path: 'a.txt' }), excuse)))
+  await f.ask('And now?')
+  assert.equal(turn, 1)
+  turn = 0
+  f.play = async () => (turn++, excuse)
+  assert.equal((await f.messages(await f.ask('Once more.'))).find((m) => m.botId).text, excuse)
+  assert.equal(turn, 2)
+})
+
+test('what a bot found already posted is not taken for its own claim', async (t) => {
+  const f = await team(t, { botComputer: computer() })
+  let turn = 0
+  const found = 'Both posts are scheduled for 9 AM.'
+  f.play = async ({ run }) => (turn++ ? run(async (call) => (await call('file_read', { path: 'queue.md' }), found)) : 'I’ll check Postiz now.')
+  const reply = (await f.messages(await f.ask('Are they in?'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.equal(reply.text, found)
+  // Said without a single look, it is doubted.
+  turn = 0
+  f.play = async () => (turn++, found)
+  await f.ask('Sure?')
+  assert.equal(turn, 2)
+})
+
 test('a blocked payment is never told as paid, and a tap survives a bot that only promises', async (t) => {
   const machine = computer()
   const f = await team(t, { botComputer: machine })
