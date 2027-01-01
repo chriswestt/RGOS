@@ -9,6 +9,8 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS, runWithFallback } from '../../rgos/server/providers.mjs'
 import { pickChatTool } from './check-ui.mjs'
+// Avery may message Nova only because the request says to.
+const launch = 'Ask Nova to check the last cut, then polish the launch video'
 const listeners = new Set()
 const gates = new Map()
 const inspecting = []
@@ -25,7 +27,7 @@ const runtime = createRuntime({
       run: async (provider, prompt) => {
         const task = prompt.split('Current task: ').at(-1)
         inspecting.push({ task, provider })
-        if (task === 'Polish the launch video' && !prompt.includes('The final cut looks good.')) {
+        if (task === launch && !prompt.includes('The final cut looks good.')) {
           if (provider === 'claude')
             throw Object.assign(Error('private provider response'), { code: 'quota' })
           return JSON.stringify({
@@ -37,7 +39,7 @@ const runtime = createRuntime({
           })
         }
         if (task === 'Check the closing shot and audio levels.') return 'The final cut looks good.'
-        if (task === 'Polish the launch video') return 'The video is ready for your review.'
+        if (task === launch) return 'The video is ready for your review.'
         if (task === 'Review the voiceover' && !open) throw Object.assign(Error(), { code: 'unavailable' })
         if (gates.has(task)) return gates.get(task).promise
         return 'Answer via ' + provider
@@ -74,7 +76,7 @@ try {
   peer = await runtime.action({ type: 'createBot', name: 'Nova', order: ['chatgpt', 'claude'] })
   const send = (text) =>
     runtime.action({ type: 'send', text, threadId: a.threadId, requestId: crypto.randomUUID() })
-  const first = await send('Polish the launch video')
+  const first = await send(launch)
   await expect.poll(() => runtime.taskDetails(first.runId).status).toBe('done')
   const url = origin + '/n/' + a.threadId
   browser = useWebKit ? await webkit.launch({ headless: true }) : await chromium.launch({ headless: true })
@@ -123,9 +125,9 @@ try {
   }
   await page.goto(url)
   await field.fill('Keep this draft')
-  const routes = page.locator('.message-route')
-  await expect(routes.filter({ hasText: 'Nova' }).first()).toContainText('Message from')
-  await expect(routes.filter({ hasText: 'Nova' }).first()).toContainText('to')
+  const handoff = page.locator('.bot-line').filter({ hasText: 'Nova' }).first()
+  await expect(handoff).toContainText('Messaged')
+  await expect(handoff.getByRole('button', { name: 'Open exchange with Nova', exact: true })).toBeVisible()
   if (process.env.RGOS_SCREENSHOTS)
     await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/private-handoff.png' })
   await menu(article.last(), 'Task activity')
@@ -155,7 +157,7 @@ try {
   await page.setViewportSize({ width: 375, height: 720 })
   await menu(article.first(), 'Edit and resend')
   await expect(dialog.getByRole('textbox', { name: 'Request', exact: true })).toHaveValue(
-    'Polish the launch video',
+    launch,
   )
   const originalCalls = inspecting.length
   const editor = dialog.getByRole('textbox', { name: 'Request', exact: true })
@@ -169,9 +171,9 @@ try {
   await expect(dialog).toHaveCount(0)
   await expect(article.last()).toContainText('Answer via chatgpt')
   await expect(field).toHaveValue('Keep this draft')
-  await expect(article.first()).toContainText('Polish the launch video')
+  await expect(article.first()).toContainText(launch)
   await btn('View previous request').click()
-  await expect(page.locator('article[aria-current="location"]')).toContainText('Polish the launch video')
+  await expect(page.locator('article[aria-current="location"]')).toContainText(launch)
   await menu(article.last(), 'Try another answer')
   await expect(editor).toHaveValue('Write a caption for the launch video')
   // The first request's quota applies to later revisions too. The owner
@@ -200,7 +202,7 @@ try {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
   )
   await expect(page.locator('article[aria-current="location"]')).toBeFocused()
-  await expect(page.locator('article[aria-current="location"]')).toContainText('Polish the launch video')
+  await expect(page.locator('article[aria-current="location"]')).toContainText(launch)
   await page.goto(url)
   await field.waitFor()
   const launcher = btn('Current tasks')
@@ -324,7 +326,9 @@ try {
   const followUp = await send(repeated)
   // The queue stays in task activity. A single indicator follows both sends.
   await expect(page.locator('.live-task')).toHaveCount(1)
-  await expect(page.locator('.transcript > .turn:last-child .avatar + .task-pulse')).toBeVisible()
+  const lastRow = page.locator('.transcript > .turn:last-child article')
+  await expect(lastRow.locator('.at-work-face .avatar')).toBeVisible()
+  await expect(lastRow.locator('.at-work + .live-task .task-words')).toBeVisible()
   await openTasks()
   await expect(btn('Task activity for ' + repeated + ' · #1', running)).toBeVisible()
   await expect(btn('Task activity for ' + repeated + ' · #2', queued)).toBeVisible()
@@ -349,10 +353,10 @@ try {
   retired.add(followUp.runId)
   retired.add(interrupted.runId)
   await page.reload()
-  await expect(article.last()).toContainText('Stop it and start a new request.')
+  await expect(article.last()).toContainText('This task used an older copy. Stop it and ask again.')
   await expect(btn('Resume')).toHaveCount(0)
   await expect(btn('Stop', article.last())).toBeVisible()
-  await launcher.click()
+  await openTasks()
   await expect(rows).toContainText('Stop only')
   await btn('Task activity for Review the voiceover', picker).click()
   await expect(dialog).toContainText('Stop it and start a new request.')

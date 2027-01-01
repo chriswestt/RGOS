@@ -293,7 +293,8 @@ try {
   const final = await runtime.snapshot()
   const groups = final.threads.filter((t) => t.group)
   assert.equal(groups.length, 0)
-  await expect(page.locator('.message-route').filter({ hasText: 'Rae' })).toContainText('Message from')
+  const line = page.locator('.bot-line').filter({ hasText: 'Rae' })
+  await expect(line).toContainText('Messaged')
   assert.equal(final.runs.length, 4)
   assert.equal(calls.length, 3)
   for (const c of calls) {
@@ -311,12 +312,14 @@ try {
     ['Rae specialist answer', 'Mika specialist answer'],
   )
   await expect(field).toHaveValue(original)
-  await expect(
-    page.getByRole('log', { name: 'Messages' }).getByText('Rae specialist answer', { exact: true }),
-  ).toBeVisible()
-  await expect(
-    page.getByRole('log', { name: 'Messages' }).getByText('Mika specialist answer', { exact: true }),
-  ).toBeVisible()
+  // Each reply is read in that specialist's own exchange, off the lead's chat.
+  for (const name of ['Rae', 'Mika']) {
+    await line.getByRole('button', { name: 'Open exchange with ' + name, exact: true }).tap()
+    const exchange = page.getByRole('dialog', { name: 'Exchange between Ari and ' + name })
+    await expect(exchange.getByText(name + ' specialist answer', { exact: true })).toBeVisible()
+    await exchange.getByRole('button', { name: 'Close chat', exact: true }).tap()
+    await expect(exchange).toHaveCount(0)
+  }
   await openChatTools(page, 'tap')
   await showChatTool(page, 'Ask specialists', 'tap')
   await expect(choice).toBeVisible()
