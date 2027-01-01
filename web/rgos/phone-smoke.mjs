@@ -17,7 +17,8 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPhoneHost } from '../../rgos/server/phone-host.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { openSettings } from './check-ui.mjs'
+import { openSettings, showSettingsPart } from './check-ui.mjs'
+import { accountRow, closeSettings, openAccountPage } from './check-ui-b.mjs'
 
 const useWebKit = process.env.RGOS_WEBKIT === '1'
 const dir = mkdtempSync(join(tmpdir(), 'rgos-pair-'))
@@ -198,7 +199,7 @@ try {
   const input = mac.getByLabel('Pairing code', { exact: true })
   const requestCode = button(phone, 'Request pairing code')
   const recovery = phone.getByRole('switch', { name: 'Keep drafts on this device' })
-  const composer = phone.getByPlaceholder('Message ' + title)
+  const composer = phone.getByPlaceholder('Ask ' + title, { exact: true })
   const savedDraft = button(phone, 'Saved draft')
   const note = 'Private pairing fixture, never sent'
   const file = {
@@ -243,9 +244,10 @@ try {
     })
   // Each login keeps drafts from the start. Nothing is switched on.
   async function checkDrafts() {
+    await showSettingsPart(phone, 'Drafts', 'tap')
     await expect(recovery).toHaveAttribute('aria-checked', 'true')
     await expect(phone.getByText(/0 of 40 drafts/)).toBeVisible()
-    await button(phone, 'Close').tap()
+    await closeSettings(phone, 'tap')
   }
   async function composeDraft() {
     await button(phone, title).tap()
@@ -297,7 +299,12 @@ try {
     }
     await input.fill(digits)
     await approve.click()
-    await expect(button(phone, title)).toBeVisible({ timeout: 10000 })
+    // Paired: the chat list shows the bot, or the phone has reopened its chat.
+    const paired = button(phone, title)
+      .or(phone.getByRole('heading', { name: title, level: 1, exact: true }))
+      .filter({ visible: true })
+      .first()
+    await expect(paired).toBeVisible({ timeout: 10000 })
     await expect(mac.getByText('iPhone connected')).toBeVisible({ timeout: 10000 })
     assert.equal(await access(phone), 200)
     const cookie = (await phone.context().cookies(origin)).find((c) => c.name === '__Host-rgos')
@@ -346,7 +353,7 @@ try {
   await pair(true)
   await capture(mac, 'connected')
   await openSettings(phone, 'tap')
-  await button(phone, 'Account').waitFor()
+  await accountRow(phone).waitFor()
   if (useWebKit) {
     await expect(phone.getByText(/On iPhone, notifications work from the Home Screen app/)).toBeVisible()
     await expect(phone.getByRole('switch', { name: 'Task alerts' })).toBeDisabled()
@@ -361,9 +368,8 @@ try {
   await expect(removeFile).toBeVisible()
   await expect(composer).not.toBeFocused()
   await expect(savedDraft).toHaveCount(0)
-  await button(phone, 'Conversations').tap()
   await openSettings(phone, 'tap')
-  await button(phone, 'Account').tap()
+  await accountRow(phone).tap()
   await expect(phone.getByText('Studio projects', { exact: true })).toHaveCount(0)
   const signOut = phone.getByRole('dialog', { name: 'Sign out of RGOS?' })
   const beforeCancel = await stored()
@@ -382,13 +388,12 @@ try {
   assert.deepEqual(logoutRequests, [])
   assert.equal(await access(phone), 200)
   assert.deepEqual(await stored(), beforeCancel)
-  await button(phone, 'Close').tap()
+  await closeSettings(phone, 'tap')
   await button(phone, title).tap()
   await expect(composer).toHaveValue(note)
   await expect(removeFile).toBeVisible()
-  await button(phone, 'Conversations').tap()
   await openSettings(phone, 'tap')
-  await button(phone, 'Account').tap()
+  await accountRow(phone).tap()
   await button(phone, 'Sign out').tap()
   await button(signOut, 'Confirm sign out').tap()
   await requestCode.waitFor()
@@ -427,9 +432,10 @@ try {
   await expect.poll(stored).toEqual(blank)
   await pair(false)
   await openSettings(phone, 'tap')
+  await showSettingsPart(phone, 'Drafts', 'tap')
   await expect(recovery).toHaveAttribute('aria-checked', 'true')
-  await button(phone, 'Account').tap()
-  await button(phone, 'Close').tap()
+  await openAccountPage(phone, 'Account', 'tap')
+  await closeSettings(phone, 'tap')
   await button(phone, title).tap()
   await expect(composer).toHaveValue('')
   await expect(savedDraft).toHaveCount(0)
