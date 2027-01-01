@@ -108,7 +108,7 @@ try {
   await expect(answer.locator('pre i')).toHaveCount(0)
   await expect(answer.locator('.rg-diagram img')).toBeVisible({ timeout: 15000 })
   await answer.locator('.rg-diagram img').evaluate((img) => img.decode())
-  await expect(answer.locator('.answer-link .ca-app-icon')).toHaveCount(2)
+  await expect(answer.locator('.rl-link .ca-app-icon')).toHaveCount(2)
   await expect(bad.locator('math,img,a,.ca-app-icon')).toHaveCount(0)
   await expect(bad.locator('pre')).toContainText('click B')
   await expect(btn('Open chat with Nova', answer)).toHaveCount(1)
