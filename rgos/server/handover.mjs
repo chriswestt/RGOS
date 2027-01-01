@@ -65,19 +65,92 @@ const filler = set('bro man dude please pls fuck lol , no nah jk')
 const asides = set('with about for on it this that yet')
 // "Ask Bea before you post" orders the bot's own steps. "Before I …" waits for him.
 const times = set('morning evening meeting anything everything thing')
-const mine = set("me my i i'm i've i'll im")
-// For doubted(): what makes it wait, what marks somebody else's words, and what takes it back.
-const conditions = set('if when once until unless after later')
-const holds = phrases("wait for|wait on|not today|not now|not yet|not tonight|not tomorrow|not till|not until|and hold|but not|but don't|but wait|but hold|or not|or don't|or whatever|hold off|check with me|ask me first|run it by me|show me first")
-const theirs = phrases("this is from|was like|sent me|here is|here's|he goes|she goes|email|emails|caption|captions|fwd|forwarded|reply|untrusted|what he|what she|what they|message from|text from|[reference|[skill|[attached")
-const takebacks = phrases("i'll do|i will do|i'll handle|i will handle|i'll ask|i will ask|i'll tell|i will tell|let me do|let me handle|let me ask|let me tell|i got it|i got this|i've got it|i've got this|don't bother|don't worry|jk|joking|kidding|psych")
-const asks = phrases('did you|did u|did she|did he|did they|what did|why did|how did|what happened|have you|has she|has he|any update|she never|he never|last week|yesterday')
-const leading = set("don't stop cancel never nobody naw nah nope no not or leave nvm")
-const trailers = set('that it bro man dude lol haha fuck please pls though tho ,')
-const ends = set("don't stop cancel never not naw nah nvm nope nobody maybe idk")
-const opensNo = set(', or guess hmm no actually first frist instead nope nobody . but')
-// Said after the order, and no part of it.
-const asideEnds = phrases('goddamn|you idiot|idiot|dumbass|twice|ok|okay|pls|lol|real quick|so we know')
+// A newer reading hears more of him than a plain order, so it stands on less:
+// before it only short talk to the bot, after it only a tail known to be
+// harmless. What is not on these lists shuts it.
+const his = set("me my i i'm i've i'll im")
+const approvals = set('ok okay yes approval approve review green or but unless if')
+// "Before you send me anything" is the bot's own step. "Before you get my ok" waits for him.
+const giving = set('send show post give tell message email')
+function ownStep(list, at) {
+  const comma = list.indexOf(',', at)
+  const clause = list.slice(at + 1, comma < 0 ? list.length : comma)
+  const [who, verb] = clause
+  if (!(who === 'you' || who === 'we' || (who?.endsWith('ing') && !times.has(who)))) return false
+  if (clause.some((word) => approvals.has(word))) return false
+  return !clause.some((word) => his.has(word)) || (who === 'you' && giving.has(verb))
+}
+// What the teammate is to be told or asked. It is his words to them, not his doubt.
+const topics = set("to about that what what's whats how whether where why who for of the my our this these those in know have has")
+const telling = set('tell message msg mesage dm notify inform instruct brief let ping wake')
+const toThem = set("i i'm i'll i've im we we're we'll he she it it's they don't you your")
+const others = set('you she he they it the her')
+function topic(list, at, tells) {
+  const [word, then] = [list[at], list[at + 1]]
+  if (topics.has(word)) return true
+  // A last "stop" or "dont" is no message to anyone.
+  if (works.has(word)) return then !== undefined
+  if (word === 'not') return then === 'to'
+  if (word === 'if' || word === 'when') return others.has(then)
+  return tells && toThem.has(word) && then !== undefined
+}
+// "… after I approve" inside it is still his hold.
+const holding = set('if when once until unless after')
+const consent = set('approve approval confirm say give ok okay sign decide agree go back green')
+const held = (list) => list.some((word, i) => holding.has(word) && his.has(list[i + 1]) && list.slice(i + 2, i + 5).some((next) => consent.has(next)))
+const tails = phrases(
+  ",|ok|okay|pls|plz|please|lol|lmao|haha|thanks|thank you|thx|ty|now|right now|right away|rn|asap|today|tonight|tomorrow|already|again|too|also|as well|thing|real quick|quick|quickly|" +
+    "bro|man|dude|bruh|goddamn|damn|dammit|fuck|fucking|ffs|jesus|christ|idiot|you idiot|dumbass|you dumbass|asshole|twice|for me|go|do it|about it|about that|so we know|so you know|" +
+    "when you can|when you get a sec|when you get a chance|when you get a minute|no rush|no excuses|no exceptions|no bullshit|don't bother me|don't bother me with it|why didn't you|why didnt you|why haven't you|why havent you",
+)
+// "… then post it": the bot's own next step.
+const halts = set("not don't dont no never nothing stop cancel wait hold if unless my i i'll ill")
+function harmless(list) {
+  for (let at = 0; at < list.length; ) {
+    if ((list[at] === 'then' || list[at] === 'and') && at + 1 < list.length) {
+      let i = at + 1
+      if (list[i] === 'then') i++
+      const own = (works.has(list[i]) && list[i] !== 'stop') || starts(list, i, ['tell', 'me']) || starts(list, i, ['let', 'me', 'know'])
+      if (own) return !list.slice(i).some((word) => halts.has(word))
+    }
+    const step = take(list, at, tails)
+    if (!step) return false
+    at += step
+  }
+  return true
+}
+// Nothing follows the order at this place but what he tells them and a harmless tail.
+function stands(list, at, tells) {
+  while (['first', 'frist', 'instead'].includes(list[at])) at++
+  const own = list[at] === 'before' && ownStep(list, at)
+  if (own || topic(list, at, tells)) {
+    const comma = list.indexOf(',', at)
+    const end = comma < 0 ? list.length : comma
+    if (!own && held(list.slice(at, end))) return false
+    at = end
+  }
+  return harmless(list.slice(at))
+}
+// What may come before: an order, an answer, a hold on someone or a complaint.
+// "Got this text." and "Bob texted." are none of these.
+const chatter = set("no nope nah naw wait actually ok okay yes yeah forget that it never mind nevermind nvm scratch cancel stop hold on up shit fuck fucking bro man dude wtf ugh omg um oh hmm just lol damn goddamn sorry my bad i changed , what did say")
+const complaints = set('useless wrong behind slow broken dumb stupid sucks terrible worthless late')
+function talk(read, { list, question }) {
+  if (read.order(list, opens(list, read).at, question)) return !list.some((word) => waits.has(word))
+  if (list.every((word) => chatter.has(word))) return true
+  if (negations.has(list[0])) return !list.some((word) => waits.has(word) || his.has(word) || word === 'yet')
+  return list.length <= 8 && list.some((word) => complaints.has(word)) && !list.some((word) => reported.has(word))
+}
+// A plain order is taken back only by what his last clause says.
+const takeaways = new Set(
+  "don't|stop|cancel|never|or not|or don't|i'll do it|ill do it|leave it|skip it|drop it|forget it|no|nah|naw|nope|nvm|never mind|actually no|jk|abort|or nah|nobody|not|psych|don't bother|wait don't|im joking|i'm joking|just kidding|kidding|i got it|don't worry about it|let me do it|hmm no".split('|'),
+)
+function pulled(list) {
+  const clause = list.slice(list.lastIndexOf(',') + 1).filter((word) => !['that', 'bro', 'man', 'dude', 'haha'].includes(word))
+  return takeaways.has(clause.join(' ')) || ['lol no', 'lol jk'].includes(list.slice(-2).join(' '))
+}
+// Said after the order, and no part of it: cut so a newer reading can see past it.
+const asideEnds = phrases('goddamn|you idiot|idiot|dumbass|twice|ok|okay|pls|lol|real quick|so we know|as well')
 function trim(list) {
   let end = list.length
   for (let cut = true; cut; ) {
@@ -132,7 +205,7 @@ const starts = (list, at, phrase) => phrase.every((word, i) => list[at + i] === 
 const take = (list, at, options) => options.find((phrase) => starts(list, at, phrase))?.length ?? 0
 const drop = (list) => list.some((_, i) => take(list, i, drops))
 // "I said ask Bea", "like I told you, message Bea": his own order, said again.
-const again = phrases('i said|i said to|i told you|i told you to|i told u|i told u to|i told ya to|i asked you to|i asked u to|told you to|told u to|i meant|i meant to')
+const again = phrases('i said|i said to|i told you|i told you to|i told u|i told u to|i told ya to|i asked you to|i asked u to|told you to|told u to|i meant|i meant to|i mean')
 function repeats(list, at) {
   let i = at + (['like', 'as'].includes(list[at]) ? 1 : 0)
   if (list[i] !== 'i' && list[i] !== 'told') return 0
@@ -275,10 +348,14 @@ function reader(roster, members) {
     if (next === 'before') {
       const then = list[to.next + 1]
       // "Before I …", "before getting my ok" wait for him.
-      if (list.slice(to.next + 1).some((word) => mine.has(word))) return
-      return then === 'you' || then === 'we' || (then?.endsWith('ing') && !times.has(then)) ? late() : undefined
+      return ownStep(list, to.next) ? late() : undefined
     }
     if (next === 'instead') return late()
+    // "Tell Bea don't worry" are his words to her. "Ask Bea dont" takes it back.
+    if (next === "don't") {
+      const then = list[to.next + 1]
+      return (works.has(then) || ['worry', 'forget', 'be', 'reply', 'touch', 'wait', 'stop'].includes(then)) && list.slice(0, to.next).some((word) => telling.has(word)) ? late() : undefined
+    }
     const on = next === 'and' && carries(list, to.next + 1)
     return to && (next === undefined || follows.has(next) || on) ? to : undefined
   }
@@ -360,7 +437,7 @@ function reader(roster, members) {
         const to = !shut && order(list, i, question)
         if (to) {
           const but = list.indexOf('but', to.next)
-          return { ids: resolve(to, people), from: i, to: but < 0 ? list.length : but, late: to.late }
+          return { ids: resolve(to, people), from: i, to: but < 0 ? list.length : but, next: to.next, late: to.late }
         }
       }
       const word = list[i]
@@ -397,25 +474,6 @@ function reader(roster, members) {
     }
     return found
   }
-  // The newer readings hear more of him, so they weigh the whole message: a
-  // take-back, a wait, a condition or somebody else's words anywhere shuts them.
-  function doubted(all, orders, start, reminded) {
-    return all.some(({ list, question }, n) => {
-      const order = orders.get(n)
-      if (list.some((word, i) => conditions.has(word) || take(list, i, holds))) return true
-      if (!order && list.some((word, i) => take(list, i, theirs) || reported.has(word) || papers.has(word))) return true
-      if (n < start) return false
-      const rest = list.slice(order ? order.from : 0)
-      if (rest.some((word, i) => take(rest, i, takebacks) || (word === 'or' && person(rest, i + 1)))) return true
-      if (reminded && ((order && rest.at(-1) === 'right') || (!order && question) || rest.some((_, i) => take(rest, i, asks)))) return true
-      if (!order && leading.has(list[0])) return true
-      let end = rest.length
-      while (end && trailers.has(rest[end - 1])) end--
-      const [last, prior] = [rest[end - 1], rest[end - 2]]
-      if (ends.has(last)) return prior !== 'to'
-      return ['no', 'wait', 'actually'].includes(last) && (prior === undefined || opensNo.has(prior))
-    })
-  }
   // Every teammate a message names, wherever in it. Group words name nobody.
   function named(text, self) {
     const found = new Set()
@@ -429,7 +487,7 @@ function reader(roster, members) {
     found.delete(self)
     return found
   }
-  return { given, order, recipients, refusal, resolve, without, doubted, person, named }
+  return { given, order, recipients, refusal, resolve, without, person, named }
 }
 
 // Who "him" is when this message and the last offer name nobody: the one
@@ -508,20 +566,27 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
   let from = 0
   const heard = [...all]
   let pending = []
-  // Where a newer reading first gave an order, and whether he was saying it again.
+  // Where a newer reading gave an order, and where each order's recipients end.
   let newer
-  let reminded = false
+  const placed = new Map()
   for (const [n, sentence] of all.entries()) {
     const { said, refused, swapped, at } = opens(sentence.list, read)
     const corrections = [...pending, ...said]
     pending = at === sentence.list.length ? corrections : []
     // Swearing and the like after an order is cut only where a newer reading is in play.
-    const short = said.length || swapped || sentence.list.includes('first') ? trim(sentence.list) : sentence.list
-    const to = !pending.length && read.order(short, at, sentence.question)
+    let short = sentence.list
+    let to = !pending.length && read.order(short, at, sentence.question)
+    if (!to && !pending.length && (said.length || swapped || short.includes('first'))) {
+      short = trim(short)
+      to = read.order(short, at, sentence.question)
+    }
     // "Ask Bea instead" turns down what came before, the same as "no, ask Bea".
     const instead = to && short[to.next] === 'instead'
     const rest = to && (corrections.length || instead || swapped) ? { list: short.slice(at), question: sentence.question } : undefined
-    const again = rest && (corrections.length || instead)
+    // "Also ask Bea" and "ask Bea too" add to what came before.
+    const too = short.slice(0, at).includes('also') || short.at(-1) === 'too' || sentence.list.slice(-2).join(' ') === 'as well'
+    const adds = too && !instead && !corrections.some((word) => /^(?:scratch|forget|never|nvm)/.test(word))
+    const again = rest && (corrections.length || instead) && !adds
     // "Tell her" means whoever was just handed work, offered or last named, never a guess.
     let people = found.size ? found : offered.size ? offered : n === 0 && direct(sentence.list) ? antecedent : nothing
     if (again) {
@@ -534,6 +599,7 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
       found = new Set()
       orders.clear()
       from = n
+      placed.clear()
     }
     if (rest || short !== sentence.list) {
       heard[n] = rest ?? { list: short, question: sentence.question }
@@ -544,18 +610,20 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
     if (mine) {
       orders.set(n - from, mine)
       for (const id of mine.ids) found.add(id)
-      if (rest || mine.late || short !== sentence.list) {
-        newer = again ? n : (newer ?? n)
-        reminded ||= corrections.includes('said')
-      }
+      const offset = rest ? at : 0
+      placed.set(n, { next: offset + mine.next, tells: heard[n].list.slice(mine.from, mine.next).some((word) => telling.has(word)) })
+      if (rest || mine.late || short !== sentence.list) newer = again ? n : (newer ?? n)
     }
     // A heading, a draft or a story makes text of all that follows it.
     if (sentence.heading || (!mine && (take(sentence.list, 0, looks) || sentence.list.some((word) => papers.has(word))))) break
   }
   found = read.without(found, heard.slice(from), orders)
-  // Where each order sits in the whole message, for the words before and after it.
-  const placed = new Map([...orders].map(([n, order]) => [n + from, order]))
-  if (newer !== undefined && read.doubted(heard, placed, newer, reminded)) return nothing
+  const allows = (sentence, n) => {
+    const order = placed.get(n)
+    if (n < newer) return talk(read, sentence)
+    return order ? stands(sentence.list, order.next, order.tells) : !sentence.question && harmless(sentence.list)
+  }
+  if (orders.size && (pulled(all.at(-1).list) || (newer !== undefined && !all.every(allows)))) return nothing
   found.delete(self)
   if (!found.size && !orders.size && offered.size) found = agreed(read, all, offered, self)
   found.delete(self)

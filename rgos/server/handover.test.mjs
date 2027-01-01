@@ -523,3 +523,50 @@ test('more of the ways he gives the same order', () => {
   ])
     assert.deepEqual(who(text), ['Rachel'], text)
 })
+
+test('what only a newer reading hears stands on nothing but a harmless tail', () => {
+  for (const after of [
+    'ill do it', 'ima do it', 'imma handle it', 'I can do it', "I'll message her", "I'll talk to her myself", 'skip it', 'drop it', 'kill that',
+    'abort', 'ignore that', 'disregard', 'nm', 'yeah no', 'my mistake', 'thats wrong', 'already handled', 'I already did', 'on hold',
+    'flibber the whatsit',
+  ]) {
+    assert.deepEqual(who('actually ask Rachel. ' + after), [], after)
+    assert.deepEqual(who('actually ask Rachel, ' + after), [], ', ' + after)
+    assert.deepEqual(who('ask Rachel first. ' + after), [], 'first. ' + after)
+  }
+  for (const after of ['ok', 'pls', 'lol', 'thanks', 'now', 'asap', 'real quick', 'bro', 'goddamn', 'you idiot', 'so we know', 'then post it'])
+    assert.deepEqual(who('actually ask Rachel, ' + after), ['Rachel'], after)
+  // Somebody else's words before the correction.
+  for (const text of [
+    'got this text. no ask Rachel', 'heres the text. no ask Rachel', 'pasting it. actually ask Rachel', 'bob texted. actually ask Rachel',
+    'a guy commented. no ask Rachel', 'client dm. no wait ask Rachel', 'got this text. ask Rachel first',
+  ])
+    assert.deepEqual(who(text), [], text)
+})
+
+test('a take-back in the last clause shuts a plain order too, and his words to the teammate do not', () => {
+  for (const text of ['ask Rachel first stop', 'no tell Rachel dont', 'ask Rachel, psych', 'ask Rachel. let me do it', 'ask Rachel, dont bother',
+    'ask Rachel, dont', 'ask Rachel. stop', 'ask Rachel, or not', "ask Rachel. I'll do it", 'ask Rachel, leave it', 'ask Rachel lol no', 'ask Rachel, nvm that'])
+    assert.deepEqual(who(text), [], text)
+  for (const [text, expected] of [
+    ['tell EVA to reply yes or no', 'EVA'],
+    ["tell Rachel don't worry", 'Rachel'],
+    ["actually tell Rachel I'll handle the rest", 'Rachel'],
+    ['no tell Rachel I got it', 'Rachel'],
+    ["actually tell Rachel don't worry", 'Rachel'],
+    ["tell EVA first, don't bother me", 'EVA'],
+    ['actually tell Rachel not to post until friday', 'Rachel'],
+    ['actually ask Rachel to post after lunch', 'Rachel'],
+    ['no ask Rachel to do it later', 'Rachel'],
+    ['no ask Rachel about the after hours leads', 'Rachel'],
+    ['actually ask Rachel when you get a sec', 'Rachel'],
+    ['actually ask Rachel before you send me anything', 'Rachel'],
+    ['I said ask Rachel what happened with the ads', 'Rachel'],
+    ['I told you to ask Rachel about last week', 'Rachel'],
+    ['no i mean ask Rachel', 'Rachel'],
+    ['I meant ask Rachel', 'Rachel'],
+  ])
+    assert.deepEqual(who(text), [expected], text)
+  for (const text of ['ask EVA to post. and actually ask Rachel too', 'ask EVA to post. actually also ask Rachel', 'ask EVA to post. actually ask Rachel as well'])
+    assert.deepEqual(who(text), ['EVA', 'Rachel'], text)
+})
