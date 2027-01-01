@@ -320,11 +320,13 @@ test('big totals are read whole, whatever way they are written', () => {
     ['Total: $32.39 USD', 32.39],
   ])
     assert.equal(shownSum({ total: line })?.value, value, line)
-  for (const line of ['Total due today $0.00, then $999.00 yearly', 'Total: 5000', 'Total: $10 or €9', 'Total: $1,00,000', 'Total $5 $7']) {
+  for (const line of ['Total: 5000', 'Total: $10 or €9', 'Total: $1,0,000', 'Total: 3 x $10.00', 'Total: $1 . 299', 'Total: -$5.00']) {
     assert.deepEqual(shownSum({ total: line }), { unreadable: true }, line)
     assert.equal(press('Continue', 'https://example.com/x', { total: line }).hold, true, line)
   }
   assert.equal(readSum('Total: $0.00', true), undefined)
+  // More than one amount: the largest is the one to ask about.
+  assert.equal(readSum('Total due today $0.00, then $999.00 yearly', true).value, 999)
 })
 
 test('a final-sounding word pays on a cart or checkout page even with no total', () => {
@@ -357,4 +359,43 @@ test('the tool and the browser service take the same key spellings', () => {
       assert.equal(serviceKey(tool.key)?.press, service.press, JSON.stringify(spelled))
       assert(!service.activates || tool.presses, JSON.stringify(spelled))
     }
+})
+
+// The reviewer's blocks, with what is really due. Read too high it only asks more.
+const blocks = [
+['Total: $32.39',32.39],['Order total: $1,299.00',1299],['Total: US$ 1,299.00',1299],['Total: 1,299.00 USD',1299],['Total: 32,39 €',32.39],['Total: 1.299,00 €',1299],['Total: 1 299,00 €',1299],['Total: €1.299,00',1299],['Total: EUR 1.299,00',1299],['Total: £1,299.00',1299],['Total: GBP 45',45],["Total: CHF 1'299.00",1299],['Total: CHF 1’299.–',1299],['Total: Fr. 1\'299.00',1299],['Total: ₹1,23,456',123456],['Total: Rs. 1,23,456',123456],['Total: ¥12,800',12800],['Total: 12,800円',12800],['Total: JPY 12800',12800],['Total: 1 299 zł',1299],['Total: SEK 1 299',1299],['Total: 1.299 kr',1299],['Total: R$ 1.299,00',1299],['Total: from $10',10],['Total: was $50 now $30',30],['Total: 3 x $10.00',30],['Total: $32.39 (incl. $2.40 tax)',32.39],['Total: $32.39/mo',32.39],['Total: -$5.00',0],['Total discount: -$5.00',0],['Total: $10 – $50',50],['Total: $1.2k',1200],['Total: USD 1,299',1299],['Total: $1,299.00 USD',1299],['Total: 1.299,00 EUR',1299],['Order total\n$1,299.00',1299],['Order total: $500.00\nTotal tax: $4.00',500],['Order total: $500.00\nTotal shipping: $5.99',500],['Order total: 500,00 €\nTotal shipping: € 5,99',500],['Total tax: $4.00\nOrder total: 500,00 $',500],['Total savings: $5.00\nOrder total: $500.00',500],['Order total: $500.00\nTotal items: 3',500],['Total: $500.00\nDue today: $1.00',1],
+['Total (including estimated taxes, shipping and handling, import duties and any applicable environmental fees for your region): $1,299.00',1299],
+['Amount: $1,299.00',1299],['Total: 1,299 dollars',1299],['Total: $ 1 299.00',1299],['Total: $1 . 299',1299],
+]
+
+test('no total block is ever read lower than what is due', () => {
+  for (const [lines, due] of blocks) {
+    const sum = shownSum({ total: lines })
+    if (sum && !sum.unreadable) assert(sum.value >= due - 0.001, `${JSON.stringify(lines)} read ${sum.value}`)
+  }
+  for (const [lines, value] of [
+    ['Order total: $500.00\nTotal tax: $4.00', 500],
+    ['Order total: $500.00\nTotal shipping: $5.99', 500],
+    ['Total: 32,39 €', 32.39],
+    ['Total: 1.299,00 €', 1299],
+    ['Total: 1 299,00 €', 1299],
+    ["Total: Fr. 1'299.00", 1299],
+    ['Total: ₹1,29,900', 129900],
+    ['Total: Rs. 500', 500],
+    ['Total: ¥3,200', 3200],
+    ['Total: 3200円', 3200],
+    ['Total: JPY 3200', 3200],
+    ['Total: 2 000 zł', 2000],
+    ['Total: SEK 5000', 5000],
+    ['Total: 500 kr', 500],
+  ])
+    assert.equal(shownSum({ total: lines })?.value, value, lines)
+})
+
+test('lines the browser could not read hold the press', () => {
+  const page = { totalText: 'Total: 3 x $10.00' }
+  assert.deepEqual(shownSum(page), { unreadable: true })
+  assert.deepEqual(shownSum({ totalText: 'Total: $30.00' }), { unreadable: true })
+  assert.equal(press('Continue', 'https://example.com/x', page).hold, true)
+  assert.equal(shownSum({ total: '$30.00', totalText: 'Items $4.00\nTotal: $30.00' }).value, 30)
 })

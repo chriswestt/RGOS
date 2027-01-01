@@ -93,8 +93,8 @@ function plain(text) {
 
 // ---- Reading money ----
 
-const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar try kr zł'.split(' ')
-const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿]|(?<![a-z])(?:${codes.join('|')})(?![a-z]))`
+const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar kr zł fr rs'.split(' ')
+const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿円]|(?<![a-z])(?:${codes.join('|')})\.?(?![a-z]))`
 const gap = String.raw`[ \u00a0\u2009\u202f]`
 // 1,299.00, 1.299,00, 1 299 and 1'299 are all one number.
 const digits = String.raw`\d+(?:(?:${gap}|['’])\d{3}(?!\d))*(?:[.,]\d+)*`
@@ -104,7 +104,7 @@ const money = new RegExp(
   'giu',
 )
 const scale = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, bn: 1e9, billion: 1e9 }
-const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd' }
+const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd', '円': '¥' }
 // Comma or dot, by where it stands. NaN when it cannot be told.
 function number(raw) {
   const text = raw.replace(/[ \u00a0\u2009\u202f'’]/g, '')
@@ -118,34 +118,57 @@ function number(raw) {
   const grouped = (part, mark) => new RegExp(`^\\d{1,3}(?:\\${mark}\\d{3})*$`).test(part)
   if (marks.includes(other))
     return tail.length <= 2 && grouped(head, other) ? Number(head.split(other).join('') + '.' + tail) : NaN
+  // 1,23,456, as rupees are written.
+  if (last === ',' && /^\d{1,2}(?:,\d{2})+,\d{3}$/.test(text)) return Number(text.split(',').join(''))
   if (tail.length === 3 && head !== '0') return grouped(text, last) ? Number(text.split(last).join('')) : NaN
   return marks.length === 1 && (tail.length <= 2 || head === '0') ? Number(head + '.' + tail) : NaN
 }
 // What was there before, or is taken off, is not what is paid.
 const notPaid = /(?:sub[- ]?total|you save|saved?|savings?|discount|was)\W*$/i
-// The one sum a line shows: { money, value, unit }, { unreadable: true } when it
-// does not come to exactly one, or nothing. A total's line with a figure and no
-// currency is unreadable too.
+// Figures that cannot be read for sure: "3 x $10" and "$1 . 299".
+const unsure = /\d\s*[x×*]\s*(?=\D{0,4}\d)|\d[ \t]+[.,][ \t]*\d|\d[.,][ \t]+\d{3}(?!\d)/i
+// A minus on the amount itself, not the dash of a range: it is taken off.
+const taken = /(?<![\d\p{L}$€£][ \t]?)[-−]$/u
+const totalLine = /\b(?:total|due|amount)\b/i
+const counted = /\b(?:items?|qty|quantity)\b/i
+// The sum a line or a total's block shows: { money, value, unit } for the largest
+// amount, { unreadable: true } when that cannot be told for sure, or nothing.
+// A total with a figure and no currency is unreadable too. The browser service
+// reads amounts by this same rule.
 export function readSum(line, isTotal = false) {
   const text = String(line ?? '')
-  const found = new Map()
-  for (const match of text.matchAll(money)) {
-    const { pre, num, times, post } = match.groups
-    if ((!pre && !post) || notPaid.test(text.slice(0, match.index))) continue
-    const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
-    const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase()
-    const unit = alike[raw] ?? raw
-    found.set(`${value} ${unit}`, { money: match[0].trim(), value, unit })
+  const found = []
+  let bare = false
+  for (const row of text.split('\n')) {
+    let seen = false
+    for (const match of row.matchAll(money)) {
+      const { pre, num, times, post } = match.groups
+      const before = row.slice(0, match.index)
+      if ((!pre && !post) || notPaid.test(before) || taken.test(before)) continue
+      seen = true
+      const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
+      const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase().replace(/\.$/, '')
+      found.push({ money: match[0].trim(), value, unit: alike[raw] ?? raw })
+    }
+    bare ||= !seen && totalLine.test(row) && !counted.test(row) && /[1-9]/.test(row)
   }
-  if (!found.size) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
-  const [one] = found.values()
-  if (found.size > 1 || !Number.isFinite(one.value)) return { unreadable: true }
-  return one.value > 0 ? one : undefined
+  if (!found.length) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
+  if (bare || unsure.test(text) || found.some((sum) => !Number.isFinite(sum.value) || sum.unit !== found[0].unit))
+    return { unreadable: true }
+  const [most] = found.sort((a, b) => b.value - a.value)
+  return most.value > 0 ? most : undefined
 }
 
-// The sum a control shows: the largest of the page's total and any price in its words.
-export function shownSum({ total, label, text, form, formText } = {}) {
-  const all = [readSum(total, true), ...[label, text, form, formText].map((words) => readSum(words))].filter(Boolean)
+// The sum a control shows: the largest of the page's total and any price in its
+// words. `total` is the amount the browser read, `totalText` the lines it read it
+// from: lines with no amount beside them could not be read.
+export function shownSum({ total, totalText, label, text, form, formText } = {}) {
+  const lines = readSum(totalText, true)
+  const all = [
+    total ? readSum(total, true) : lines && { unreadable: true },
+    total && lines,
+    ...[label, text, form, formText].map((words) => readSum(words)),
+  ].filter(Boolean)
   if (all.some((sum) => sum.unreadable || sum.unit !== all[0].unit)) return { unreadable: true }
   return all.sort((a, b) => b.value - a.value)[0]
 }
@@ -298,7 +321,7 @@ export function holdsChoice({ label, form, formText, url, frame } = {}) {
   return no
 }
 
-function judge({ label, role, tag, type, form, url, total, key }, named, worded) {
+function judge({ label, role, tag, type, form, url, total, totalText, key }, named, worded) {
   const { host, path, site } = place(url)
   const no = { hold: false, why: '', site: named }
   const text = plain(label)
@@ -321,7 +344,7 @@ function judge({ label, role, tag, type, form, url, total, key }, named, worded)
   // "Cancel" or "Edit" inside a payment form does not send it.
   if (own && !andPays.test(own) && harmless.some((pattern) => pattern.test(own))) return no
 
-  const sum = shownSum({ total, text: worded[0], label: worded[1] })
+  const sum = shownSum({ total, totalText, text: worded[0], label: worded[1] })
   const yes = (found) => {
     const shown = (sum ?? shownSum({ form }))?.money
     return { hold: true, why: `This would ${doing[found]}${named ? ` on ${named}` : ''}${shown ? ` for ${shown}` : ''}.`, site: named }

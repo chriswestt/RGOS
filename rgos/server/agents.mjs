@@ -539,8 +539,6 @@ export function createAgents({
     return { value: found.value, kind: found.kind }
   }
   const web = botBrowser?.({ secret: pageSecret })
-  // Refusals that mean the page was never touched, so an approved press is still owed.
-  const untouched = /^(?:The page changed\. Look again\.|That could not be clicked\.)/
   const stillOwed = ({ button, site, total, spend }) =>
     `His approval still stands for pressing ${button ? `“${button}”` : 'that button'} on ${site}${total ? ` (${total})` : ''}: open the page again, get back to it and ${spend ? 'finish the purchase' : 'press it once'}.`
   // A tap on a spending card covers the steps and one press that pays. Another
@@ -553,10 +551,10 @@ export function createAgents({
   const later = /\b(?:then|per month|monthly|per year|yearly|annually|billed|renews?|trial ends|after)\b|\/mo\b/i
   function laterCharge(pageText, page) {
     const lines = String(pageText ?? '').split('\n')
-    const total = folded(page.total)
+    const total = folded(page.totalText ?? page.total)
     const at = total ? lines.findIndex((line) => folded(line) && total.includes(folded(line))) : -1
     const near = at < 0 ? lines : lines.slice(Math.max(0, at - 3), at + 4)
-    const found = [page.total, page.text, page.label, page.form, ...near]
+    const found = [...String(page.totalText ?? page.total ?? '').split('\n'), page.text, page.label, page.form, ...near]
       .flatMap((line) => String(line ?? '').split(/(?<=[.!?])\s+/))
       .find((part) => later.test(part) && (readSum(part, true) || /\b(?:renews?|trial ends)\b/i.test(part)))
     if (!found) return ''
@@ -569,7 +567,7 @@ export function createAgents({
   const stepKey = (at) => String(at?.ref ?? (at?.key === undefined ? '' : (parseKey(at.key)?.key ?? at.key)))
   // Makes a press. An approved one is used up before it is made, so a restart or
   // a page that closes itself cannot pay twice. It is given back only when the
-  // service says the page was never touched.
+  // service marks the refusal as one from before anything was sent to the page.
   async function pressed(ctx, move, step) {
     const using = ctx.using?.get(stepKey(move))
     ctx.using?.delete(stepKey(move))
@@ -581,8 +579,14 @@ export function createAgents({
     try {
       return await step(token === undefined ? move : { ...move, token })
     } catch (error) {
+      if (!using || ctx.signal.aborted) throw error
+      if (error?.untouched !== true)
+        throw expose(
+          (error?.expose ? error.message + ' ' : '') +
+            'The press was sent: look at the page before pressing anything, and do not order again unless the page shows it did not go through.',
+        )
       // Not if he called it off meanwhile.
-      if (!using || !untouched.test(error?.message) || ctx.takenBack !== takenBack) throw error
+      if (ctx.takenBack !== takenBack) throw error
       ctx.press = using
       write(
         'INSERT OR REPLACE INTO agent_settings VALUES (?,?)',
@@ -669,6 +673,8 @@ export function createAgents({
     const site = spend.site || siteOf(page.url)
     const inside = page.frame ? hostOf(page.frame) : ''
     const total = String(page.total ?? '')
+    // The total's lines as the page wrote them.
+    const totalText = String(page.totalText ?? page.total ?? '')
     const path = pathOf(page.url)
     const framePath = page.frame ? pathOf(page.frame) : ''
     const sum = shownSum(page)
@@ -681,12 +687,12 @@ export function createAgents({
       ok.framePath === framePath &&
       folded(ok.button) === folded(button) &&
       folded(ok.words) === folded(words) &&
-      figures(ok.total) === figures(total)
+      ok.lines === figures(totalText)
     if (exact || (spend.hold && covers(ok, site, inside, sum))) {
-      // One press that pays: taken now, and given back only if the page is never touched.
+      // One press that pays, or one choice that does: taken now, and given back
+      // only if the page is never touched.
       ctx.press = undefined
-      if (choosing) ctx.press = ok
-      else (ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), ok)
+      ;(ctx.using ??= new Map()).set(stepKey(args?.ref ? args : press), ok)
       return judged()
     }
     const named = button ? `“${clip(button, 100)}”` : 'an unnamed button'
@@ -708,6 +714,7 @@ export function createAgents({
         // The first line is the server's own reading, never the page's title.
         summary: spend.hold && clean(sum) ? `Pay ${sum.money} on ${site}?` : `Press ${shows || named} on ${site}?`,
         details: [
+          ...(totalText ? quoted('The page’s total', totalText.replace(/\s*\n\s*/g, ' / '), 300) : ['Total on the page: none shown']),
           spend.why || 'You switched on approval for actions like this.',
           ...(again && !secretLike(again) ? [`The page also says: ${again}`] : []),
           `Site: ${site}`,
@@ -720,10 +727,9 @@ export function createAgents({
           'In the page’s own words:',
           `Button: ${named}`,
           ...(shows ? [`It shows: ${shows}`] : []),
-          ...(total ? quoted('Total', total, 160) : ['Total: none shown']),
           ...quoted('Title', ctx.pageTitle, 120),
         ].join('\n'),
-        exec: { tool: 'browser', press: { site, inside, path, framePath, button, words, total, sum, spend: spend.hold } },
+        exec: { tool: 'browser', press: { site, inside, path, framePath, button, words, total, lines: figures(totalText), sum, spend: spend.hold } },
       })
     } catch (error) {
       if (ctx.signal.aborted) throw error

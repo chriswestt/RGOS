@@ -2910,7 +2910,7 @@ async function browserService() {
       if (s.broken && (move.do === 'click' || move.do === 'press')) {
         const why = s.broken
         s.broken = ''
-        throw plain(why)
+        throw typeof why === 'string' ? plain(why) : why
       }
       s.seen.push(move.do + ' ' + (move.ref ?? move.key))
       s.moves.push({ bot, ...move, secret: move.secret !== undefined, ...(value !== undefined && { value }) })
@@ -2960,7 +2960,7 @@ test('a purchase waits for a tap, and the tap covers one paying press', async (t
   assert.equal(reply.approval.summary, 'Pay $45.10 on amazon.com?')
   assert.equal(
     reply.approval.details,
-    'This would place an order on amazon.com for $45.10.\nSite: amazon.com\nPage: /gp/buy/spc\nApproving lets this bot pay once on amazon.com, no more than $45.10.\nIn the page’s own words:\nButton: “Place order”\nTotal: “Order total: $45.10”\nTitle: “Checkout”',
+    'The page’s total: “Order total: $45.10”\nThis would place an order on amazon.com for $45.10.\nSite: amazon.com\nPage: /gp/buy/spc\nApproving lets this bot pay once on amazon.com, no more than $45.10.\nIn the page’s own words:\nButton: “Place order”\nTitle: “Checkout”',
   )
   f.play = async ({ run }) => {
     got = await run((call) => each(call, [click('e2'), click('e1'), click('e1')]))
@@ -3200,7 +3200,7 @@ test('an approved press that never clicked is still owed, also after the tab clo
     web.about = { e1: Object.assign(Error('No page is open. Open one first.'), { expose: true }) }
     got = [await run((call) => call(...click('e1')))]
     web.about = { e1: order }
-    web.broken = 'That could not be clicked. It may be disabled or covered by something. Look again.'
+    web.broken = refused('That could not be clicked. It may be disabled or covered by something. Look again.')
     got.push(await run((call) => call(...click('e1'))))
     got.push(await run((call) => call(...click('e1'))))
     got.push(await run((call) => call(...click('e1'))))
@@ -3232,6 +3232,11 @@ test('a teammate stops at a paying press and hands it back in one sentence', asy
   }
   assert.equal(web.moves.length, 0)
 })
+
+// A refusal the service marks as from before anything was sent.
+function refused(message) {
+  return Object.assign(Error(message), { expose: true, untouched: true })
+}
 
 const notThere = 'That key is not available. Use look and click instead.'
 
@@ -3271,7 +3276,7 @@ test('the card names the page, and a stale element is refused without using the 
   f.play = async ({ run }) => {
     got = []
     web.about = { e1: { ...order, url: url + '&y=2', total: '', token: 'seal-3' } }
-    web.broken = 'The page changed. Look again.'
+    web.broken = refused('The page changed. Look again.')
     got.push(await run((call) => call(...click('e1'))))
     got.push(await run((call) => call(...click('e1'))))
     return 'Done.'
@@ -3371,9 +3376,12 @@ test('the card reads the sum itself, and shows a later charge under it', async (
   f.play = async ({ run }) => (await run((call) => call(...click('e1'))), 'Card.')
   const runId = await f.ask('start it')
   const card = (await f.messages(runId)).find((m) => m.botId).approval
-  assert.equal(card.summary, 'Press “Start trial” on example.com?')
-  assert.deepEqual(card.details.split('\n').slice(0, 2), ['This would start a paid plan or trial on example.com.', 'The page also says: then $999.00 yearly'])
-  assert.match(card.details, /In the page’s own words:\nButton: “Start trial”\nTotal: “Total due today \$0\.00, then \$999\.00 yearly”/)
+  assert.equal(card.summary, 'Pay $999.00 on example.com?')
+  assert.deepEqual(card.details.split('\n').slice(0, 3), [
+    'The page’s total: “Total due today $0.00, then $999.00 yearly”',
+    'This would start a paid plan or trial on example.com for $999.00.',
+    'The page also says: then $999.00 yearly',
+  ])
 })
 
 test('a press that may have gone through uses the approval up', async (t) => {
@@ -3384,14 +3392,32 @@ test('a press that may have gone through uses the approval up', async (t) => {
   const runId = await f.ask('buy it')
   let got
   f.play = async ({ run }) => {
-    // The page closed itself after the click was sent.
-    web.broken = 'No page is open. Open one first.'
+    // The same words as a refusal, without the mark that says nothing was sent.
+    web.broken = 'That could not be clicked. It may be disabled or covered by something. Look again.'
     got = await run((call) => each(call, [click('e1'), click('e1')]))
     return 'Done.'
   }
   await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
   await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
   assert.doesNotMatch(got[0].text, /still stands/)
+  assert.match(got[0].text, /The press was sent: look at the page before pressing anything, and do not order again/)
   assert.match(got[1].text, /nothing was pressed/i)
   assert.equal(web.moves.length, 0)
+})
+
+test('a choice that pays uses the tap up like a press', async (t) => {
+  const web = await browserService()
+  const choice = { label: 'Plan', role: 'list', tag: 'select', form: 'Place order', url: 'https://shop.example.com/x', total: 'Total: $9.00' }
+  web.about = { e1: choice }
+  const f = await team(t, { botBrowser: web.botBrowser })
+  const choose = ['browser_choose', { ref: 'e1', option: 'Pro' }]
+  f.play = async ({ run }) => (await run((call) => call(...choose)), 'Card.')
+  const runId = await f.ask('pick the plan')
+  web.about = { e1: choice, e2: { ...choice, role: 'button', tag: 'button', label: 'Place order', form: '' } }
+  let got
+  f.play = async ({ run }) => ((got = await run((call) => each(call, [choose, choose, click('e2')]))), 'Done.')
+  await f.runtime.action({ type: 'approveRequest', messageId: (await f.messages(runId)).find((m) => m.botId).id })
+  await f.finished((await f.messages()).find((m) => !m.botId && m.text === 'Approved.').runId)
+  assert.deepEqual(got.map((answer) => !/nothing was pressed/i.test(answer.text)), [true, false, false])
+  assert.equal(web.moves.length, 1)
 })
