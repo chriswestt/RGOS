@@ -25,18 +25,27 @@ unit=rgos-computer.service
 socket_unit=rgos-computer.socket
 socket=/run/rgos-computer/exec.sock
 node=/opt/rgos/node/bin/node
-packages=(curl ripgrep jq ffmpeg python3-venv python3-pip sqlite3 unzip zip poppler-utils)
+packages=(curl ripgrep jq ffmpeg python3-venv python3-pip sqlite3 unzip zip poppler-utils whisper.cpp)
+transcriber=/usr/local/bin/rgos-transcribe
+# Speech models for rgos-transcribe, each with the SHA-256 it must have.
+models=/opt/rgos/models
+model_url=https://huggingface.co/ggerganov/whisper.cpp/resolve/main
+GGML_BASE_SHA256='60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe'
+GGML_SMALL_SHA256='1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
 
 check_folder() {
   [[ ! -L $1 && ( ! -e $1 || -d $1 ) ]] || fail "$1 must be a real folder, not a file or link."
 }
 
-for file in server.mjs "$unit" "$socket_unit"; do
+for file in server.mjs transcribe.py "$unit" "$socket_unit"; do
   [[ -f "$here/$file" ]] || fail "$file must sit beside this script."
 done
 check_folder "$home"
 check_folder "$workspace"
 check_folder "${socket%/*}"
+check_folder "$models"
+[[ -n $GGML_BASE_SHA256 && -n $GGML_SMALL_SHA256 ]] ||
+  fail "A speech model SHA-256 is missing at the top of this script. No files changed."
 if [[ -L $link ]]; then
   [[ $(readlink "$link") == "$workspace" ]] || fail "$link already points somewhere else. No files changed."
 elif [[ -e $link ]]; then
@@ -80,6 +89,36 @@ for tool in node npm npx; do
     step "Make $tool available to commands." ln -s "/opt/rgos/node/bin/$tool" "/usr/local/bin/$tool"
   fi
 done
+# Fetched before the service stops: they are big, and a bad download changes nothing.
+model_ok() {
+  [[ -f $1 && ! -L $1 && $(sha256sum < "$1") == "$2  -" ]]
+}
+fetch_model() {
+  local url=$1 file=$2 sum=$3 part=$2.part
+  rm -f -- "$part"
+  if ! curl -q -fsSL --retry 3 -o "$part" "$url"; then
+    rm -f -- "$part"
+    fail "Could not download ${file##*/}. Run this again."
+  fi
+  if ! model_ok "$part" "$sum"; then
+    rm -f -- "$part"
+    fail "${file##*/} does not match its recorded SHA-256. It was not installed."
+  fi
+  chmod 0644 "$part"
+  mv -f -- "$part" "$file"
+}
+step "Create the models folder." install -d -o root -g root -m 0755 "$models"
+for entry in "ggml-base.bin:$GGML_BASE_SHA256" "ggml-small.bin:$GGML_SMALL_SHA256"; do
+  name=${entry%%:*}
+  if model_ok "$models/$name" "${entry#*:}"; then
+    echo "$name is already installed."
+    step "Set the owner of $name." chown root:root "$models/$name"
+    step "Set permissions on $name." chmod 0644 "$models/$name"
+  else
+    step "Download $name." fetch_model "$model_url/$name" "$models/$name" "${entry#*:}"
+  fi
+done
+
 # Stop the old service before reloading its unit so systemd removes its old
 # runtime folder. On later updates stop the socket too so it cannot restart it.
 for name in "$socket_unit" "$unit"; do
@@ -106,6 +145,7 @@ set_folder "${socket%/*}" root:root 0755
 step "Remove any old socket." rm -f -- "$socket"
 step "Create the program folder." install -d -o root -g root -m 0755 "$target"
 step "Copy the service." install -o root -g root -m 0644 "$here/server.mjs" "$target/server.mjs"
+step "Install rgos-transcribe." install -o root -g root -m 0755 "$here/transcribe.py" "$transcriber"
 for name in "$socket_unit" "$unit"; do
   step "Install $name." install -o root -g root -m 0644 "$here/$name" "/etc/systemd/system/$name"
 done

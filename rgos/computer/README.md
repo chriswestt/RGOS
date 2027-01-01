@@ -34,6 +34,16 @@ When a command uses a Vault key that requires the owner's approval, the app requ
 
 An exclusive command runs alone with a new, empty home folder in private temporary storage. The service checks for leftover jobs before and after the run and removes the home folder before letting the next command start. The working folder and files in the workspace are still shared.
 
+## Speech to text
+
+`rgos-transcribe` (from `transcribe.py`) turns the sound in an audio or video file into text with whisper.cpp. The installer adds `whisper.cpp` and downloads two models, about 610 MB together, into `/opt/rgos/models`. It installs a model only if it matches the SHA-256 recorded in `install.sh`.
+
+```sh
+echo '{"path": "/workspace/talk.m4a"}' | rgos-transcribe
+```
+
+It saves `talk.m4a.transcript.txt` and `talk.m4a.timestamps.txt` beside the file. `"quality": "fast"` uses the smaller model; the default, `"best"`, is slower. One file is transcribed at a time, at most 90 minutes per call. Finished ten-minute pieces are kept, so a call that hit its time limit goes on when asked again.
+
 ## Check it
 
 ```sh
