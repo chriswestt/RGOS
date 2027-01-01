@@ -43,6 +43,12 @@ const server = createApp({
   integrations: {
     configured: true,
     action(input) {
+      // Add from apps asks which accounts are connected. That sends no words
+      // and opens no content, so it is not one of the reads counted here.
+      if (input.action === 'list') {
+        assert.deepEqual(input, { action: 'list', search: '', connected: true })
+        return { items: [], nextCursor: null }
+      }
       reads.push(input)
       return {
         items: [
