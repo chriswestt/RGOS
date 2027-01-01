@@ -36,7 +36,7 @@ function fixture(t) {
   function find(task, historyBefore) {
     const job = { task, threadId: 'home', runId: put(''), historyBefore }
     const results = memory.older(job, undefined, new Set(), () => true)
-    assert.ok(results.length <= 5 && results.every(({ text }) => text.length <= 800))
+    assert.ok(results.length <= 10 && results.every(({ text }) => text.length <= 1200))
     return results
   }
   return { put, age, find }
@@ -153,7 +153,7 @@ test('alternative wording obeys exclusions and survives a model change in the re
   await send('Our supplier is Cassiopeia.')
   await app.action({ type: 'updateBot', botId, name: 'June', order: ['claude', 'chatgpt'] })
   const later = await send('Our supplier is Andromeda.')
-  for (let i = 0; i < 17; i++) await send('Processed review ' + i)
+  for (let i = 0; i < 101; i++) await send('Processed review ' + i)
   const earlier = () => prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0]
   // A note from before the bot gained a model is found like a later one.
   await send('Vendor?')

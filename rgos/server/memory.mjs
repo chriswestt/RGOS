@@ -1,6 +1,7 @@
 // Owner-approved memory flows through the existing FounderOS OptimalEngine
 // search and session-commit contract. Keep routing IDs and receipts alongside chats.
 import { createHash } from 'node:crypto'
+import { hasSecret } from './secret-text.mjs'
 
 const stop = new Set(
   'what where how when which would could should please tell about your have this that from does with remember using show recall remind give then will again they into said who the and for was did can you our are its now'.split(
@@ -80,14 +81,18 @@ function matchTerms(text, { terms, lookup, pattern, needles }) {
   return { hits: [...found], exact, adjacent: adjacent.size }
 }
 
+// Enough of an older message to carry the answer with what surrounds it.
+const EXCERPT = 1200
+const EXCERPTS = 10
+
 function excerpt(text, hits, { pattern, lookup, terms, codes }) {
-  if (text.length <= 800 || !hits.length) return text.slice(0, 800)
+  if (text.length <= EXCERPT || !hits.length) return text.slice(0, EXCERPT)
   // In a long ledger only the complete code locates the requested line.
   if (codes.size) {
     for (const code of text.toLowerCase().matchAll(references)) {
       if (!codes.has(code[0])) continue
-      const start = Math.max(0, Math.min(text.length - 800, code.index - 160))
-      return text.slice(start, start + 800)
+      const start = Math.max(0, Math.min(text.length - EXCERPT, code.index - 240))
+      return text.slice(start, start + EXCERPT)
     }
   }
   // A heading can repeat one of the terms far from the actual answer.
@@ -99,14 +104,14 @@ function excerpt(text, hits, { pattern, lookup, terms, codes }) {
     const term = terms[lookup.get(localTerm(word[0]))]
     if (!hits.includes(term)) continue
     latest.set(term, word.index)
-    for (const [key, pos] of latest) if (word.index - pos > 500) latest.delete(key)
+    for (const [key, pos] of latest) if (word.index - pos > 750) latest.delete(key)
     if (latest.size > best) {
       anchor = Math.min(...latest.values())
       best = latest.size
     }
   }
-  const start = Math.max(0, Math.min(text.length - 800, anchor - 120))
-  return text.slice(start, start + 800)
+  const start = Math.max(0, Math.min(text.length - EXCERPT, anchor - 180))
+  return text.slice(start, start + EXCERPT)
 }
 
 // Used by features that send text outside this chat, such as webhooks,
@@ -123,10 +128,52 @@ export const credential = (s) =>
   /(?:\b|_)(?:ak|sk|ghp|oe|github_pat)[-_][a-z0-9_-]{10,}/i.test(s)
 const explicitlySave = /^\s*\/?remember\b[,:]?\s+\S/i
 
-// The owner message is already visible while its request is paused, working
-// or stopped. Keep the entire exchange out of implicit context until the run
-// succeeds. Recheck it before applying limits so a resumed result can reappear.
+// Older recall offers text as evidence, so it takes finished exchanges only.
+// Recheck before applying limits so a resumed result can reappear.
 const eligibleRun = "r.status='done'"
+
+// The recent window is what makes a turn feel like one continuous chat.
+const RECENT = 200
+const BUDGET = 80000
+const EACH = 12000
+const NEWEST = 30000
+const FLOOR = 200
+const TRAILS = 16000
+const STEPS = 8
+
+// Serialized size, so quotes and line breaks cannot overrun the budget.
+const quoted = (text) => JSON.stringify(text).length - 2
+
+// Keep both ends: a long paste often asks its question at the bottom.
+function clip(text, max) {
+  if (text.length <= max) return text
+  const mark = (count) => `\n[… ${count} characters left out …]\n`
+  const keep = Math.max(0, max - mark(text.length).length)
+  const head = Math.ceil(keep * 0.6)
+  const tail = text.length - (keep - head)
+  return (text.slice(0, head) + mark(tail - head) + text.slice(tail)).toWellFormed()
+}
+
+function fit(text, cap, room) {
+  let max = Math.min(cap, room)
+  let out = clip(text, max)
+  while (quoted(out) > room && max > 0) {
+    max = Math.max(0, Math.floor((max * room) / quoted(out)) - 1)
+    out = clip(text, max)
+  }
+  return out
+}
+
+// Share the room evenly: short messages stay whole and only long ones are cut.
+function pour(items, room) {
+  const waiting = [...items].sort((a, b) => a.size - a.give - (b.size - b.give))
+  waiting.forEach((item, i) => {
+    const added = Math.min(item.size - item.give, Math.floor(room / (waiting.length - i)))
+    item.give += added
+    room -= added
+  })
+  return room
+}
 
 // A disposable SQLite index over the transcript. It contains term postings
 // and message rowids only. Each chat is indexed on its first lookup, then
@@ -136,9 +183,9 @@ function transcriptSearch(db) {
   // Custom SQLite builds without FTS5 retain the bounded scan.
   if (!db.prepare("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS enabled").get().enabled) {
     const bounded = db.prepare(`SELECT m.id FROM messages m JOIN runs r ON r.id=m.runId
-      WHERE m.threadId=? AND m.botId IS NULL AND m.text<>'' AND m.status='done'
+      WHERE m.threadId=? AND m.text<>'' AND m.status='done'
         AND r.rowid<(SELECT rowid FROM runs WHERE id=?) AND ${eligibleRun}
-      ORDER BY r.rowid DESC,m.rowid DESC LIMIT 3030`)
+      ORDER BY r.rowid DESC,m.rowid DESC LIMIT 6060`)
     return (thread, before) => new Set(bounded.all(thread, before).map((row) => row.id))
   }
   db.exec(`CREATE VIRTUAL TABLE temp.owner_terms USING fts5(
@@ -149,13 +196,20 @@ function transcriptSearch(db) {
   // of "status update" in the body would crowd out an old correction.
   const insert = `INSERT INTO temp.owner_terms(rowid,room,body,kind)
     SELECT rowid,hex(threadId),text,CASE
+      WHEN botId IS NOT NULL THEN 'bot'
       WHEN ltrim(text) LIKE 'correction%' OR ltrim(text) LIKE 'actually%'
         OR ltrim(text) LIKE 'instead%' OR ltrim(text) LIKE 'update%' THEN 'edit'
       WHEN rtrim(text) LIKE '%?' THEN 'question' ELSE 'note' END
     FROM messages`
-  const where = "threadId=? AND botId IS NULL AND text<>'' AND status='done'"
+  const where = "threadId=? AND text<>'' AND status='done'"
   const build = db.prepare(insert + ' WHERE ' + where)
   const append = db.prepare(insert + ' NOT INDEXED WHERE rowid>? AND ' + where)
+  // A reply gets its row before it has any words. Come back for it when done.
+  const late = db.prepare(insert + ' WHERE rowid=? AND ' + where)
+  const unfinished = db.prepare(
+    "SELECT rowid FROM messages WHERE threadId=? AND rowid>? AND botId IS NOT NULL AND status<>'done'",
+  )
+  const pending = new Map()
   const find = (direction) =>
     db.prepare(`SELECT m.id FROM temp.owner_terms AS f
       CROSS JOIN messages m ON m.rowid=f.rowid
@@ -169,8 +223,12 @@ function transcriptSearch(db) {
   return (thread, before, { groups, codes }, included) => {
     const high = end.get().last
     const prior = indexed.get(thread)
+    const waiting = pending.get(thread) ?? new Set()
+    for (const row of waiting) if (late.run(row, thread).changes) waiting.delete(row)
     if (prior == null) build.run(thread)
     else if (high > prior) append.run(prior, thread)
+    for (const { rowid } of unfinished.all(thread, prior ?? 0)) waiting.add(rowid)
+    pending.set(thread, waiting)
     indexed.set(thread, high)
     newest ??= find('DESC')
     oldest ??= find('ASC')
@@ -196,8 +254,11 @@ function transcriptSearch(db) {
     for (const variants of words) {
       const count = 8 / variants.length
       for (const word of variants) {
-        add(newest, word, count)
-        add(oldest, word, count)
+        // Replies have their own places, so they never crowd out his words.
+        add(newest, word + ' NOT kind:bot', count)
+        add(oldest, word + ' NOT kind:bot', count)
+        add(newest, word + ' AND kind:bot', count)
+        add(oldest, word + ' AND kind:bot', count)
         add(newest, word + ' AND kind:note', count * 2)
         add(newest, word + ' AND kind:edit', count)
       }
@@ -208,9 +269,13 @@ function transcriptSearch(db) {
     const reserve = Math.min(codes.size, 4)
     for (const code of [...codes].slice(0, reserve)) {
       const [prefix, number] = code.split(/[-_]/)
-      add(newest, `("${prefix}" AND "${number}")`, 4)
+      add(newest, `("${prefix}" AND "${number}") NOT kind:bot`, 4)
+      add(newest, `("${prefix}" AND "${number}") AND kind:bot`, 4)
     }
-    if (words.length > 1) add(newest, '(' + combined.join(' AND ') + ')', 32 - reserve * 4)
+    if (words.length > 1) {
+      add(newest, '(' + combined.join(' AND ') + ') NOT kind:bot', 32 - reserve * 4)
+      add(newest, '(' + combined.join(' AND ') + ') AND kind:bot', 32 - reserve * 4)
+    }
     return ids
   }
 }
@@ -391,46 +456,102 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     }
   }
 
-  // Work in serialized characters, so quotes, line breaks and long messages
-  // cannot cut a JSON record in half. Older recall can still find skipped text.
-  function recent(job, allowed) {
+  // Memory starts before the tables for bots and their steps, so look late.
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+  let botName, botSteps
+  function speaker(botId) {
+    if (!botId) return 'Owner'
+    if (!botName && table.get('bots')) botName = db.prepare('SELECT name FROM bots WHERE id=?')
+    return botName?.get(botId)?.name || 'Bot'
+  }
+  // What the bot itself did and told the owner while writing a reply.
+  function trail(messageId, containsSecret) {
+    if (!botSteps && table.get('agent_actions'))
+      botSteps = db.prepare(`SELECT summary,tool,ok FROM agent_actions
+        WHERE messageId=? AND (kind='act' OR tool='update') ORDER BY seq`)
+    return (botSteps?.all(messageId) ?? [])
+      .filter(({ summary }) => !hasSecret(summary) && !containsSecret?.(summary))
+      .slice(-STEPS)
+      .map(({ summary, tool, ok }) =>
+        tool === 'update' || ok === 1 ? summary : summary + (ok ? ' (not confirmed)' : ' (failed)'),
+      )
+  }
+
+  // Exchanges that broke off stay in view: he should never have to repeat
+  // what he asked, and the bot must see that it was not completed.
+  function recent(job, allowed, containsSecret) {
     const before = db.prepare('SELECT rowid FROM runs WHERE id=?').get(job.historyBefore ?? job.runId)?.rowid
     if (!before) return []
     // Walk the latest runs in order to avoid sorting an entire active chat.
     // For a quiet chat, fill any remaining slots using its thread index
     // instead of walking arbitrarily many unrelated runs.
-    const start = Math.max(1, before - 256)
-    const columns = 'm.id,m.runId,m.botId,m.text,m.provider,m.createdAt'
-    const candidates = db
-      .prepare(
-        `SELECT ${columns} FROM runs r CROSS JOIN messages m ON m.runId=r.id
-      WHERE m.threadId=? AND m.status='done' AND r.rowid>=? AND r.rowid<? AND ${eligibleRun}
-      ORDER BY r.rowid DESC,m.rowid DESC LIMIT 30`,
-      )
-      .all(job.threadId, start, before)
-    if (start > 1 && candidates.length < 30) {
-      candidates.push(
-        ...db
+    const start = Math.max(1, before - 1024)
+    const columns = 'm.id,m.runId,m.botId,m.text,m.status,m.createdAt,r.status AS run'
+    const shown = "m.status<>'working' AND r.status IN ('done','error','stopped','paused')"
+    const rows = []
+    // Hidden exchanges are passed over first, so they use up no places.
+    function take(found) {
+      for (const row of found) {
+        if (rows.length === RECENT) break
+        if (allowed(row.runId)) rows.push(row)
+      }
+    }
+    take(
+      db
+        .prepare(
+          `SELECT ${columns} FROM runs r CROSS JOIN messages m ON m.runId=r.id
+          WHERE m.threadId=? AND r.rowid>=? AND r.rowid<? AND ${shown}
+          ORDER BY r.rowid DESC,m.rowid DESC`,
+        )
+        .iterate(job.threadId, start, before),
+    )
+    if (start > 1 && rows.length < RECENT)
+      take(
+        db
           .prepare(
-            `
-        SELECT ${columns} FROM messages m JOIN runs r ON r.id=m.runId
-        WHERE m.threadId=? AND m.status='done' AND r.rowid<? AND ${eligibleRun}
-        ORDER BY r.rowid DESC,m.rowid DESC LIMIT ?`,
+            `SELECT ${columns} FROM messages m JOIN runs r ON r.id=m.runId
+            WHERE m.threadId=? AND r.rowid<? AND ${shown}
+            ORDER BY r.rowid DESC,m.rowid DESC`,
           )
-          .all(job.threadId, start, 30 - candidates.length),
+          .iterate(job.threadId, start),
       )
+
+    // Every message first gets a short place, newest first. Then the steps,
+    // then the newest two messages, then everything else shares what is left.
+    let remaining = BUDGET - 2
+    const items = []
+    for (const [i, row] of rows.entries()) {
+      const record = { id: row.id, at: new Date(row.createdAt).toISOString(), from: speaker(row.botId) }
+      // A part that did answer is still not the request done.
+      const broke = row.botId && (row.status !== 'done' || row.run !== 'done')
+      const full = broke ? (row.text + ' (did not finish)').trim() : row.text
+      const cap = i < 2 ? NEWEST : EACH
+      const size = quoted(clip(full, cap))
+      const give = Math.min(size, FLOOR)
+      const cost = JSON.stringify({ ...record, text: '' }).length + 1 + give
+      if (cost > remaining) break
+      remaining -= cost
+      items.push({ record, botId: row.botId, full, cap, size, give })
     }
-    let remaining = 16000 - 2
-    const records = []
-    for (const { id, runId, botId, text, provider, createdAt } of candidates) {
-      if (!allowed(runId)) continue
-      const record = { id, at: new Date(createdAt).toISOString(), botId, text, provider }
-      const size = JSON.stringify(record).length + Number(records.length > 0)
-      if (size > remaining) continue
-      remaining -= size
-      records.push(record)
+    let trails = Math.min(remaining, TRAILS)
+    for (const item of items) {
+      if (!item.botId) continue
+      const did = trail(item.record.id, containsSecret)
+      const cost = () => JSON.stringify({ did }).length
+      while (did.length && cost() > trails) did.shift()
+      if (!did.length) continue
+      trails -= cost()
+      remaining -= cost()
+      item.did = did
     }
-    return records.reverse()
+    pour(items.slice(2), pour(items.slice(0, 2), remaining))
+    return items
+      .map(({ record, full, cap, size, give, did }) => ({
+        ...record,
+        text: fit(full, cap, Math.min(size, give)),
+        ...(did && { did }),
+      }))
+      .reverse()
   }
 
   // The shortlist and any engine nominations are identifiers only.
@@ -444,17 +565,16 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     if (!local.size) return []
     const rows = db
       .prepare(
-        `SELECT m.id,m.runId,m.text,m.createdAt,r.rowid AS turn
+        `SELECT m.id,m.runId,m.botId,m.text,m.createdAt,r.rowid AS turn
         FROM json_each(?) j CROSS JOIN messages m ON m.id=j.value
         CROSS JOIN runs r ON r.id=m.runId
-        WHERE m.threadId=? AND m.botId IS NULL AND m.status='done'
+        WHERE m.threadId=? AND m.status='done'
           AND r.rowid<(SELECT rowid FROM runs WHERE id=?) AND ${eligibleRun}`,
       )
       .iterate(JSON.stringify([...local]), job.threadId, before)
     const candidates = []
     const frequency = new Map()
     for (const row of rows) {
-      // Only the owner's statements can be promoted as evidence.
       if (included.has(row.id)) continue
       // A ticket prefix or number on its own is not a match for a code.
       if (codes.size && !(row.text.toLowerCase().match(references) ?? []).some((code) => codes.has(code)))
@@ -468,7 +588,7 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     // A rare project name or number distinguishes otherwise similar notes.
     // Adjacent words distinguish similar names that share individual terms.
     const ranked = candidates.map(({ row, hits, exact, adjacent }) => {
-      const correction = /^\s*(correction|actually|update|instead)\b/i.test(row.text)
+      const correction = !row.botId && /^\s*(correction|actually|update|instead)\b/i.test(row.text)
       const question = /\?\s*$/.test(row.text) && !correction && !matches.has(row.id)
       const relevance = hits.reduce(
         (sum, term) =>
@@ -479,22 +599,33 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       return { score, question, row, hits }
     })
     // Long project logs can match thousands of times. Locate the best passage
-    // only after ranking, stopping as soon as five distinct excerpts fit.
+    // only after ranking, stopping as soon as enough distinct excerpts fit.
     const seen = new Set()
     const selected = []
     ranked.sort(
-      (a, b) => Number(a.question) - Number(b.question) || b.score - a.score || b.row.turn - a.row.turn,
+      (a, b) =>
+        Number(a.question) - Number(b.question) ||
+        b.score - a.score ||
+        Number(!!a.row.botId) - Number(!!b.row.botId) ||
+        b.row.turn - a.row.turn,
     )
+    let replies = 0
     for (const { row, hits } of ranked) {
       const text = excerpt(row.text, hits, query)
-      if (seen.has(text)) continue
+      if (seen.has(text) || (row.botId && replies === EXCERPTS / 2)) continue
+      if (row.botId) replies++
       seen.add(text)
       selected.push({ ...row, text })
-      if (selected.length === 5) break
+      if (selected.length === EXCERPTS) break
     }
     return selected
-      .sort((a, b) => a.turn - b.turn)
-      .map(({ id, createdAt, text }) => ({ id, at: new Date(createdAt).toISOString(), text }))
+      .sort((a, b) => a.turn - b.turn || Number(!!a.botId) - Number(!!b.botId))
+      .map(({ id, botId, createdAt, text }) => ({
+        id,
+        at: new Date(createdAt).toISOString(),
+        from: speaker(botId),
+        text,
+      }))
   }
 
   return {

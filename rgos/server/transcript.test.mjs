@@ -172,7 +172,7 @@ test('stopping a queued task cannot start it or leave stale waiting markers', as
 test('source exclusion updates all dependent links, including restoration and skipped refreshes', async (t) => {
   const f = await fixture(t)
   const { runId } = await f.send('The Meadowstone order totals $384.')
-  for (let i = 0; i < 17; i++) await f.send('Travel planning ' + i)
+  for (let i = 0; i < 101; i++) await f.send('Travel planning ' + i)
   await f.send('What is the Meadowstone total?')
   await f.send('Show the Meadowstone order.')
   const full = await f.state()
@@ -318,7 +318,7 @@ test('a cited answer inherits all its source exclusions without removing unrelat
   const f = await fixture(t)
   const a = await f.send('Northport skylight selected fern green.')
   const b = await f.send('Northport skylight selected 4 panels.')
-  for (let n = 0; n < 17; n++) await f.send('Independent delivery ' + n)
+  for (let n = 0; n < 101; n++) await f.send('Independent delivery ' + n)
   let last
   f.reply = (prompt) => {
     last = prompt
@@ -340,7 +340,7 @@ test('a cited answer inherits all its source exclusions without removing unrelat
   assert.deepEqual(half.messages.at(-1).context, [snapshot.messages[0].id])
   await f.send('Summarize recent events')
   await setImmediate()
-  assert.match(last, /Independent delivery 16/)
+  assert.match(last, /Independent delivery 100/)
   assert.doesNotMatch(last, /Combined evidence marker|4 panels/)
   await f.action({ type: 'setRecall', runId: b.runId, excluded: false })
   assert.equal((await f.state()).runs.find((r) => r.id === answer.runId).recallBlocked, undefined)

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { createRuntime } from './runtime.mjs'
+import { createMemory } from './memory.mjs'
 
 function fixture(t, answer = () => 'OK') {
   const tmp = mkdtempSync(join(tmpdir(), 'rgos-memory-'))
@@ -47,7 +48,7 @@ function envFor(threadId) {
   }
 }
 async function later(ask, id) {
-  for (let i = 0; i < 16; i++) await ask(id, 'Unrelated note ' + i)
+  for (let i = 0; i < 101; i++) await ask(id, 'Unrelated note ' + i)
 }
 const section = (prompt, label) => JSON.parse(prompt.split(label + ': ')[1].split('\n')[0])
 const recentIn = (prompt) => section(prompt, 'Recent messages')
@@ -94,22 +95,23 @@ test('a password rotation reminder is found by earlier recall when only its repl
   const { open, ask, bot, path } = fixture(t, () => (++replies === 1 ? 'BareEcho_456' : 'OK'))
   const { threadId } = await bot('Ada')
   await ask(threadId, 'Rotate the Lighthouse password on TestOnly_123')
-  for (let i = 0; i < 15; i++) await ask(threadId, 'Ordinary note ' + i)
+  for (let i = 0; i < 100; i++) await ask(threadId, 'Ordinary note ' + i)
+  open()
+  // After the restart, which would turn a working row into a paused one.
   const db = new DatabaseSync(path)
   try {
-    // Leave 29 completed rows after the first exchange.
-    db.prepare("UPDATE messages SET status='failed' WHERE rowid=(SELECT max(rowid) FROM messages)").run()
+    // Leave 199 finished rows after the first exchange.
+    db.prepare("UPDATE messages SET status='working' WHERE rowid=(SELECT max(rowid) FROM messages)").run()
     const oldest = db
-      .prepare("SELECT text FROM messages WHERE status='done' ORDER BY rowid DESC LIMIT 1 OFFSET 29")
+      .prepare("SELECT text FROM messages WHERE status='done' ORDER BY rowid DESC LIMIT 1 OFFSET 199")
       .get()
     assert.equal(oldest.text, 'BareEcho_456')
   } finally {
     db.close()
   }
-  open()
   const { prompt } = await ask(threadId, 'What was the Lighthouse decision?', 'gemini')
   const recent = recentIn(prompt).map((m) => m.text)
-  assert.equal(recent.length, 30)
+  assert.equal(recent.length, 200)
   assert.equal(recent[0], 'BareEcho_456')
   assert.equal(recent[1], 'Ordinary note 0')
   assert.ok(!recent.some((text) => text.includes('TestOnly_123')))
@@ -272,7 +274,7 @@ test('warm chat lookups include appended owner text and quote search syntax as o
   await ask(a.threadId, 'a'.repeat(16000))
 })
 
-test('a quiet thread keeps its last 30 messages in order across unrelated work', async (t) => {
+test('a quiet thread keeps its last 200 messages in order across unrelated work', async (t) => {
   const { ask, bot, path } = fixture(t)
   const quiet = await bot('Ada')
   const busy = await bot('Bo')
@@ -280,7 +282,7 @@ test('a quiet thread keeps its last 30 messages in order across unrelated work',
   const db = new DatabaseSync(path)
   try {
     db.prepare(
-      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<280)
+      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1100)
       INSERT INTO runs SELECT 'run'||i, ?, 'request'||i, NULL, NULL, 'done', i FROM n`,
     ).run(busy.threadId)
     db.prepare(
@@ -294,7 +296,7 @@ test('a quiet thread keeps its last 30 messages in order across unrelated work',
   await ask(quiet.threadId, 'Still here')
   const { prompt } = await ask(quiet.threadId, 'OTHER-ROOM?')
   const recent = JSON.parse(prompt.split('Recent messages: ')[1].split('\n')[0])
-  assert.equal(recent.length, 30)
+  assert.equal(recent.length, 200)
   assert.equal(recent[0].text, 'Unrelated note 2')
   assert.equal(recent.at(-2).text, 'Still here')
   assert.doesNotMatch(prompt.split('Current task: ')[0], /OTHER-ROOM/)
@@ -345,10 +347,11 @@ test('whole dated recent records stay within budget and skipped owner evidence i
   const query = 'What is the Falcon number?'
   const { prompt, state: next } = await ask(threadId, query)
   const recent = prompt.split('Recent messages: ')[1].split('\n')[0]
-  assert.ok(recent.length <= 16000)
+  assert.ok(recent.length <= 80000)
   assert.ok(JSON.parse(recent).every((row) => row.id && Date.parse(row.at)))
-  assert.match(prompt, /Signal Falcon number 803/)
-  assert.deepEqual(next.messages.at(-1).context, [original.id])
+  // Among the newest two it is shown whole.
+  assert.equal(recentIn(prompt)[0].text, original.text)
+  assert.equal(next.messages.at(-1).context, undefined)
   const app = open()
   const change = (excluded) => app.action({ type: 'setRecall', runId: original.runId, excluded })
   await assert.rejects(change('false'), /finished/)
@@ -404,4 +407,130 @@ test('memory inspection links only the actual successful step to local sources a
   assert(!app.inspectMemory(a.threadId, next.messages.at(-1).id).sources.recent.includes(source.id))
   const reopened = open()
   assert.deepEqual(reopened.inspectMemory(a.threadId, answer.id), { ...result, linked: false, saved: [] })
+})
+
+// A transcript without the runtime, to place long, unfinished and working rows exactly.
+function window(t) {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, isGroup INTEGER);
+    CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, threadId TEXT, runId TEXT, botId TEXT,
+      text TEXT, status TEXT, createdAt INTEGER);
+    CREATE TABLE bots (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE effective_exclusions (runId TEXT PRIMARY KEY);
+    INSERT INTO bots VALUES ('bot','Ada')`)
+  const memory = createMemory(db, { env: {} })
+  t.after(() => {
+    memory.close()
+    db.close()
+  })
+  let sequence = 0
+  function put(text, { bot = null, status = 'done', run = 'done', same } = {}) {
+    const id = 'm' + ++sequence
+    if (!same) db.prepare('INSERT INTO runs VALUES (?,?)').run(id, run)
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?)').run(id, 'home', same ?? id, bot, text, status, sequence)
+    return id
+  }
+  const job = (task = '') => ({ task, threadId: 'home', runId: put('', { run: 'working' }) })
+  const recent = (allowed = () => true, secret) => memory.recent(job(), allowed, secret)
+  const older = (task) => memory.older(job(task), undefined, new Set(), () => true)
+  return { db, put, recent, older }
+}
+
+test('a long message is clipped at both ends, never dropped', (t) => {
+  const { put, recent } = window(t)
+  const paste = (name) => name + '-HEAD ' + 'x "quoted"\n'.repeat(4000) + name + '-TAIL'
+  for (const name of ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']) put(paste(name))
+  for (let i = 0; i < 150; i++) put('Short note ' + i)
+  put(paste('Y'))
+  put(paste('Z'))
+  const rows = recent()
+  assert.equal(rows.length, 160)
+  assert.ok(JSON.stringify(rows).length <= 80000)
+  for (const [i, name] of ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].entries()) {
+    assert.ok(rows[i].text.startsWith(name + '-HEAD'))
+    assert.ok(rows[i].text.endsWith(name + '-TAIL'))
+    assert.match(rows[i].text, /\[… \d+ characters left out …\]/)
+  }
+  assert.ok(rows.slice(8, 158).every((row, i) => row.text === 'Short note ' + i))
+  for (const row of rows.slice(-2)) assert.ok(row.text.length > 12000 && row.text.length <= 30000)
+})
+
+test('the window holds 200 messages and hidden exchanges use up no places', (t) => {
+  const { put, recent } = window(t)
+  const ids = Array.from({ length: 300 }, (_, i) => put('Note ' + i))
+  const hidden = new Set(ids.slice(-50))
+  const rows = recent((runId) => !hidden.has(runId))
+  assert.equal(rows.length, 200)
+  assert.deepEqual([rows[0].text, rows.at(-1).text], ['Note 50', 'Note 249'])
+  assert.equal(rows[0].from, 'Owner')
+})
+
+test('an exchange that broke off keeps the request and shows it was not finished', (t) => {
+  const { put, recent, older } = window(t)
+  for (const state of ['error', 'stopped', 'paused']) {
+    const run = put('Please ' + state + ' the Osprey report', { run: state })
+    put(state === 'stopped' ? 'Stopped.' : '', { bot: 'bot', status: state, same: run })
+  }
+  const working = put('Still busy', { run: 'working' })
+  put('', { bot: 'bot', status: 'working', same: working })
+  assert.deepEqual(
+    recent().map((row) => [row.from, row.text]),
+    [
+      ['Owner', 'Please error the Osprey report'],
+      ['Ada', '(did not finish)'],
+      ['Owner', 'Please stopped the Osprey report'],
+      ['Ada', 'Stopped. (did not finish)'],
+      ['Owner', 'Please paused the Osprey report'],
+      ['Ada', '(did not finish)'],
+    ],
+  )
+  assert.deepEqual(older('Osprey report?'), [])
+})
+
+test('a reply carries the steps the bot took and what it said on the way, without keys', (t) => {
+  const { db, put, recent } = window(t)
+  const reply = put('Sent.', { bot: 'bot' })
+  assert.equal(recent()[0].did, undefined)
+  db.exec('CREATE TABLE agent_actions (messageId TEXT, seq INTEGER, tool TEXT, kind TEXT, summary TEXT, ok INTEGER)')
+  const step = db.prepare('INSERT INTO agent_actions VALUES (?,?,?,?,?,?)')
+  let seq = 0
+  const add = (tool, kind, summary, ok = 1) => step.run(reply, ++seq, tool, kind, summary, ok)
+  add('computer_run', 'act', 'Too early to keep')
+  add('search', 'read', 'Only looked')
+  for (let i = 1; i <= 4; i++) add('computer_run', 'act', 'Step ' + i)
+  add('update', 'read', 'Half way there')
+  add('computer_run', 'act', 'Used vault-value-123')
+  add('computer_run', 'act', 'Used sk_' + 'live_51abcdefghijklmnopqrstuv')
+  add('postiz_post', 'act', 'Posted to X', 0)
+  add('gmail_draft', 'act', 'Drafted the mail', -1)
+  add('computer_run', 'act', 'Last step')
+  const [row] = recent(undefined, (text) => text.includes('vault-value-123'))
+  assert.deepEqual(row.did, [
+    'Step 1',
+    'Step 2',
+    'Step 3',
+    'Step 4',
+    'Half way there',
+    'Posted to X (failed)',
+    'Drafted the mail (not confirmed)',
+    'Last step',
+  ])
+  assert.equal(row.did.length, 8)
+})
+
+test('older recall finds what a bot said, even when it finished after the first lookup', (t) => {
+  const { db, put, older } = window(t)
+  const run = put('Pick a Kestrel colour')
+  const reply = put('', { bot: 'bot', status: 'working', same: run })
+  assert.deepEqual(older('Kestrel teal?').map((row) => row.from), ['Owner'])
+  db.prepare("UPDATE messages SET text=?, status='done' WHERE id=?").run('Kestrel should be teal.', reply)
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual(
+      older('Kestrel teal?').map((row) => [row.id, row.from, row.text]),
+      [
+        [run, 'Owner', 'Pick a Kestrel colour'],
+        [reply, 'Ada', 'Kestrel should be teal.'],
+      ],
+    )
 })

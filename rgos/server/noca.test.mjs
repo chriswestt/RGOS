@@ -528,10 +528,10 @@ test('one lost answer is retried, a refusal is not, and the bot remembers what w
   assert.equal(app.prompts.length - before, 2)
   await app.settled(await app.send('What just happened?'))
   assert.match(app.prompts.at(-1).prompt, /did not finish.*fill in the form.*Opening the form/)
-  // Other failed requests stay out unless the owner asks about them.
+  // The failure is only raised again when the owner asks. It stays in the chat record.
   codes = []
   await app.settled(await app.send('Thanks'))
-  assert.doesNotMatch(app.prompts.at(-1).prompt, /did not finish/)
+  assert.doesNotMatch(app.prompts.at(-1).prompt, /previous request in this chat did not finish/)
 })
 
 test('screenshots stay small and valid, and a group of moves needs one extra look', async (t) => {

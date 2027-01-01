@@ -257,7 +257,7 @@ test('group members with different models read the same group history and earlie
   assert.deepEqual(f.calls.at(-1).attempts, ['grok'])
   for (const marker of [/owner-marker/, /handoff-marker/, /result-marker/])
     assert.match(f.calls.at(-1).prompt, marker)
-  for (let i = 0; i < 16; i++) await f.send(group, 'Unrelated ' + i, lead.botId)
+  for (let i = 0; i < 101; i++) await f.send(group, 'Unrelated ' + i, lead.botId)
   await f.send(group, 'Aster budget?', third.botId)
   assert.match(f.calls.at(-1).prompt, /Earlier same-chat owner messages: .*owner-marker/)
   await f.app.action({ type: 'setRecall', runId: first.runs[0].id, excluded: true })

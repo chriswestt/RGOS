@@ -49,7 +49,7 @@ async function fixture(t, run) {
     return { runId, prompt, status: app.taskDetails(runId).status }
   }
   async function age(target) {
-    for (let i = 0; i < 16; i++)
+    for (let i = 0; i < 101; i++)
       assert.equal((await send('Routine note ' + i, undefined, target)).status, 'done')
   }
   return { open, threadId, botId, send, age, app, last: () => prompt }
@@ -57,7 +57,7 @@ async function fixture(t, run) {
 
 for (const state of ['error', 'paused', 'stopped']) {
   test(
-    'comparisons with status ' + state + ' remain visible but out of recent and older recall',
+    'comparisons with status ' + state + ' stay in recent context as unfinished but out of older recall',
     async (t) => {
       const gate = Promise.withResolvers()
       const { app, send, age, open } = await fixture(t, async (id, prompt) => {
@@ -78,11 +78,17 @@ for (const state of ['error', 'paused', 'stopped']) {
       assert.ok(messages.some((m) => m.text === 'Partial conclusion'))
       const recent = await send('Summarize earlier work')
       assert.equal(recent.status, 'done')
-      assert.doesNotMatch(recent.prompt, /marker5701|Partial conclusion|Late answer/)
+      const shown = JSON.parse(recent.prompt.split('Recent messages: ')[1].split('\n')[0])
+      assert.equal(shown[0].text, 'Aerostat decision marker5701')
+      const replies = shown.slice(1)
+      assert.ok(replies.some((m) => m.text === 'Partial conclusion (did not finish)'))
+      assert.ok(replies.every((m) => m.text.endsWith('(did not finish)')))
+      assert.doesNotMatch(recent.prompt, /Late answer/)
       await age()
       open()
       const older = await send('What was the Aerostat decision?')
       assert.equal(older.status, 'done')
+      // The query is the first with these words, so only recall could bring them back.
       assert.doesNotMatch(older.prompt, /marker5701|Partial conclusion|Late answer/)
     },
   )

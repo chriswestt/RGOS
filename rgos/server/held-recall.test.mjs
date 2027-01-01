@@ -77,19 +77,28 @@ async function fixture(t) {
       return app
     },
     async age() {
-      for (let i = 0; i < 17; i++) assert.equal(status(await send('Other discussion ' + i)), 'done')
+      for (let i = 0; i < 101; i++) assert.equal(status(await send('Other discussion ' + i)), 'done')
     },
-    async query(expectSource) {
+    // 'unfinished' is the recent window showing it as not done, and recall not offering it.
+    async query(expect) {
       const id = await send(query)
       assert.equal(status(id), 'done')
-      assert.equal(prompts.at(-1).includes('BUCKTAIL-LANTERN'), expectSource)
+      const prompt = prompts.at(-1)
+      const section = (label) => JSON.parse(prompt.split(label + ': ')[1].split('\n')[0])
+      const recent = section('Recent messages')
+      const asked = recent.flatMap((m, i) => (m.text.includes('BUCKTAIL-LANTERN') ? [i] : []))
+      if (expect === 'unfinished') {
+        assert.ok(asked.length)
+        for (const i of asked) assert.match(recent[i + 1].text, /\(did not finish\)$/)
+        assert.ok(!JSON.stringify(section('Earlier same-chat owner messages')).includes('BUCKTAIL-LANTERN'))
+      } else assert.equal(prompt.includes('BUCKTAIL-LANTERN'), expect)
     },
   }
 }
 
 for (const kind of ['scheduled', 'manual']) {
   test(
-    'A ' + kind + ' request skipped on quota stays out of recent and indexed context until it completes',
+    'A ' + kind + ' request skipped on quota shows as unfinished and stays out of recall until it completes',
     async (t) => {
       const f = await fixture(t)
       assert.equal(f.status(await f.send('Test limit')), 'paused')
@@ -99,7 +108,7 @@ for (const kind of ['scheduled', 'manual']) {
       f.restart()
       const { since } = (await f.app.snapshot()).providers.claude.quotaHold
       f.app.releaseAllowance('claude', since)
-      await f.query(false)
+      await f.query('unfinished')
       await f.age()
       f.restart()
       await f.query(false)
@@ -113,10 +122,10 @@ for (const kind of ['scheduled', 'manual']) {
   )
 }
 
-test('A stopped or refused exchange stays in the transcript but is not an implicit source', async (t) => {
+test('A stopped or refused exchange shows as unfinished and is never recalled as evidence', async (t) => {
   const f = await fixture(t)
   assert.equal(f.status(await f.send('Decline ' + phrase)), 'error')
-  await f.query(false)
+  await f.query('unfinished')
   assert.equal(f.status(await f.send('Test limit')), 'paused')
   const id = await f.schedule()
   await f.app.action({ type: 'stop', runId: id })
@@ -124,7 +133,7 @@ test('A stopped or refused exchange stays in the transcript but is not an implic
   const { since } = (await f.app.snapshot()).providers.claude.quotaHold
   f.app.releaseAllowance('claude', since)
   assert.equal((await f.app.snapshot()).messages.filter((m) => m.text.includes('BUCKTAIL-LANTERN')).length, 2)
-  await f.query(false)
+  await f.query('unfinished')
   await f.age()
   await f.query(false)
 })

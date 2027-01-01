@@ -56,7 +56,7 @@ function sources(i) {
   return cases
 }
 
-test('1,000 chat messages, 50 source checks before and after restart and model switch', async (t) => {
+test('1,500 chat messages, 50 source checks before and after restart and model switch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rgos-recall-'))
   let app,
     finish,
@@ -138,7 +138,7 @@ test('1,000 chat messages, 50 source checks before and after restart and model s
       await note(`${other} opens on March 3. Send press inquiries to Remy Banks.`)
       await note(`The travel cap for ${other} is $3500. Welcome guests in the gallery.`)
     }
-    while (turns < (i < 2 ? 83 : 82)) {
+    while (turns < (i < 2 ? 126 : 125)) {
       const task = ['Check badge counts', 'Inspect projector', 'Update menus', 'Review audio setup'][
         turns % 4
       ]
@@ -147,7 +147,7 @@ test('1,000 chat messages, 50 source checks before and after restart and model s
     exclusions.push(await note(`${project} backstage delivery is through dock-B${i}.`))
   }
   const { messages } = await app.snapshot()
-  assert.equal(messages.length, 1000)
+  assert.equal(messages.length, 1516)
   assert.equal(questions.length, 50)
   const owners = new Map(messages.filter((m) => !m.botId).map((m) => [m.runId, m]))
   const evidenceForPrompt = () =>
@@ -230,7 +230,7 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
     [141, 'Kepler station freight cap CLAUDE-ONLY'],
     [142, 'Kepler station freight cap password SENSITIVE-NOTE'],
     [185, 'A wagon painted crimson crossed the ridge.'],
-    [250, 'Quasar archive BEFORE-EDITION.'],
+    [150, 'Quasar archive BEFORE-EDITION.'],
     [300, 'Quasar archive ORIGINAL-EDITION.'],
     [823, 'Quasar archive AFTER-EDITION.'],
     [1540, 'Correction: The station checklist requires two signatures.'],
@@ -279,10 +279,10 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
     t.diagnostic(`${model} · 12,000 notes · ${Math.round(performance.now() - started)} ms`)
     const evidence = JSON.parse(prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0])
     const recent = prompt.split('Recent messages: ')[1].split('\n')[0]
-    assert.ok(recent.length <= 16000 && JSON.parse(recent).length <= 30)
-    assert.ok(evidence.length <= 5 && evidence.every((e) => e.text.length <= 800))
-    // An excluded turn and a bot's reply are never promoted as evidence.
-    assert.doesNotMatch(prompt, /EXCLUDED-NOTE|BOT-ONLY/)
+    assert.ok(recent.length <= 80000 && JSON.parse(recent).length <= 200)
+    assert.ok(evidence.length <= 10 && evidence.every((e) => e.text.length <= 1200))
+    // An excluded turn is never promoted as evidence.
+    assert.doesNotMatch(prompt, /EXCLUDED-NOTE/)
     return evidence
   }
   const query = 'What is the Kepler station freight cap?'
@@ -292,10 +292,13 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
     const evidence = await ask(model, query)
     assert.deepEqual(
       evidence.filter((e) => e.text.includes('Kepler')).map((e) => e.id),
-      ['owner-1', 'owner-138', 'owner-139', 'owner-141', 'owner-142'],
+      ['owner-1', 'owner-138', 'owner-139', 'owner-141', 'owner-142', 'answer-143'],
     )
     for (const turn of [139, 141, 142])
       assert.equal(evidence.find((e) => e.id === 'owner-' + turn).text, special.get(turn))
+    // A reply is searched too, and says who made it.
+    assert.equal(evidence.find((e) => e.id === 'answer-143').from, 'Rhea')
+    assert.equal(evidence.find((e) => e.id === 'owner-1').from, 'Owner')
     assert.match(prompt, /CLAUDE-ONLY/)
     assert.match(prompt, /SENSITIVE-NOTE/)
     assert.ok((await ask(model, 'Station checklist?')).some((e) => e.id === 'owner-1540'))
@@ -306,7 +309,7 @@ test('12,000 owner notes retain old decisions, corrections, exclusions and versi
   const historical = await ask('chatgpt', 'Quasar archive?', { reviseRun: 'run-300', botId })
   assert.deepEqual(
     historical.map((e) => e.id),
-    ['owner-250'],
+    ['owner-150'],
   )
   assert.doesNotMatch(prompt, /ORIGINAL-EDITION|AFTER-EDITION/)
   assert.ok((await ask('chatgpt', 'Quasar archive?')).some((e) => e.id === 'owner-823'))

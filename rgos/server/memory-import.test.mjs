@@ -263,7 +263,7 @@ test('a note with secret, token, cookie and a 16-digit number is recalled, also 
   const recent = (prompt) => prompt.split('Recent messages: ')[1].split('\n')[0]
   const earlier = (prompt) => prompt.split('Earlier same-chat owner messages: ')[1].split('\n')[0]
   assert.ok(recent((await f.say(f.a, question)).prompt).includes(text))
-  for (let i = 0; i < 16; i++) await f.say(f.a, 'Unrelated errand ' + i)
+  for (let i = 0; i < 101; i++) await f.say(f.a, 'Unrelated errand ' + i)
   const found = await f.say(f.a, question)
   assert.ok(!recent(found.prompt).includes(text))
   assert.ok(earlier(found.prompt).includes(text))

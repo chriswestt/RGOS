@@ -176,7 +176,7 @@ for (const [name, options] of [
       assert.ok(prompt.includes('Memory saved to OptimalEngine on this turn: ' + (same ? 'yes' : 'no')))
     // The query has no shared tokens, so only an authenticated matching
     // receipt can restore this source once it is outside the recent window.
-    for (let i = 0; i < 16; i++) await f.send('Unrelated note ' + i)
+    for (let i = 0; i < 101; i++) await f.send('Unrelated note ' + i)
     await f.send('Which decision?')
     assert.equal(f.engine.at(-1).method, 'GET')
     assert.equal(f.providers.at(-1).prompt.includes(reminder), same)
