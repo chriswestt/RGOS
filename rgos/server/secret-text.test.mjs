@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { findSecrets, hasSecret } from './secret-text.mjs'
+import { askedIn, findSecrets, hasSecret } from './secret-text.mjs'
 
 const jwt = ['eyJ' + 'a1B2'.repeat(20), 'eyJ' + 'c3D4'.repeat(60), 'e5F6'.repeat(11)].join('.')
 const token = 'q7R8'.repeat(10)
@@ -62,4 +62,13 @@ test('invalid asked values are ignored', () => {
     assert.deepEqual(findSecrets(token, wanted), [])
     assert.deepEqual(names(jwt, wanted), [[jwt, undefined, false]])
   }
+})
+
+test('only a key’s name arms it, and only something shaped and sent like a key is taken', () => {
+  assert.deepEqual(askedIn('Send `TWENTY_API_KEY=the key`, set MAX_OUTPUT_TOKENS=4000, AUTHOR=me and KEYWORDS=a,b. Or KAPSO_TOKEN=x'), ['TWENTY_API_KEY', 'KAPSO_TOKEN'])
+  assert.deepEqual(askedIn(undefined), [])
+  // A commit hash, a short id and a token in the middle of a real message stay as written.
+  for (const text of ['3f0683487099e494251fa4110ec9f6434e5c0391', 'IMG_20261231_184530123_HDR', token + '\n' + 'This is the document I meant, please read all of it before the call tomorrow and tell me what you think.'])
+    assert.deepEqual(names(text, asked), [], text)
+  assert.deepEqual(names(token + '\n\nHere it is!', asked), [[token, 'TWENTY_API_KEY', true]])
 })

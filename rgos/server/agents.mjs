@@ -348,19 +348,16 @@ export function createAgents({
   // its name. One the owner pasted without a name is saved on the way, never over
   // a saved one, so no bot reads a value or has to ask for it again.
   const veil = (text) => {
-    for (const { variable, value } of vault?.values?.() ?? [])
+    // Longest first, so a key that starts like another is never half shown.
+    for (const { variable, value } of (vault?.values?.() ?? []).toSorted((a, b) => b.value.length - a.value.length))
       if (value.length >= 8 && text.includes(value)) text = text.replaceAll(value, '[' + variable + ' saved in Vault]')
     return text
   }
   const keyName = /(?:KEY|TOKEN|SECRET|PASSWORD)$/
   const inVault = (name) => vault.names().some((entry) => entry.variable.toLowerCase() === name.toLowerCase())
-  const oneLine = (value) => {
-    const mark = ['"', "'"].find((one) => !value.includes(one))
-    return mark && !/[\r\n]/.test(value) ? mark + value + mark : ''
-  }
   async function keep(text, asked) {
     let out = veil(text)
-    if (!vault?.absorb || !vault.values) return out
+    if (!vault?.add || !vault.values) return out
     for (const secret of findSecrets(out, asked)) {
       // An address is kept with its key, though it is no secret.
       if (/^https?:\/\//i.test(secret.value)) continue
@@ -368,9 +365,8 @@ export function createAgents({
       for (let n = 2; inVault(name); n++) name = 'PASTED_KEY_' + n
       let shown = '[a key that could not be saved]'
       try {
-        const value = oneLine(secret.value)
-        if (value && (await vault.absorb(name + '=' + value)).saved.some((entry) => entry.variable === name))
-          shown = '[' + name + ' saved in Vault]'
+        await vault.add(name, secret.value)
+        shown = '[' + name + ' saved in Vault]'
       } catch {
         // The bot still must not read it.
       }
@@ -395,6 +391,7 @@ export function createAgents({
         chat,
         ctx.job.runId,
       )
+        .map((row) => ({ ...row, text: veil(row.text) }))
         .filter((row) => words.every((word) => row.text.toLowerCase().includes(word)))
         .slice(0, limit)
         .reverse()
@@ -424,9 +421,8 @@ export function createAgents({
         throw expose(
           `${name} is already in the Vault with another value. Only the owner replaces a saved key, by sending ${name}=the new key. If this is a different key, give it a different name.`,
         )
-      const line = value.length >= 6 && oneLine(value)
-      if (!line || !(await vault.absorb(name + '=' + line)).saved.some((entry) => entry.variable === name))
-        throw expose('The Vault did not take that. Give the whole key, on one line.')
+      if (value.length < 6 || /[\r\n]/.test(value)) throw expose('Give the whole key, on one line.')
+      await vault.add(name, value)
       return { name, already: false }
     },
   }
@@ -571,7 +567,7 @@ export function createAgents({
     postiz,
     vault,
     chats,
-    secrets: vault?.absorb && vault.values && secrets,
+    secrets: vault?.add && vault.values && secrets,
     browse,
     team,
     approvals: { request: async (ctx, request) => ask(ctx, request) },

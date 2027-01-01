@@ -404,6 +404,18 @@ export function createVault({ directory, key, fetcher = fetch }) {
     const row = secret(variable)
     return !!row && isGated(row)
   }
+  // A bot adds a key under a new name. The value is stored as given and never
+  // read for what it might be, so nothing already saved can be replaced.
+  async function add(variable, value) {
+    const rows = load()
+    if (typeof variable !== 'string' || !variableName.test(variable) || rows.some((r) => r.kind === 'env' && fold(r.fields.variable) === fold(variable)))
+      fail('That name is already in the Vault, or is not a name.')
+    const labels = new Set(rows.map((r) => fold(r.label)))
+    let label = variable
+    for (let n = 2; labels.has(fold(label)); n++) label = variable + ' ' + n
+    await action({ action: 'save', kind: 'env', label, fields: { variable }, value }, () => true)
+    return variable
+  }
   // What bots may know about the keys: never a value.
   const names = () =>
     load()
@@ -427,5 +439,6 @@ export function createVault({ directory, key, fetcher = fetch }) {
     values,
     containsSecret,
     absorb: (text, asked) => absorb(text, () => true, asked),
+    add,
   }
 }

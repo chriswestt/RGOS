@@ -69,10 +69,12 @@ const lone = (text, at, value) => {
   const line = text.slice(text.lastIndexOf('\n', at - 1) + 1, stop < 0 ? undefined : stop)
   return line.trim().replace(/^["'`]+|["'`.,]+$/g, '') === value
 }
+// MAX_OUTPUT_TOKENS= and AUTHOR= are settings. A key's name ends in what it is.
+const keyName = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSCODE|PASSWD|CREDENTIALS?|PAT)$/
 // What a bot asked the owner to send: "paste it here as TWENTY_API_KEY=the key".
 export const askedIn = (text) =>
   typeof text === 'string'
-    ? [...new Set([...text.matchAll(/(?<![\w-])([A-Z][A-Z0-9_]{2,79})=/g)].map((m) => m[1]))].filter((name) => secretName.test(name)).slice(-8)
+    ? [...new Set([...text.matchAll(/(?<![\w-])([A-Z][A-Z0-9_]{2,79})=/g)].map((m) => m[1]))].filter((name) => keyName.test(name)).slice(-8)
     : []
 // The variable names a bot just asked the owner for. Anything odd is ignored.
 const askedNames = (asked) =>
@@ -135,7 +137,10 @@ export function findSecrets(input, asked) {
     // After a bot asks for a key a bare token is one, unless it is plainly an id, a file or part of a link.
     const expected = () =>
       names.length > 0 &&
-      m[1].length >= 24 &&
+      // Long and mixed like a key, not a commit hash, and sent with hardly a word around it.
+      m[1].length >= 32 &&
+      (!/^[0-9a-f]+$/i.test(m[1]) || [32, 64].includes(m[1].length)) &&
+      text.length - m[1].length <= 80 &&
       !uuid.test(m[1]) &&
       !/^\.[A-Za-z0-9]/.test(text.slice(at + m[1].length)) &&
       !/:\/\/\S*$/.test(text.slice(0, at)) &&

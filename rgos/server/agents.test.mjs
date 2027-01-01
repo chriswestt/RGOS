@@ -71,6 +71,11 @@ function safe(rows = {}) {
       }
       return { text, saved }
     },
+    async add(variable, value) {
+      if (taken(variable)) throw Object.assign(Error('That name is already in the Vault, or is not a name.'), { vaultError: true })
+      rows[variable] = value
+      return variable
+    },
   }
 }
 // Shaped like a login token, and made here so no scanner takes it for a real one.
@@ -928,10 +933,19 @@ test('a key left bare in an old message is saved when a bot reads that chat, nev
   assert.match(read.text, /\[TWENTY_API_KEY saved in Vault\]/)
   assert.match(read.text, /\[PASTED_KEY saved in Vault\]\\nand the old one was \[OLD_API_KEY saved in Vault\]/)
   for (const value of [one, two, 'first-value']) assert.equal(read.text.includes(value.slice(0, 11)), false)
+  // A key that starts like a shorter one is hidden whole.
+  Object.assign(vault.rows, { A_KEY: 'abcd1234efgh', B_KEY: 'abcd1234efgh-and-the-rest-999' })
+  f.threadId = f.threadId === bea.threadId ? bea.threadId : f.threadId
+  f.play = async () => 'It holds abcd1234efgh-and-the-rest-999 for you.'
+  await f.ask('What is in there?')
+  f.play = async ({ run }) => run(async (call) => ((read = await call('chat_read', { limit: 2 })), 'Read.'))
+  await f.ask('Read it back.')
+  assert.match(read.text, /It holds \[B_KEY saved in Vault\] for you\./)
+  assert.equal(read.text.includes('and-the-rest'), false)
 })
 
 test('a bot saves a key it came by, and cannot replace a saved one', async (t) => {
-  const vault = safe({ POSTIZ_API_KEY: 'postiz-value-0123456789' })
+  const vault = safe({ POSTIZ_API_KEY: 'postiz-value-0123456789', STRIPE_SECRET_KEY: 'sk_' + 'live_' + 'k9L8'.repeat(8) })
   const f = await team(t, { vault, botComputer: computer() })
   const key = 'tw-' + 'x9Y8'.repeat(8)
   let results
@@ -943,16 +957,19 @@ test('a bot saves a key it came by, and cannot replace a saved one', async (t) =
         await call('secret_save', { name: 'POSTIZ_API_KEY', value: 'another-value-0123456789' }),
         await call('secret_save', { name: 'twenty', value: key + 'b' }),
         await call('secret_save', { name: 'SHORT_KEY', value: 'abc' }),
+        // A value that holds a saved key inside it is stored as given and touches nothing else.
+        await call('secret_save', { name: 'WRAPPED_KEY', value: '$' + vault.rows.STRIPE_SECRET_KEY }),
       ]
       return 'Saved.'
     })
   const reply = (await f.messages(await f.ask('Save the key you made.'))).find((m) => m.botId)
-  assert.deepEqual(results.map((r) => r.ok), [true, true, false, false, false])
+  assert.deepEqual(results.map((r) => r.ok), [true, true, false, false, false, true])
   assert.match(results[0].text, /Saved as TWENTY_API_KEY/)
   assert.match(results[1].text, /already in the Vault as TWENTY_API_KEY/)
   assert.match(results[2].text, /Only the owner replaces a saved key/)
   assert.match(results[3].text, /Name it in capitals/)
-  assert.deepEqual(vault.rows, { POSTIZ_API_KEY: 'postiz-value-0123456789', TWENTY_API_KEY: key })
+  const stripe = 'sk_' + 'live_' + 'k9L8'.repeat(8)
+  assert.deepEqual(vault.rows, { POSTIZ_API_KEY: 'postiz-value-0123456789', STRIPE_SECRET_KEY: stripe, TWENTY_API_KEY: key, WRAPPED_KEY: '$' + stripe })
   assert.equal(JSON.stringify(reply).includes(key), false)
 })
 

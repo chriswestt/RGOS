@@ -521,6 +521,13 @@ test('a bare pasted key is saved, under the name the bot asked for', async (t) =
   const next = 'm4N5'.repeat(10)
   assert.equal((await vault.absorb(next, ['OTHER_API_KEY'])).text, '[PASTED_KEY saved in Vault]')
   assert.deepEqual([vault.secret('OTHER_API_KEY').value, vault.secret('PASTED_KEY').value], [token, next])
+  // A bot adds under a new name only, whatever the value looks like.
+  const odd = '$' + 'sk_' + 'live_' + 'k9L8'.repeat(8)
+  await vault.absorb('STRIPE_SECRET_KEY=' + odd.slice(1))
+  assert.equal(await vault.add('NEW_THING_KEY', odd), 'NEW_THING_KEY')
+  assert.deepEqual([vault.secret('NEW_THING_KEY').value, vault.secret('STRIPE_SECRET_KEY').value], [odd, odd.slice(1)])
+  for (const name of ['NEW_THING_KEY', 'new_thing_key', 'OTHER_API_KEY', 'not a name']) await assert.rejects(vault.add(name, 'another-value-123456'), name)
+  assert.equal(vault.secret('OTHER_API_KEY').value, token)
   // Written out with its name, it replaces the old one, as before.
   await vault.absorb('OTHER_API_KEY=' + next + 'x')
   assert.equal(vault.secret('OTHER_API_KEY').value, next + 'x')

@@ -22,7 +22,7 @@ const crowds = phrases(
     'all my bots|all my agents|every bot|every agent|each bot|each agent|bots|agents|teammates|other bots|other agents|all the other bots|all the other agents',
 )
 const leads = phrases(
-  "please|pls|just|also|now|then|so|and|ok|okay|yes|yeah|yep|sure|hey|yo|bro|dude|man|alright|all right|obviously|-|•|cool|great|perfect|first|next|finally|you can|you'll|you will|fucking|fuckin|freaking|" +
+  "please|pls|just|also|now|then|so|and|ok|okay|yes|yeah|yep|sure|hey|yo|bro|dude|man|alright|all right|obviously|-|•|cool|great|perfect|first|next|finally|you can|you'll|you will|fucking|fuckin|freaking|god|jesus|christ|ffs|damn|dammit|goddamn|bruh|well|seriously|literally|come on|for fuck's sake|for fucks sake|" +
     "go ahead and|go and|go|basically|honestly|look|listen|let's|i need you to|i want you to|i'd like you to|you need to|make sure you|make sure to|be sure to|don't forget to|do not forget to",
 )
 const requests = phrases("can you|could you|would you|will you|can u|could u|why don't you")
@@ -34,7 +34,7 @@ const objects = set('it this that these those them everything the a an my our')
 const handed = set('it this that these those them the my our')
 // What may follow the names. "Tell Sales apart", "ask the team at FedEx" and "message Rachel left" may not.
 const follows = set(
-  "to not that about for what what's when which how if whether where why who , : i i'm i'll i've we we're we'll he she it it's they the my our this these those please now right today tomorrow tonight asap again too only",
+  "to not that about for what what's when which how if whether where why who , : i i'm i'll i've we we're we'll he she it it's they the my our this these those please now right today tomorrow tonight asap again too only then already bro man dude god",
 )
 const works = set(
   'add analyze answer book build buy call change check clean compare connect create delete deploy design do download draft edit figure find finish fix get go grab handle help launch list load look make move open pause pay plan post ' +
@@ -169,8 +169,10 @@ function reader(roster, members) {
     // "I think we should have the CTO build it" is how he decides. "We should tell them one day" is not.
     for (const [musing, verb] of [[['i', 'think', 'we', 'should'], 'have'], [['we', 'should'], 'have'], [['we', 'can'], 'have'], [['i', 'need', 'to'], 'get']])
       if (starts(list, at, musing) && list[at + musing.length] === verb) at += musing.length
-    // "Or ask him" goes on from his last message. Only for a pronoun, so "or tell Sales" stays as it was.
-    if (at === 0 && list[0] === 'or' && says.has(list[1]) && pronouns.has(list[2])) at = 1
+    // "Or ask him" and "so just ask him" go on from his last message. Only for a pronoun, so "or tell Sales" stays as it was.
+    let skip = at
+    for (let step; (step = (opening.has(list[skip]) ? 1 : 0) || take(list, skip, leads)); ) skip += step
+    if (skip > at && says.has(list[skip]) && pronouns.has(list[skip + 1])) at = skip
     const word = list[at]
     if (word?.startsWith('@')) {
       // "@Rachel please switch over", not "@Rachel hasn't replied".
@@ -285,11 +287,22 @@ function reader(roster, members) {
 // Who "him" is when this message and the last offer name nobody: the one
 // teammate in the newest earlier message that names any, else in the reply.
 // Two names there, or text too long to read whole, means nobody.
+const ruledOut =
+  /\b(?:not|never|no longer|stop|without|don['’]?t|doesn['’]?t|won['’]?t|shouldn['’]?t)\b[^.!?\n]{0,40}(?:\b(?:tell|ask|messag|msg|dm|ping|notif|inform|involv|contact|bother|loop|includ|bring)\w*|\btalk(?:ing)? to\b|\bgo(?:ing)? to\b)/i
+// "Ask him" as the whole point of the message means the teammate just named.
+// After "John called. Tell him no", or in "call the doctor and ask him", it is someone else.
+const opening = set('or then so just please well okay ok and bro man ,')
+function direct(list) {
+  let at = 0
+  for (let step; (step = (opening.has(list[at]) ? 1 : 0) || take(list, at, leads) || take(list, at, requests)); ) at += step
+  return says.has(list[at]) && pronouns.has(list[at + 1])
+}
 function before(read, self, earlier, reply) {
   for (const text of [...earlier.toReversed(), reply]) {
     if (String(text ?? '').length > longest) break
     const found = read.named(text, self)
-    if (found.size) return found.size === 1 ? found : new Set()
+    // "Never message Bea again" names her to keep her out.
+    if (found.size) return found.size === 1 && !ruledOut.test(String(text)) ? found : new Set()
   }
   return new Set()
 }
@@ -314,7 +327,7 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
   let found = new Set()
   for (const [n, sentence] of all.entries()) {
     // "Tell her" means whoever was just handed work, offered or last named, never a guess.
-    const mine = read.given(sentence, found.size ? found : offered.size ? offered : antecedent)
+    const mine = read.given(sentence, found.size ? found : offered.size ? offered : n === 0 && direct(sentence.list) ? antecedent : nothing)
     if (mine) {
       orders.set(n, mine)
       for (const id of mine.ids) found.add(id)

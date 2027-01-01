@@ -256,6 +256,22 @@ test('"him" is the one teammate the owner last named', () => {
   assert.deepEqual(after('ask Sales'), ['Sales'])
   assert.deepEqual(after('Rachel is behind. Tell her to catch up.'), [])
   assert.deepEqual(after('ask him', earlier, 'Want me to tell EVA to switch?'), ['EVA'])
+  // Someone else may be meant: a person named in this message, or an order that is not its opening.
+  for (const text of ['John from the bank called. Tell him I said no', 'Dave wants the file. Send him the file', 'My dad is sick. Call the doctor and ask him about it', 'Call the doctor and ask him about it'])
+    assert.deepEqual(after(text, ['thanks Sales']), [], text)
+  // Named to be left out is not named to be asked.
+  for (const said of ['never message Sales again', 'do not involve Sales', 'stop pinging Sales about this'])
+    assert.deepEqual(after('ask him', [said]), [], said)
+  assert.deepEqual(after('ask him', ["the media buyer didn't save it"]), ['Media Buyer'])
+  assert.deepEqual(after('so just ask him then'), ['Media Buyer'])
+  // The way he really says it.
+  for (const text of ['Or just fucking ask him, or do anything, God!', 'fucking ask him', 'go ask him', 'ask him already', 'can you ask him', 'bro just ask him then'])
+    assert.deepEqual(after(text), ['Media Buyer'], text)
+  for (const text of ["don't fucking ask him", 'ask him then hold off', 'God I hate it when people ask him'])
+    assert.deepEqual(after(text), [], text)
+  assert.deepEqual(after('God, just message Rachel already', []), ['Rachel'])
+  assert.deepEqual(after('Jesus, tell Sales to fix it', []), ['Sales'])
+  assert.deepEqual(after('God I hate when people message Rachel', []), [])
   // A leading "or" is an order only when it points back at someone.
   assert.deepEqual(after('Or tell Sales'), [])
 })

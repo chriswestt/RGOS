@@ -50,3 +50,5 @@ credentials.json
 # Installation-specific secrets
 vault.enc
 vault.enc.*
+# Also when it is a link to another checkout.
+node_modules
