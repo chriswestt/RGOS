@@ -2295,7 +2295,7 @@ export function createAgents({
                 ' If the page is gone, that is expected.'
               : '',
             ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
-            lapsed && broke
+            lapsed && broke && !ctx.calledOff
               ? 'Before this turn broke off, the owner had approved this request of yours: ' +
                 JSON.stringify(lapsed.summary) +
                 '. That approval does not come along, because it may already have been used. Find out whether it was done. If it was not, ask again with request_approval.'

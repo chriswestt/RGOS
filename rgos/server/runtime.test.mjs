@@ -1871,9 +1871,31 @@ test('his next message takes over a reply that waits paused partway, and once an
   assert.deepEqual(state.replies(second).map((m) => m.text), ['Nothing, and the invoice is out.'])
   assert.equal(state.status(first), 'error')
   assert.equal(state.replies(first)[0].status, 'error')
-  assert.equal(state.replies(first)[0].text, 'Usage limit reached partway through. I carried on in my next reply.')
+  assert.equal(state.replies(first)[0].text, 'Usage limit reached partway through. My next reply took it from here.')
   await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /not available/)
   assert.equal(d.calls.length, 2)
+})
+
+test('Resume is refused while his next message is already carrying the work on, also between its tries', async (t) => {
+  const d = await joined(t, { carryWait: () => 150 })
+  const first = await limited(d)
+  const second = await d.say('finish that')
+  const own = await d.turn(2)
+  assert.match(own.prompt, /Your previous turn in this chat broke off before it finished/)
+  await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /already carrying this on/)
+  // It broke off and waits a moment to try again: still refused, so the two never both finish it.
+  await d.use(own, look)
+  own.fail('transient')
+  await delay(40)
+  assert.equal(d.calls.length, 2)
+  await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /already carrying this on/)
+  const again = await d.call(3)
+  assert.match(again.prompt, /Current task: finish that/)
+  again.done('Invoice sent.')
+  const state = await d.when(second, 'done')
+  assert.equal(state.status(first), 'error')
+  assert.equal(d.calls.length, 3)
+  assert.deepEqual(d.ran.length, 1)
 })
 
 test('a next message that fails leaves the paused reply resumable', async (t) => {

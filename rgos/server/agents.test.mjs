@@ -4002,7 +4002,7 @@ test('in a group, the next message to one bot leaves another bot’s paused repl
   const alex = after.find((m) => m.botId === f.botId)
   const other = after.find((m) => m.botId === bea.botId)
   assert.equal(alex.status, 'error')
-  assert.match(alex.text, /I carried on in my next reply\.$/)
+  assert.match(alex.text, /My next reply took it from here\.$/)
   assert.equal(other.status, 'paused')
   assert.match(other.text, /Choose Resume and I carry on from where I stopped\.$/)
   assert.equal(f.runtime.taskDetails(first).status, 'paused')

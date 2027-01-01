@@ -1547,11 +1547,17 @@ export function createRuntime({
           const over = session && agents.takesOver(job)
           if (over && one("SELECT 1 FROM messages WHERE id=? AND status='paused' AND instr(text, ?) > 0", over.id, partwayEnd)) {
             write(
-              "UPDATE messages SET status='error', text=replace(text, ?, ' I carried on in my next reply.') WHERE id=?",
+              "UPDATE messages SET status='error', text=replace(text, ?, ' My next reply took it from here.') WHERE id=?",
               partwayEnd,
               over.id,
             )
             // Only that bot's reply and the teammates it had asked, not another bot's in the same request.
+            write(
+              `UPDATE messages SET status='error', text='Stopped, because the bot that asked for this could not finish.'
+              WHERE status='paused' AND id IN (SELECT messageId FROM jobs WHERE state='paused'
+                AND parent IN (SELECT id FROM jobs WHERE messageId=?))`,
+              over.id,
+            )
             write(
               "UPDATE jobs SET state='error' WHERE state='paused' AND (messageId=? OR parent IN (SELECT id FROM jobs WHERE messageId=?))",
               over.id,
@@ -2006,6 +2012,24 @@ export function createRuntime({
     requireInput(
       p.type === 'stop' || !permissions.retired(r.id),
       'This task used a retired source. Stop it and start a new request.',
+    )
+    // A later turn of the same bot was told to finish what this reply left and has begun.
+    // Two turns must not finish the same work, also while that one waits to try again.
+    requireInput(
+      p.type === 'stop' ||
+        !one(
+          `SELECT 1 FROM jobs paused JOIN messages pm ON pm.id=paused.messageId
+          JOIN runs later ON later.threadId=? AND later.status='working' AND later.rowid>(SELECT rowid FROM runs WHERE id=?)
+          JOIN jobs j ON j.runId=later.id AND j.parent IS NULL AND j.state IN ('queued','active')
+          JOIN messages m ON m.id=j.messageId AND m.botId=pm.botId
+          WHERE paused.runId=? AND paused.state='paused' AND paused.parent IS NULL
+          AND EXISTS (SELECT 1 FROM agent_actions a WHERE a.messageId=pm.id AND a.kind='act')
+          AND EXISTS (SELECT 1 FROM task_attempts t WHERE t.jobId=j.id)`,
+          r.threadId,
+          r.id,
+          r.id,
+        ),
+      'Your next message is already carrying this on. Wait for it to finish.',
     )
     const status = p.type === 'stop' ? 'stopped' : 'working'
     let also = []
