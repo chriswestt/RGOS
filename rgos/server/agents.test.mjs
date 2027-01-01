@@ -493,6 +493,76 @@ test('an exchange that build 57 left in the asking chat moves to the teammate', 
   ])
 })
 
+test('a bot writes to the owner while it works, apart from its steps and its answer', async (t) => {
+  let later = 0
+  const f = await team(t, { botComputer: computer(), routineOptions: { now: () => Date.now() + later } })
+  await f.bot('Bea')
+  let release
+  const hold = new Promise((resolve) => (release = resolve))
+  const heard = []
+  f.play = async ({ prompt, run, tools }) => {
+    if (/Private delegated task/.test(prompt)) {
+      assert(!tools.mcp.tools.includes('update_owner'))
+      assert.doesNotMatch(prompt, /call update_owner before any other tool/)
+      return 'Done.'
+    }
+    assert.match(prompt, /call update_owner before any other tool/)
+    return run(async (call) => {
+      for (const text of ['On it, checking now.', 'On it, checking now.', 'STRIPE_SECRET_KEY=sk_' + 'live_51abcdefghijklmnopqrstuv'])
+        heard.push((await call('update_owner', { text })).ok)
+      await call('computer_run', { command: 'ls' })
+      await call('update_owner', { text: 'Found it. Fixing the second one.' })
+      await hold
+      await call('ask_teammate', { teammate: 'Bea', request: 'Check it.' })
+      return 'Fixed both.'
+    })
+  }
+  const runId = await f.send('Fix the two links, and have Bea check them.')
+  const reply = async () => (await f.messages(runId)).find((m) => m.botId === f.botId && !m.handoffTo)
+  for (let i = 0; i < 400 && (await reply()).updates?.length !== 2; i++) await settle()
+  // The owner sees them before the answer exists.
+  assert.equal((await reply()).status, 'working')
+  assert.deepEqual((await reply()).updates, ['On it, checking now.', 'Found it. Fixing the second one.'])
+  release()
+  await f.finished(runId)
+  const done = await reply()
+  assert.deepEqual(heard, [true, false, false])
+  assert.equal(done.text, 'Fixed both.')
+  assert.equal(done.updates.length, 2)
+  // Each step counts once, and a message is not a step.
+  assert.deepEqual(done.actions.filter((a) => a.ok).map((a) => a.tool), ['computer_run', 'ask_teammate'])
+  assert.doesNotMatch(JSON.stringify(await f.messages()), /sk_live/)
+  // A schedule has nobody waiting.
+  await f.runtime.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: f.threadId, models: ['claude', 'chatgpt'],
+    title: 'Check', prompt: 'Check the links.', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  let scheduled
+  f.play = async ({ prompt, tools }) => ((scheduled = [tools.mcp.tools.includes('update_owner'), /update_owner/.test(prompt)]), 'Fine.')
+  later = 16 * 60000
+  await f.runtime.tick((payload) => f.runtime.action(payload))
+  for (let i = 0; i < 300 && !scheduled; i++) await settle()
+  assert.deepEqual(scheduled, [false, false])
+})
+
+test('a bot works the way its playbook says', async (t) => {
+  const machine = computer()
+  const read = machine.read
+  machine.read = async (input) =>
+    input.path === 'agents/alex/PLAYBOOK.md' ? { text: 'Lead with the link.\n' + 'x'.repeat(9000) } : read(input)
+  const f = await team(t, { botComputer: machine })
+  await f.ask('Is it live?')
+  const [{ prompt }] = f.calls
+  assert.match(prompt, /learned from his real chats with this team\. .*His newer words win:\\nLead with the link\.|His newer words win:\nLead with the link\./)
+  assert(prompt.length < 40000)
+  machine.read = async () => {
+    throw Error('No such file')
+  }
+  const g = await team(t, { botComputer: machine })
+  await g.ask('Is it live?')
+  assert.doesNotMatch(g.calls[0].prompt, /learned from his real chats/)
+})
+
 test('a teammate that fails is reported to the asking bot, which still finishes', async (t) => {
   const f = await team(t)
   await f.bot('Bea')

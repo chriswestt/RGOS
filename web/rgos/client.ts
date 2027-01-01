@@ -113,6 +113,8 @@ export type Message = {
     }[]
   }
   // What the bot's tools did for this reply, newest last.
+  // Short messages the bot sent while it was still working on this reply.
+  updates?: string[]
   actions?: { tool: string; kind: 'read' | 'act'; summary: string; ok: boolean }[]
   actionTotals?: { count: number; failed: number }
   approval?: {

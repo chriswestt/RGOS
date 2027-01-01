@@ -339,6 +339,16 @@ export const Turn = memo(function Turn({
           )}
         </div>
       )}
+      {!own &&
+        m.updates?.map((text, i) => (
+          <div className="theirs work-update" key={i}>
+            <div className="bubble">
+              <div className="msg">
+                <Answer text={text} sender={m.botId ?? undefined} />
+              </div>
+            </div>
+          </div>
+        ))}
       <article
         className={
           own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'

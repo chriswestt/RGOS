@@ -628,6 +628,17 @@ const tools = [
     teamList,
   ),
   tool(
+    'update_owner',
+    'read',
+    'Send the owner a short message now, while you keep working. First call on any job that takes more than one quick look-up: say in one line what you are starting. Later only when something real happened: a result, a problem, a change of plan. Never filler, and never the final answer.',
+    object({ text: text(700, 'What a colleague would text. Plain, one or two sentences.') }, ['text']),
+    (deps, ctx) => !!deps.say && !!ctx.live,
+    (deps, ctx, { text: words }) => {
+      const problem = deps.say(ctx, words)
+      return problem ? fail(problem, 'Did not send an update') : done('Sent. Keep working.', 'Sent an update')
+    },
+  ),
+  tool(
     'ask_teammate',
     'act',
     'Give one teammate work the owner told you to get done, when it must happen in that teammate’s own chat, and get their reply. Not for a question or a plan the owner asked you for, and never to check, confirm or gather something: do that yourself. Include everything they need, because they do not see your conversation.',

@@ -44,6 +44,7 @@ const work = exchange('Do the work', {
     ok: i !== 3,
   })),
 })
+work.updates = ['On it, pulling the launch dates now.', 'Found all 3. Scheduling the posts.']
 const asking = exchange('Renew the plan', {
   text: 'I need your approval.',
   approval: {
@@ -65,7 +66,7 @@ function pass(request, answer) {
     { ...shared, id: crypto.randomUUID(), botId: eva.id, text: answer, handoffFrom: bot.id },
   )
 }
-exchange('Find the news', { progress: { phase: 'tool', note: 'Running a command', started: Date.now() } }, 'working')
+exchange('Find the news', { progress: { phase: 'tool', note: 'Running a command', started: Date.now() }, updates: ['On it, reading the news sites now.'] }, 'working')
 
 const listeners = new Set()
 const notify = () => listeners.forEach((listener) => listener())
@@ -171,6 +172,14 @@ try {
   const list = page.locator('.action-trail ol')
   await expect(trail).toHaveAttribute('aria-expanded', 'false')
   await expect(list).toBeHidden()
+  // What the bot wrote while it worked comes first, each in its own bubble.
+  const said = page.locator('.turn', { has: trail }).locator('.work-update .bubble')
+  // One is there while the bot is still typing, too.
+  await expect(page.locator('.turn', { has: page.locator('.live-task') }).locator('.work-update')).toHaveText('On it, reading the news sites now.')
+  await expect(said).toHaveText(work.updates)
+  const top = async (l) => (await l.boundingBox()).y
+  assert.ok((await top(said.first())) < (await top(said.last())) && (await top(said.last())) < (await top(trail)))
+  if (process.env.RGOS_SCREENSHOTS) await page.screenshot({ path: process.env.RGOS_SCREENSHOTS + '/updates.png', animations: 'disabled' })
   const bubble = page.locator('.bubble', { has: trail })
   const before = await bubble.boundingBox()
   await trail.click()

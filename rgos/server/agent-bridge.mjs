@@ -16,6 +16,7 @@ const labels = {
   file_search: 'Searching files',
   knowledge_search: 'Searching team knowledge',
   chat_search: 'Searching this chat',
+  update_owner: 'Writing to you',
   team_list: 'Checking the team',
   ask_teammate: 'Asking a teammate',
   tasks_list: 'Checking tasks',
