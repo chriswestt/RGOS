@@ -634,22 +634,22 @@ function before(read, self, earlier, reply) {
 // Whether a message sent while a bot works calls something off, so that what the
 // turn was allowed needs his words again. Holding a step until he is read does
 // not depend on this. A detail he adds or swaps is no take-back.
-const typos = new Map(Object.entries({ dnt: "don't", donot: "don't", dotn: "don't", dnot: "don't", stpo: 'stop', stopp: 'stop', stahp: 'stop', cancle: 'cancel' }))
+const typos = new Map(Object.entries({ dnt: "don't", donot: "don't", dotn: "don't", dnot: "don't", stpo: 'stop', stopp: 'stop', stahp: 'stop', sotp: 'stop', cancle: 'cancel', cancell: 'cancel', canel: 'cancel', wiat: 'wait' }))
 const callOffs = phrases(
-  'hang on|hold on|hold off|hold up|hold your horses|one sec|never mind|nevermind|nvm|nm|forget it|forget that|forget about|forget bout|scratch that|changed my mind|take it back|take that back|' +
+  'hang on|hold on|hold off|hold up|holdup|hol up|hold your horses|one sec|send nothing|post nothing|delete nothing|change nothing|touch nothing|lemme see|forget all|forget the whole|never mind|nevermind|nvm|nm|forget it|forget that|forget about|forget bout|scratch that|changed my mind|take it back|take that back|' +
     'call it off|back off|lay off|abandon ship|let it be|let it go|not yet|not now|not today|not anymore|not sure|not needed|no longer needed|maybe not|second thought|second thoughts|' +
     'rather not|should not|tomorrow instead|draft only|only draft|just draft|as a draft|in drafts|wrong client|wrong one|wrong file|thats wrong|is wrong|' +
-    'let me check|let me see|see it first|check with me|ask me first|run it by me|show me first|show me before|before you send|after i check|' +
+    'let me check|let me see|see it first|check with me|ask me first|run it by me|show me first|show me before|after i check|' +
     "to nobody|to no one|i'll do it|ill do it|let me do it|just kidding|jk",
 )
 const always = set('nope nah naw negative whoa woah disregard ignore unsend abandon shouldnt shouldn\'t')
 const noes = set('no not')
-const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and but so or bro man dude fuck fucking hell hard absolutely ugh omg lol shit damn i said')
+const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and also plus but so or bro man dude fuck fucking hell hard absolutely ugh omg lol shit damn i said')
 // "No emojis", "not too long": how it should be, not whether to go on.
-const details = set('emojis emoji fees fee cap hashtags caps swearing exclamation bullets too so only gonna as overly super bad rush worries worry problem prob probs biggie stress pressure doubt big')
+const details = set('emojis emoji fees fee cap hashtags caps swearing exclamation bullets too so only gonna as overly super bad rush worries worry problem problemo prob probs biggie stress pressure doubt big fluff urgent typos')
 // "Don't forget …", "don't make it long": what to do, not that he wants none of it.
-const doings = set('stop forget worry use make add include mention put write say be ask check care miss')
-const fillers = set('bro man dude please pls now rn lol shit fuck fucking the-fuck already')
+const doings = set('stop forget worry use make add include mention put write say be ask check care miss overthink hold wait')
+const fillers = set('bro man dude please pls plz now rn lol shit fuck fucking the-fuck already')
 // "Stop it", "kill the send" call it off. "Stop the ads", "cancel my 3pm" are work.
 const halting = set('stop cancel abort halt kill pause hold skip drop leave scrap scratch bin shelve table park undo')
 const things = set('it that this them her him everything all')
@@ -690,7 +690,11 @@ function off(list, i) {
   const next = list[i + 1]
   if (word === "don't") return !doings.has(next) && !(next === 'you' && list[i - 1] === 'why')
   if (list[i - 1] === "don't") return false
-  if (take(list, i, callOffs)) return true
+  if (take(list, i, callOffs) && !goesOn(list, i)) return true
+  // Who he wants kept, by name ("§") or "her": "keep eva", "eva stays", "spare her".
+  if (['keep', 'spare', 'forget'].includes(word) && (kept.has(next) || (next === 'the' && list[i + 2] === 'bot'))) return true
+  if ((word === '§' || word === 'she' || word === 'he') && next === 'stays') return true
+  if (word === 'leave' && kept.has(next) && ['out', 'outta'].includes(list[i + 2])) return true
   if (always.has(word)) return true
   if (word === 'never') return ['send', 'post', 'email', 'do', 'message'].includes(next)
   if (word === 'remove') return list[i + 2] === 'from' && things.has(list[i + 3])
@@ -706,18 +710,34 @@ function off(list, i) {
     return !(['for', 'until', 'till', 'til'].includes(next) && then > 0 && !list.slice(i, then).some((own) => own === 'i' || own === 'me' || own === 'my'))
   }
   if (!noes.has(word)) return false
-  if (next === 'need') return true
+  if (next === 'need') return !(list[i + 2] === 'to' && list[i + 3] === 'be')
   if (details.has(next) || ((next === 'more' || next === 'longer') && list[i + 2] === 'than')) return false
   let at = i - 1
   while (at >= 0 && beforeNo.has(list[at])) at--
   return at < 0 || list[at] === ','
 }
-export function takesBack(text) {
-  const list = words(String(text ?? '').slice(-longest).replace(/\bno{2,}\b/gi, 'no'))
+// Words after a call-off phrase that show he is only going on with the work.
+function goesOn(list, i) {
+  const after = (n) => list[i + n]
+  if (after(0) === 'one' && after(1) === 'sec') return ['heres', "here's", 'here'].includes(after(2))
+  if (after(0) === 'check') return after(3) === 'after'
+  return after(0) !== 'hold' && list.slice(i).includes('fix') && (after(1) === 'wrong' || after(0) === 'thats')
+}
+// Whom a message can mean by "keep" and "spare".
+const kept = set('§ her him them')
+/** @param roster the team, so that a teammate he names to keep or keep out is heard */
+export function takesBack(text, roster = []) {
+  const said = String(text ?? '').slice(-longest).replace(/\bno{2,}\b/gi, 'no').replace(/(\p{L})\1{2,}/gu, '$1')
+  const list = words(said)
     .filter((word) => !'.!?;\n…:'.includes(word))
     .map((word) => typos.get(word) ?? word)
+  for (const { name } of roster) {
+    const spelled = words(name)
+    for (let i = 0; spelled.length && i < list.length; i++)
+      if (starts(list, i, spelled)) list.splice(i, spelled.length, '§')
+  }
   const go = goAt(list)
-  return list.some((_, i) => i >= go && off(list, i))
+  return list.some((_, i) => i >= go && off(list, i)) || (roster.length > 0 && leftOut(reader(roster), said))
 }
 
 /**

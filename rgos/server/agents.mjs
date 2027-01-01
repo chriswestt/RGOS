@@ -22,7 +22,9 @@ const maxActions = 500
 const addition = /^\W*(?:oh,? )?(?:also|and|plus)\b|\btoo\W*$/i
 const cardAnswer = /^My answers\n/
 const comesNext =
-  '[From RGOS] This comes to you again as your next turn. Do not act on it now, but do not go on with a step it calls off or corrects.'
+  '[From RGOS] He sent this too, and it runs next as its own turn. Do not act on it now, but do not go on with a step it calls off or corrects.'
+// A message he stopped is gone, except for what it called off.
+const stoppedTakeBack = (words) => `He also said “${words}”, then stopped that message: treat it as a take-back only.`
 // The owner's line after a tap on a card.
 const tapped = 'Approved.'
 // What the owner himself typed. A pasted excerpt and an attached skill are material, not his orders.
@@ -1220,6 +1222,8 @@ export function createAgents({
   // is marked with a code only the briefing knows, so nothing a tool reads can
   // pass for him. What it allows comes from the words the server took, never
   // from anything the model says.
+  // Whether a message calls something off, with the team's names to go by.
+  const calledBack = (words) => takesBack(words, roster())
   const namedIn = (ctx, words) =>
     handedTo(
       words, roster(), ctx.job.botId, '', ctx.thread.group ? ctx.thread.botIds : undefined,
@@ -1264,7 +1268,7 @@ export function createAgents({
   }
   // From now on these are his own words for this job.
   function heed(ctx, words, named = namedIn(ctx, words)) {
-    if (takesBack(words)) withdraw(ctx, words)
+    if (calledBack(words)) withdraw(ctx, words)
     ctx.steered.push(words)
     ctx.orders.push(words)
     if (!ctx.job.boardTask) for (const botId of named) ctx.handover.add(botId)
@@ -1286,7 +1290,6 @@ export function createAgents({
   }
   function deliver(ctx) {
     const taken = []
-    let waits = false
     let unheard = false
     try {
       unheard = !!steer.unheard?.(ctx.job)
@@ -1300,31 +1303,33 @@ export function createAgents({
         heed(ctx, words, named)
       }
       // What could not be handed over may still call something off or correct it,
-      // wherever it stands in the line. A step waits once for anything that does not
-      // plainly add, and for good while he calls it off.
+      // wherever it stands in the line. One step waits for anything that does not
+      // plainly add, and then the work goes on.
       for (const { id, text } of steer.behind?.(ctx.job) ?? []) {
         const words = ownText(text)
-        const off = takesBack(words)
-        if (off) waits = true
         if (!words || ctx.waited.has(id)) continue
+        const off = calledBack(words)
         ctx.waited.add(id)
         if (off) withdraw(ctx, words)
         // What a tap on a question card wrote is handled by the card itself.
-        if (off || (!addition.test(words) && !cardAnswer.test(words))) tell(ctx, [words, comesNext])
+        if (off || (!addition.test(words) && !cardAnswer.test(words))) {
+          tell(ctx, [words, comesNext])
+          // One step that changes something waits, also when he was read on a look before it.
+          ctx.owed = true
+        }
       }
     } catch {
       // What was taken is still handed over. The rest waits for its own turn.
     }
     ctx.notes.push(...taken)
     tell(ctx, taken)
-    return { waits, unheard }
+    return { unheard }
   }
   // A teammate doing the work hears everything he sends while it works.
   async function relay(ctx, root) {
     await heardOut(root)
-    let waits = false
     let unheard = !!steer.unheard?.(root.job)
-    if (steer.waiting(root.job).length || steer.behind?.(root.job).length) ({ waits, unheard } = deliver(root))
+    if (steer.waiting(root.job).length || steer.behind?.(root.job).length) ({ unheard } = deliver(root))
     const news = root.notes.slice(ctx.heardOfRoot)
     ctx.heardOfRoot = root.notes.length
     // Also what the asking bot could not be handed.
@@ -1332,12 +1337,18 @@ export function createAgents({
       if (!text || ctx.waited.has(id)) continue
       ctx.waited.add(id)
       news.push(text)
+      ctx.owed = true
     }
     tell(ctx, news)
-    return { waits, unheard }
+    return { unheard }
   }
   // What he wrote in this chat after the request, for a turn that is taken up
   // again later: what a newer message said, and what already happened about it.
+  const acted = (row) =>
+    !!one(
+      `SELECT 1 FROM agent_actions a JOIN messages m ON m.id=a.messageId WHERE m.runId=? AND m.botId IS NOT NULL AND a.kind='act'`,
+      row.runId,
+    )
   function since(job) {
     // A message still waiting its turn reaches a first try as it works. A turn
     // taken up again is told of it from the start.
@@ -1360,10 +1371,14 @@ export function createAgents({
     )
     // Newest first here. Every take-back is kept, however old, and the newest of the rest.
     let room = 20
+    const gone = (row) => row.status === 'stopped' || row.status === 'error'
     return rows
       .filter((row) => job.scope.canRead(row.runId))
       .map((row) => ({ ...row, words: ownText(row.text || spokenWords(db, row.id)) }))
-      .filter((row) => row.words && (takesBack(row.words) || room-- > 0))
+      .map((row) => ({ ...row, off: !!row.words && calledBack(row.words) }))
+      // One he stopped, or that failed, orders nothing now. It is kept for what it
+      // took back, and for what its reply had already done.
+      .filter((row) => row.words && (row.off || ((!gone(row) || acted(row)) && room-- > 0)))
       .reverse()
       .map((row) => {
         const reply = one(
@@ -1374,6 +1389,8 @@ export function createAgents({
         const did = reply
           ? many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' ORDER BY seq", reply.id)
           : []
+        const done = did.length && { did: did.slice(-10).map((step) => step.summary) }
+        if (gone(row)) return { ...(row.off && { words: row.words, stopped: true }), ...done }
         return {
           words: row.words,
           answered:
@@ -1382,7 +1399,7 @@ export function createAgents({
               : reply?.status === 'stopped'
                 ? 'Not answered: that reply was stopped.'
                 : 'Not answered yet.',
-          ...(did.length && { did: did.slice(-10).map((step) => step.summary) }),
+          ...done,
         }
       })
   }
@@ -1408,7 +1425,7 @@ export function createAgents({
     const quiet = !ctx.running && Date.now() - ctx.quietSince >= steerSettle
     // Where the calls that came together with this one began.
     if (quiet) ctx.boundary = ctx.quietSince
-    if (ctx.unseen && !ctx.unsent && quiet) {
+    if (ctx.unseen && !ctx.unsent && !ctx.owed && quiet) {
       // The client reports its own web search when the model asks for it, maybe before
       // the calls ahead of it arrive, so a pause after one proves nothing. It holds one
       // more step that changes something, once for what he said.
@@ -1443,13 +1460,12 @@ export function createAgents({
   async function step(ctx, name, args) {
     const changes = ctx.kinds.get(name) === 'act'
     const root = ctx.job.parent && turns.get(ctx.job.parent)
-    let waits = false
     let unheard = false
     if (ctx.steerable) {
       if (changes) await heardOut(ctx)
       if (ctx.signal.aborted) return holdBack('Nothing ran. This turn was stopped.')
-      ;({ waits, unheard } = deliver(ctx))
-    } else if (changes && root?.steerable) ({ waits, unheard } = await relay(ctx, root))
+      ;({ unheard } = deliver(ctx))
+    } else if (changes && root?.steerable) ({ unheard } = await relay(ctx, root))
     // What he said is not known, and it may have been "stop". Nothing changes until it is.
     if (changes && unheard)
       return holdBack(
@@ -1459,16 +1475,13 @@ export function createAgents({
           ctx.code +
           ' [From RGOS] He sent a voice note you have not heard. Do not send, post, pay or delete anything until you have heard it. It comes to you as your next turn. If you end this turn first, say what is still not done and why.',
       )
-    if (changes && waits)
-      return holdBack(
-        'Nothing ran. The owner has just told you to hold on, in a message that comes to you as your next turn. Change nothing more and end with one short line.' +
-          ctx.unseen,
-      )
-    if (changes && ctx.unseen)
+    if (changes && ctx.unseen) {
+      ctx.owed = false
       return holdBack(
         'Nothing ran. The owner wrote this, and you had not read it when you chose this step. Read it and decide again; make this call again only if it is still right.' +
           ctx.unseen,
       )
+    }
     return dropped(ctx, name, args) ?? perform(ctx, name, args)
   }
   async function perform(ctx, name, args) {
@@ -1812,6 +1825,7 @@ export function createAgents({
           running: 0,
           quietSince: 0,
           searchAt: -1,
+          owed: false,
           boundary: 0,
           noteFrom: 0,
           spent: false,
@@ -1874,9 +1888,11 @@ export function createAgents({
         }
         if (ctx.steerable) for (const { text } of steer.taken(job)) heed(ctx, ownText(text))
         const later = steer && !job.parent ? since(job) : []
-        const undone = later.findLast(({ words }) => takesBack(words))
+        const heard = later.filter(({ words }) => words)
+        const line = ({ words, stopped }) => (stopped ? '[From RGOS] ' + stoppedTakeBack(words) : words)
+        const undone = heard.findLast(({ words }) => calledBack(words))
         if (undone) withdraw(ctx, undone.words)
-        if (later.some(({ words }) => takesBack(words) || !addition.test(words))) tell(ctx, later.map(({ words }) => words))
+        if (heard.some(({ words }) => calledBack(words) || !addition.test(words))) tell(ctx, heard.map(line))
         // What he called off is said again, whatever became of the message that did it.
         else if (dropped) tell(ctx, [dropped])
         turns.set(job.id, ctx)
@@ -1895,6 +1911,7 @@ export function createAgents({
           ctx.orders = ctx.takenBack === inPrompt.takenBack ? [...inPrompt.orders] : []
           ctx.steered = [...inPrompt.steered]
           ctx.unseen = ctx.unsent = inPrompt.unseen
+          ctx.owed = false
           ctx.waited.clear()
           steer.again(job)
         }
@@ -2054,7 +2071,13 @@ export function createAgents({
                 : '',
             later.length
               ? 'After the request you are working on, the owner wrote these in this chat, in order. They are his words and newer than it: ' +
-                JSON.stringify(later.map(({ words, ...rest }) => ({ he: veil(words), ...rest, answered: veil(rest.answered) }))) +
+                JSON.stringify(
+                  later.map(({ words, stopped, answered, ...rest }) => ({
+                    ...(stopped ? { takenBack: stoppedTakeBack(veil(words)) } : words && { he: veil(words) }),
+                    ...(answered && { answered: veil(answered) }),
+                    ...rest,
+                  })),
+                ) +
                 '. Do not do what a later message called off, and do not redo what was already done or answered.'
               : '',
             computer

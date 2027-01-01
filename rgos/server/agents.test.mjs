@@ -2750,7 +2750,7 @@ test('“no don’t ask Rachel, tell EVA” swaps whom the turn may message, in 
   }
 })
 
-test('with no way to message anyone, a message naming a teammate waits, and a hold-on still holds', async (t) => {
+test('with no way to message anyone, a message naming a teammate waits, and one step waits for a hold-on', async (t) => {
   const f = await steered(t, 'Send the invoice.')
   await f.begin()
   f.steer.say('fucking tell Rachel to check it')
@@ -2760,12 +2760,13 @@ test('with no way to message anyone, a message naming a teammate waits, and a ho
   assert.equal(sent.ok, true)
   assert.equal(f.steer.queue.length, 1)
   f.steer.say('stop, dont send anything')
-  const [read, held] = await f.use([['team_list', {}], ran('send-invoice')])
-  // It is not handed over, but the bot reads what it says.
-  assert.match(read.text, /stop, dont send anything/)
-  assert.match(held.text, /hold on.*next turn/)
+  // Neither is handed over. One step waits for him to be read, then the work goes on.
+  const [held, sent2] = await f.use([ran('send-invoice'), ran('ls')])
+  assert.match(held.text, /stop, dont send anything/)
+  assert.match(held.text, /runs next/)
+  assert.equal(sent2.ok, true)
   assert.equal(f.steer.queue.length, 2)
-  assert.deepEqual(f.machine.ran.map((run) => run.command), ['ls'])
+  assert.deepEqual(f.machine.ran.map((run) => run.command), ['ls', 'ls'])
 })
 
 test('deleting and switching on judge a steered message by itself, and “wait” takes the first order back', async (t) => {

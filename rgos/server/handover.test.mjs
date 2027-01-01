@@ -735,3 +735,194 @@ test('a wait on his signal counts with "the", "on my", "pending" and no subject 
   ])
     assert.deepEqual(who(text), ['Rachel'], text)
 })
+
+const freshOff = `yo dont
+hol up
+hold the phone
+holdup
+waittt
+waitttt dont
+wiat
+dont sned it
+nooope
+nuh uh
+na
+naa bro
+not gonna send that
+were not doing that
+we're not doing this anymore
+im good actually dont
+i dont want eva deleted
+keep eva
+keep her
+keep the bot
+eva stays
+she stays
+spare her
+dont delete shit
+u better not
+you better not send that
+please dont
+forget eva
+forget rachel
+forget the whole thing
+forget all that
+fuck that
+fuck it dont
+screw that
+nix that
+nix it
+axe it
+yank it
+pull it
+pull the post
+pull that back
+end it
+quit it
+quit
+enough
+thats enough
+freeze
+chill
+chill on that
+ease up
+easy there not that one
+rachel shouldnt get this
+leave rachel out of it
+leave her outta this
+without rachel
+rachel is off this
+only me, not rachel
+ill handle it myself
+imma do it myself
+i already sent it
+already did it myself
+already done dont
+no longer
+thats old info
+that number is bs
+thats the old price
+u got the wrong guy
+bad idea
+this is a mistake
+my mistake dont
+oops not that
+oops wrong chat
+ignore me that was for someone else
+wasnt for you
+dont listen to what i said before
+cancel everything
+cancell
+canel that
+stop plz
+STOP
+sotp
+dont!!!
+abort abort
+nevr mind
+nvrmind
+neva mind
+delete nothing
+change nothing
+touch nothing
+send nothing
+post nothing`.split('\n')
+const freshFine = `nah youre good send it
+not bad
+not too shabby
+looks dope
+cool ship it
+yup
+yea do it
+k
+ok and cc dana
+oh and make it blue
+make the title bigger
+shorter
+bit more casual
+less corporate
+no fluff
+no hashtags pls
+no need to be fancy
+not as long
+dont be weird about it
+dont overthink it
+dont hold back
+dont wait for me
+dont stop there post it too
+cant stop laughing at that logo
+wrong color, make it red
+thats wrong, its 50 not 40 fix it and send
+the price is wrong fix it to 20
+fix the typo before you send
+before you send add my number
+wait no i meant tuesday, send it tuesday
+hang on also add dana
+one sec heres the link
+let me know when its sent
+let me see the result after
+check with me after its live
+remind me later
+send it now not later
+not today tomorrow is the meeting, mention that
+add a line about our cancel policy
+tell them to stop by at 5
+ask if they want to cancel their order
+the subject should be stop wasting money
+use the word halt in the headline
+include drop it like its hot
+write never give up at the bottom
+put no refunds on the flyer
+mention free skip the line
+say we never close
+tell bob not to worry
+tell her dont be late
+ask rachel why she didnt reply
+remove the second paragraph
+take out the emoji
+cut the last line
+skip the greeting
+drop the price
+kill the intro
+leave the rest as is
+keep it short
+and no typos this time
+the other one was better use that
+instead of friday say monday
+actually use the new logo
+oh shit forgot, add the date
+lmao ok
+hurry tf up
+u done yet
+how long
+also delete the old draft after
+and stop the old ads
+pause the campaign too
+hold a table for 4 too
+my flight got cancelled so move the meeting
+she said no worries
+they havent replied yet
+if he says no send the backup
+no problemo
+all good
+love it
+np take ur time
+not urgent
+whenever
+ya thats fine
+sounds right
+nice one
+send both`.split('\n')
+const mates = [{ id: 'e', name: 'Eva' }, { id: 'r', name: 'Rachel' }]
+
+test('fresh wording: what is missed or wrongly flagged does not grow', () => {
+  assert.ok(freshOff.filter((words) => !takesBack(words, mates)).length <= 45)
+  assert.ok(freshFine.filter((words) => takesBack(words, mates)).length <= 5)
+  for (const words of [
+    'keep eva', 'eva stays', 'spare her', 'forget eva', 'dont touch eva', 'leave rachel out of it', 'without rachel', 'not rachel',
+    'stop plz', 'cancell', 'send nothing', 'hol up', 'hold up', 'holdup', 'wait wait', 'and hol up', 'also no', 'and wait',
+  ])
+    assert.equal(takesBack(words, mates), true, words)
+  for (const words of ['no fluff', 'dont overthink it', 'not urgent', 'no problemo', 'fix the typo before you send', 'one sec heres the link', 'keep it short'])
+    assert.equal(takesBack(words, mates), false, words)
+})

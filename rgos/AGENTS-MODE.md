@@ -93,7 +93,7 @@ The owner does not have to wait for a reply to add something or call it off. His
 
 **What it calls off.** "Don't", "stop", "wait", "cancel", "never mind", a "no" that opens what he says and the like (`takesBack()` in `handover.mjs`) withdraw what the turn was allowed: teammates, his earlier orders and what a tap approved: gated keys and the browser. A refused step then quotes what he said. A second try or **Resume** does not bring them back. A resumed turn is told what he wrote since, also when the reply to that was stopped or failed, and holds its first changing step.
 
-**When it cannot join.** A waiting message that calls something off, but may not join, holds every changing step until the turn ends. Any other that may not join holds one step, unless it plainly adds ("also …", "and …", "… too"). A teammate doing the work hears everything he sends and holds its next changing step.
+**When it cannot join.** A waiting message that may not join holds one changing step, unless it plainly adds ("also …", "and …", "… too") and calls nothing off. The bot reads what it says, and that it runs next. A message he cancelled or stopped before it was taken is never told as an order; if it called something off, that much still counts. A teammate doing the work hears everything he sends and holds its next changing step.
 
 **Voice notes.** A changing step waits while the note is heard, up to two minutes. If it cannot be heard, changing steps are held and the note runs as its own turn.
 
