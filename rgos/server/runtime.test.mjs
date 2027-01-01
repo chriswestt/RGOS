@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -918,4 +920,255 @@ test('a message with a file waits for its own turn', async (t) => {
   request.complete = true
   await d.say('here', { attachmentIds: [(await attachments.upload(request, () => true)).id] })
   assert.deepEqual(turn.steer.waiting(turn.job), [])
+})
+
+// The queue and the turn together: a model that really calls its tools, over the
+// bridge, against the store and the agents the runtime builds.
+async function shim(mcp, calls) {
+  const child = spawn(mcp.command, mcp.args, { env: mcp.env })
+  const waiting = new Map()
+  let buffer = ''
+  let next = 0
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    const lines = (buffer + chunk).split('\n')
+    buffer = lines.pop()
+    for (const line of lines) {
+      const message = JSON.parse(line)
+      waiting.get(message.id)?.(message)
+    }
+  })
+  const request = (method, params) =>
+    new Promise((resolve) => {
+      const id = ++next
+      waiting.set(id, resolve)
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  try {
+    await request('initialize', { protocolVersion: '2025-11-25' })
+    const answers = []
+    for (const [name, args = {}] of calls) {
+      const { result } = await request('tools/call', { name, arguments: args })
+      answers.push({ ok: !result.isError, text: result.content[0].text })
+    }
+    return answers
+  } finally {
+    child.kill()
+  }
+}
+function machine() {
+  const ran = []
+  return {
+    ran,
+    slug: (name) => name.toLowerCase(),
+    health: async () => ({ ok: true }),
+    run: async (input) => (ran.push(input.command), { code: 0, stdout: 'ran', stderr: '' }),
+    read: async () => ({ text: '' }),
+    write: async () => ({ bytes: 1 }),
+    list: async () => ({ entries: [] }),
+    search: async () => ({ matches: [] }),
+  }
+}
+// A desk whose model speaks first, so no later step is held for that.
+async function joined(t, options = {}) {
+  const computer = machine()
+  const d = desk(t, {
+    botComputer: computer,
+    ...options,
+  })
+  d.ran = computer.ran
+  await d.bot()
+  d.use = async (turn, ...calls) => shim(turn.hooks.tools.mcp, calls)
+  d.turn = async (n) => {
+    const turn = await d.call(n)
+    turn.code = /a line starting with (OWNER-\w+) is a new message/.exec(turn.prompt)?.[1]
+    turn.notes = (answer) => answer.text.split('\n').filter((line) => turn.code && line.startsWith(turn.code + ' '))
+    await d.use(turn, ['update_owner', { text: 'On it.' }])
+    return turn
+  }
+  return d
+}
+const run = (command) => ['computer_run', { command }]
+const look = ['team_list']
+const toRachel = ['ask_teammate', { teammate: 'Rachel', request: 'Check it.' }]
+// Past the second in which a step chosen beside his message is still held.
+const read = () => delay(1100)
+
+test('end to end: “no wait don’t send that” lands before the send, and one reply answers both', async (t) => {
+  const d = await joined(t)
+  const first = await d.say('send the invoice to bob')
+  const turn = await d.turn(1)
+  const second = await d.say('no wait don’t send that')
+  assert.equal((await d.look()).owner(second).steer, 'waiting')
+  const [held] = await d.use(turn, run('send-invoice'))
+  assert.equal(held.ok, false)
+  assert.deepEqual(turn.notes(held), [turn.code + ' no wait don’t send that'])
+  assert.deepEqual(d.ran, [])
+  turn.done('Held it. Nothing went to Bob.')
+  const state = await d.when(first, 'done')
+  assert.equal(state.status(second), 'done')
+  assert.equal(state.owner(second).steer, 'seen')
+  assert.deepEqual(state.replies(second), [])
+  assert.deepEqual(state.replies(first).map((m) => m.text), ['Held it. Nothing went to Bob.'])
+  await delay(30)
+  assert.equal(d.calls.length, 1)
+})
+
+test('end to end: a reading step carries one message, then the next two in a row, in order', async (t) => {
+  const d = await joined(t)
+  const first = await d.say('check the numbers')
+  const turn = await d.turn(1)
+  await d.say('march only')
+  const [one] = await d.use(turn, look)
+  assert.equal(one.ok, true)
+  assert.deepEqual(turn.notes(one), [turn.code + ' march only'])
+  await d.say('and fucking hurry')
+  await d.say('in euros')
+  const [two, three] = await d.use(turn, look, look)
+  assert.deepEqual(turn.notes(two), [turn.code + ' and fucking hurry', turn.code + ' in euros'])
+  assert.deepEqual(turn.notes(three), [])
+  turn.done()
+  const state = await d.when(first, 'done')
+  assert.equal(state.messages.filter((m) => m.botId).length, 1)
+})
+
+test('end to end: a turn that fails after delivery leaves his message to run on its own', async (t) => {
+  const d = await joined(t)
+  await d.say('send the invoice')
+  const turn = await d.turn(1)
+  const second = await d.say('wrong client, use Acme')
+  const [note] = await d.use(turn, look)
+  assert.equal(turn.notes(note).length, 1)
+  turn.fail('denied')
+  const own = await d.call(2)
+  assert.match(own.prompt, /Current task: wrong client, use Acme/)
+  own.done('Acme it is.')
+  const state = await d.when(second, 'done')
+  assert.equal(state.replies(second)[0].text, 'Acme it is.')
+  assert.equal(state.owner(second).steer, undefined)
+})
+
+test('end to end: Stop after delivery stops both', async (t) => {
+  const d = await joined(t)
+  const first = await d.say('post it')
+  const turn = await d.turn(1)
+  const second = await d.say('tomorrow not today')
+  await d.use(turn, look)
+  await d.app.action({ type: 'stop', runId: first.runId })
+  const state = await d.look()
+  assert.deepEqual([state.status(first), state.status(second)], ['stopped', 'stopped'])
+  await delay(30)
+  assert.equal(d.calls.length, 1)
+})
+
+test('end to end: a second model attempt is handed the message exactly once more', async (t) => {
+  const d = await joined(t)
+  await d.say('plan the week')
+  const turn = await d.turn(1)
+  await d.say('skip friday')
+  const [before, quiet] = await d.use(turn, look, look)
+  assert.equal(turn.notes(before).length, 1)
+  assert.equal(turn.notes(quiet).length, 0)
+  // The runtime announces the first model, then the one it falls back to.
+  turn.hooks.onStart('chatgpt')
+  const [again, after] = await d.use(turn, look, look)
+  assert.deepEqual(turn.notes(again), [turn.code + ' skip friday'])
+  assert.equal(turn.notes(after).length, 0)
+  turn.done()
+})
+
+test('end to end: a second try has his message written in, with what it allows', async (t) => {
+  const d = await joined(t)
+  await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+  await d.app.action({ type: 'createBot', name: 'EVA', order: ['claude', 'chatgpt'] })
+  const first = await d.say('tell EVA to pull the numbers')
+  const turn = await d.turn(1)
+  const second = await d.say('also tell Rachel to check them')
+  await d.use(turn, look)
+  turn.done('Got it, I’ll send them now.')
+  const again = await d.call(2)
+  assert.match(again.prompt, /he also sent these messages, in order: \["also tell Rachel to check them"\]/)
+  assert.match(again.prompt, /let you message \["Rachel","EVA"\]|let you message \["EVA","Rachel"\]/)
+  assert.deepEqual(again.steer.waiting(again.job), [])
+  const asked = d.use(again, ['update_owner', { text: 'On it.' }], toRachel)
+  const helper = await d.call(3)
+  helper.done('Checked.')
+  assert.match((await asked)[1].text, /Checked\./)
+  again.done('Rachel checked them.')
+  const state = await d.when(first, 'done')
+  assert.equal(state.status(second), 'done')
+})
+
+test('end to end: what he called off stays off on a second try', async (t) => {
+  const d = await joined(t)
+  await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+  const first = await d.say('tell Rachel to check the list')
+  const turn = await d.turn(1)
+  await d.say('stop')
+  await d.use(turn, look)
+  turn.done('Got it, stopping now. I’ll send a summary.')
+  await delay(30)
+  // "I'll hold it" after his stop is no work left undone, so there is no second try.
+  assert.equal(d.calls.length, 1)
+  await d.when(first, 'done')
+
+  const other = await d.say('tell Rachel to check it again')
+  const next = await d.turn(2)
+  await d.say('cancel that')
+  await d.use(next, look)
+  next.done('I sent Rachel the list.')
+  const retry = await d.call(3)
+  assert.match(retry.prompt, /he also sent these messages/)
+  assert.doesNotMatch(retry.prompt, /The owner’s words let you message/)
+  const [, refused] = await d.use(retry, ['update_owner', { text: 'On it.' }], toRachel)
+  assert.equal(refused.ok, false)
+  retry.done('Left Rachel alone.')
+  await d.when(other, 'done')
+})
+
+test('end to end: “ask Rachel” opens messaging only from delivery', async (t) => {
+  const d = await joined(t)
+  await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude', 'chatgpt'] })
+  await d.app.action({ type: 'createBot', name: 'EVA', order: ['claude', 'chatgpt'] })
+  await d.say('tell EVA to check the launch plan')
+  const turn = await d.turn(1)
+  const [early] = await d.use(turn, toRachel)
+  assert.equal(early.ok, false)
+  assert.match(early.text, /has not told you to message Rachel/)
+  await d.say('no wait, actually fucking ask Rachel first')
+  // The step that was already chosen is held, and the next one goes through.
+  const [held] = await d.use(turn, toRachel)
+  assert.match(held.text, /^Nothing ran/)
+  assert.equal(d.calls.length, 1)
+  await read()
+  const asked = d.use(turn, toRachel)
+  const helper = await d.call(2)
+  assert.match(helper.prompt, /Private delegated task|Check it\./)
+  helper.done('The 4th.')
+  assert.match((await asked)[0].text, /The 4th\./)
+  turn.done('Rachel says the 4th.')
+})
+
+test('end to end: his message during a scheduled run waits and runs right after', async (t) => {
+  let later = 0
+  const d = await joined(t, { routineOptions: { now: () => Date.now() + later } })
+  await d.app.action({
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: d.threadId, models: ['claude', 'chatgpt'],
+    title: 'Report', prompt: 'Write the report.', frequency: 'interval', everyMinutes: 15, timezone: 'UTC',
+  })
+  later = 16 * 60000
+  await d.app.tick((payload) => d.app.action(payload))
+  const turn = await d.call(1)
+  assert.equal(turn.code, undefined)
+  assert.doesNotMatch(turn.prompt, /is a new message from the owner/)
+  const mine = await d.say('dont send anything today')
+  assert.equal((await d.look()).owner(mine).steer, undefined)
+  assert.deepEqual(turn.steer.waiting(turn.job), [])
+  const [, sent] = await d.use(turn, ['update_owner', { text: 'On it.' }], run('build-report'))
+  assert.doesNotMatch(sent.text, /OWNER-|dont send/)
+  turn.done('Report written.')
+  const own = await d.call(2)
+  assert.match(own.prompt, /Current task: dont send anything today/)
+  own.done('Noted.')
+  await d.when(mine, 'done')
 })

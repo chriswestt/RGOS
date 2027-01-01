@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createAttachments } from './attachments.mjs'
 import { createWorkService } from './work-service.mjs'
 import { findSecrets } from './secret-text.mjs'
-import { PROVIDERS, runWithFallback } from './providers.mjs'
+import { PROVIDERS } from './providers.mjs'
 
 // A stand-in for a model client: it speaks MCP to the turn's bridge through
 // the real shim, as Claude Code and Codex do.
@@ -2439,7 +2439,7 @@ test('“I sent it” after a send that failed is sent back', async (t) => {
 function store() {
   const s = {
     queue: [],
-    taken: [],
+    held: [],
     gone: new Set(),
     agains: 0,
     say(...texts) {
@@ -2451,13 +2451,14 @@ function store() {
       if (s.gone.has(id)) return false
       const at = s.queue.findIndex((entry) => entry.id === id)
       if (at < 0) return false
-      s.taken.push(...s.queue.splice(at, 1))
+      s.held.push(...s.queue.splice(at, 1))
       return true
     },
     again() {
       s.agains++
-      s.queue.unshift(...s.taken.splice(0))
+      s.queue.unshift(...s.held.splice(0))
     },
+    taken: () => [...s.held],
   }
   return s
 }
@@ -2705,40 +2706,48 @@ test('a steered message can order a saved key replaced, and a key in it shows as
   assert.equal(vault.rows.TWENTY_API_KEY, 'p9S3'.repeat(10))
 })
 
-test('a second model attempt is handed the same messages again, and starts with what the turn began with', async (t) => {
+test('another model is handed the same messages again, and starts with what the turn began with', async (t) => {
   const f = await steered(t, 'Tell Rachel to check the list.')
   await f.begin()
-  const attempts = []
-  let wrong
-  await runWithFallback(['claude', 'chatgpt'], 'Go', {
-    tools: f.session.tools,
-    run: async (provider, prompt, { tools }) => {
-      if (provider === 'claude') {
-        f.steer.say('also tell EVA to check it')
-        const [read] = await f.use([['team_list', {}]], tools.mcp)
-        attempts.push(note(f, read))
-        throw Object.assign(Error(), { code: 'failed' })
-      }
-      // Before he is handed over again, EVA is closed again.
-      try {
-        assert.equal(f.steer.queue.length, 1)
-        const [held, eva] = await f.use([ask('EVA'), ask('EVA')], tools.mcp)
-        attempts.push(note(f, held))
-        assert.doesNotMatch(eva.text, /has not told you/)
-      } catch (error) {
-        wrong = error
-      }
-      return 'Done.'
-    },
-  })
-  assert.ifError(wrong)
-  assert.deepEqual(attempts, [[f.code + ' also tell EVA to check it'], [f.code + ' also tell EVA to check it']])
+  f.steer.say('also tell EVA to check it')
+  const [read] = await f.use([['team_list', {}]])
+  assert.equal(note(f, read).length, 1)
+  f.session.again()
+  assert.equal(f.steer.queue.length, 1)
+  const [held, eva] = await f.use([ask('EVA'), ask('EVA')])
+  assert.deepEqual(note(f, held), [f.code + ' also tell EVA to check it'])
+  assert.doesNotMatch(eva.text, /has not told you/)
   assert.equal(f.sent.length, 1)
-  await f.session.close()
-  // A second try of the reply is an attempt too.
-  const before = f.steer.agains
+})
+
+test('a second try keeps what he sent: it counts from the start and is not handed over twice', async (t) => {
+  const f = await steered(t, 'Tell Rachel to check the list.')
   await f.begin()
-  assert.equal(f.steer.agains, before + 1)
+  f.steer.say('also tell EVA to check it')
+  await f.use([['team_list', {}]])
+  await f.session.close()
+  await f.begin()
+  assert.deepEqual(f.steer.queue, [])
+  const [eva] = await f.use([ask('EVA')])
+  assert.doesNotMatch(eva.text, /has not told you|OWNER-/)
+  assert.equal(f.sent.length, 1)
+})
+
+test('what he called off stays off, even when his message is never handed over again', async (t) => {
+  const f = await steered(t, 'Yes, delete the EVA bot.')
+  await f.begin()
+  f.steer.say('stop')
+  await f.use([['team_list', {}]])
+  f.session.again()
+  // He stopped that message, or it no longer may join.
+  f.steer.queue.length = 0
+  const [kept] = await f.use([['bot_delete', { teammate: 'EVA' }]])
+  assert.equal(kept.ok, false)
+  await f.session.close()
+  await f.begin()
+  const [still] = await f.use([['bot_delete', { teammate: 'EVA' }]])
+  assert.equal(still.ok, false)
+  assert.deepEqual(f.acts, [])
 })
 
 test('after “stop”, a promise to hold it is not sent back to be done', async (t) => {
@@ -2754,7 +2763,6 @@ test('without a store the turn is as it was', async (t) => {
   const f = await steered(t, 'Check the notes.', { steer: null })
   await f.begin()
   assert.equal(f.code, undefined)
-  assert.equal(Object.keys(f.session.tools).includes('attempt'), false)
   const [sent] = await f.use([ran('ls')])
   assert.equal(sent.ok, true)
   assert.doesNotMatch(sent.text, /OWNER-/)

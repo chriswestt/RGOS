@@ -1293,7 +1293,9 @@ export function createRuntime({
       // A later try without tools cannot carry what he sent: it runs on its own.
       if (!agentOrder) for (const { runId, threadId } of steers.release(job)) notify({ type: 'message', runId, threadId })
       if (agentOrder) {
-        const live = active.get(job.id)
+        // His message during a scheduled run is not part of it: it runs right after.
+        const live = !one('SELECT 1 FROM routine_history h JOIN runs r ON r.requestId=h.requestId WHERE r.id=?', job.runId) &&
+          active.get(job.id)
         if (live) live.steer = job
         const asked = !job.parent && one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         // Saved for this request before the tools open, from what the owner typed.
@@ -1352,7 +1354,7 @@ export function createRuntime({
           onStart(provider) {
             if (closed || controller.signal.aborted) return
             // Another model starts from the same prompt, without the notes.
-            if (starts++) steers.again(job)
+            if (starts++) session?.again()
             preview?.close()
             source = provider
             preview =
