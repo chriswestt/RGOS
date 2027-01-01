@@ -2,9 +2,10 @@
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
 import { handedTo } from './handover.mjs'
+import { deletes, when } from './bot-orders.mjs'
 import { askedIn, findSecrets } from './secret-text.mjs'
 import { passage } from './passages.mjs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox } from './toolbox.mjs'
 import { openBridge } from './agent-bridge.mjs'
 
@@ -603,6 +604,262 @@ export function createAgents({
     },
   }
 
+  // The whole team for a bot that runs it: look, switch, set up and delete.
+  // None of this messages a bot.
+  const member = (teammate) => {
+    const wanted = teammate.trim().toLowerCase()
+    const all = roster()
+    const found = all.find((b) => b.id === teammate) ?? all.find((b) => b.name.trim().toLowerCase() === wanted)
+    if (!found) throw expose(`No teammate is called that. Use one of: ${all.map((b) => b.name).join(', ')}.`)
+    return found
+  }
+  // A bot the library keeps apart shows nothing from its chat and takes no work.
+  const apart = (ctx, botId) => botId !== ctx.bot.id && !!(library?.isolated(botId) || library?.isolated(ctx.bot.id))
+  const teamRoutines = () => {
+    const chats = new Map(roster().map((b) => [ownChat(b.id), b]))
+    return routines
+      .list()
+      .filter((r) => chats.has(r.threadId))
+      .map((r) => ({ ...r, bot: chats.get(r.threadId) }))
+  }
+  const oneRoutine = (id) => {
+    const found = teamRoutines().find((r) => r.id === id)
+    if (!found) throw expose('There is no routine with that id. Check team_routines.')
+    return found
+  }
+  const named = (title) => (secretLike(title) ? '(hidden)' : veil(title))
+  const utc = (at) => (at ? new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : null)
+  const carried = (words) => {
+    if (secretLike(words)) throw expose('Leave out keys, passwords and connection settings. Name the Vault key instead.')
+  }
+  const refused = (content, summary) => ({ ok: false, content, summary })
+  const admin = {
+    status(ctx, { teammate }) {
+      const members = teammate ? [member(teammate)] : roster()
+      const content = members.map((b) => {
+        const last = one(
+          `SELECT m.createdAt FROM jobs j JOIN messages m ON m.id=j.messageId
+            WHERE m.botId=? AND m.status='done' ORDER BY m.rowid DESC LIMIT 1`,
+          b.id,
+        )
+        return {
+          name: b.name,
+          roleTitle: b.roleTitle,
+          order: b.order,
+          workingNow: !!one(
+            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.messageId WHERE m.botId=? AND j.state='active'",
+            b.id,
+          ),
+          lastAnswered: utc(last?.createdAt),
+          ...(teammate && { instructions: veil(b.instructions ?? '') }),
+        }
+      })
+      return { ok: true, content, summary: teammate ? `Checked on ${members[0].name}` : 'Checked on the team' }
+    },
+    routines(ctx, { teammate }) {
+      const only = teammate && member(teammate)
+      const list = teamRoutines().filter((r) => !only || r.bot.id === only.id)
+      // Many routines share the room, so none drops off the end of the result.
+      const room = Math.max(100, Math.min(600, Math.floor(30000 / (list.length || 1))))
+      const content = list.map((r) => {
+        const runs = r.history.filter((h) => !h.runId || !one('SELECT 1 FROM recall_exclusions WHERE runId=?', h.runId))
+        const hidden = apart(ctx, r.bot.id)
+        let answer
+        for (const run of hidden ? [] : runs) {
+          const row =
+            run.runId &&
+            one(
+              `SELECT text FROM messages WHERE runId=? AND threadId=? AND botId=? AND status='done' AND text<>''
+                ORDER BY rowid DESC LIMIT 1`,
+              run.runId,
+              r.threadId,
+              r.bot.id,
+            )
+          if (!row) continue
+          answer = { at: utc(run.at), text: veil(row.text).slice(0, room) }
+          break
+        }
+        return {
+          id: r.id,
+          bot: r.bot.name,
+          title: named(r.title),
+          schedule: when(r),
+          on: !r.paused,
+          ...(r.ended && { ended: true }),
+          nextRun: utc(r.nextAt),
+          lastRuns: runs.map((run) => ({ at: utc(run.at), status: run.status })),
+          ...(answer && { lastAnswer: answer }),
+          // Needed to change one without losing its words.
+          ...(only && !hidden && { prompt: veil(r.prompt) }),
+        }
+      })
+      return { ok: true, content, summary: `Read ${list.length} routine${list.length === 1 ? '' : 's'}${only ? ' of ' + only.name : ''}` }
+    },
+    async routineSwitch(ctx, { id, on }) {
+      const r = oneRoutine(id)
+      await act({ type: 'setRoutinePaused', id, revision: r.revision, paused: !on })
+      ctx.reach?.()
+      return {
+        ok: true,
+        content: { id, bot: r.bot.name, title: named(r.title), on, nextRun: utc(oneRoutine(id).nextAt) },
+        summary: `Switched ${on ? 'on' : 'off'} the routine ${named(r.title)} of ${r.bot.name}`,
+      }
+    },
+    async routineSave(ctx, { id, teammate, title, prompt, ...schedule }) {
+      const existing = id && oneRoutine(id)
+      const target = teammate ? member(teammate) : existing?.bot
+      const no = (content) => refused(content, 'Did not save the routine')
+      if (!target) return no('Give the id of your routine, or the teammate it is for.')
+      if (existing && existing.bot.id !== target.id) return no(`That routine belongs to ${existing.bot.name}.`)
+      const own = target.id === ctx.bot.id
+      if (own && !existing) return no('For a new routine of your own, use routine_create.')
+      // The prompt will run in that chat as an order, so it takes his word.
+      // Worded as an offer to message, which is the form a yes opens.
+      if (!own && !ctx.handover?.has(target.id))
+        return no(
+          `He has not told you to give ${target.name} work. Ask him: Want me to tell ${target.name} to …? Name the work and how often.`,
+        )
+      if (apart(ctx, target.id)) return no('That teammate works only with the owner. Tell the owner.')
+      // A key shown as its name stays the key it was.
+      const words = existing && veil(existing.prompt) === prompt ? existing.prompt : prompt
+      const changed = words !== existing?.prompt
+      if (changed) {
+        carried(title + '\n' + words)
+        const wider = [...handedTo(words, roster(), target.id)].find((botId) => !ctx.handover?.has(botId))
+        if (wider) {
+          const { name } = roster().find((b) => b.id === wider)
+          return no(
+            `He has not told you to message ${name}, so a routine cannot either. Leave that out, or ask him: Want me to tell ${name} to …?`,
+          )
+        }
+      } else carried(title)
+      // routine_create can show him a card. This cannot, so it does not go around the switch.
+      if (setting('approvals'))
+        return no('He switched on approval before bots schedule. Tell him what to set in Routines.')
+      const event = await act({
+        type: 'saveRoutine',
+        confirmed: true,
+        ...(existing ? { id, revision: existing.revision } : { requestId: randomUUID() }),
+        threadId: ownChat(target.id),
+        models: target.order,
+        title,
+        prompt: words,
+        ...schedule,
+        timezone: schedule.timezone || existing?.timezone || timezone,
+      })
+      if (changed)
+        write(
+          'INSERT OR REPLACE INTO agent_settings VALUES (?,?)',
+          'routine:' + event.id,
+          JSON.stringify({ prompt: words, bots: [...(ctx.handover ?? [])] }),
+        )
+      ctx.reach?.()
+      const saved = oneRoutine(event.id)
+      return {
+        ok: true,
+        content: { id: saved.id, bot: target.name, schedule: when(saved), on: !saved.paused, nextRun: utc(saved.nextAt) },
+        summary: `${existing ? 'Changed' : 'Set up'} the routine ${named(saved.title)} of ${target.name}`,
+      }
+    },
+    async botCreate(ctx, { name, role_title: roleTitle, instructions = '', order }) {
+      carried([name, roleTitle, instructions].join('\n'))
+      await act({
+        type: 'createBot',
+        name,
+        instructions,
+        order: order ?? roster().find((b) => b.id === ctx.bot.id).order,
+        ...(roleTitle && { roleTitle, roleShared: true }),
+      })
+      ctx.reach?.()
+      return { ok: true, content: `Created ${name.trim()}.`, summary: `Created the bot ${name.trim()}` }
+    },
+    async botUpdate(ctx, { teammate, name, role_title: roleTitle, instructions, order, reports_to: reportsTo }) {
+      const bot = member(teammate)
+      const profile = [name, roleTitle, instructions, order].some((value) => value !== undefined)
+      if (!profile && reportsTo === undefined) return refused('Say what to change.', `Changed nothing about ${bot.name}`)
+      // Looked up first, so a wrong name changes nothing at all.
+      const manager =
+        reportsTo === undefined ? undefined : reportsTo.trim().toLowerCase() === 'none' ? null : member(reportsTo).id
+      carried([name, roleTitle, instructions].join('\n'))
+      const notes = []
+      if (profile) {
+        const title = one('SELECT title FROM bot_roles WHERE botId=?', bot.id)?.title ?? ''
+        const shared = !!one('SELECT 1 FROM shared_bot_roles JOIN bot_roles USING(botId,title) WHERE botId=?', bot.id)
+        // The whole profile is saved at once, so what he left out keeps its value.
+        await act({
+          type: 'updateBot',
+          botId: bot.id,
+          name: name ?? bot.name,
+          instructions: instructions ?? bot.instructions ?? '',
+          order: order ?? bot.order,
+          expectedProfile: {
+            id: bot.id,
+            name: bot.name,
+            roleTitle: title,
+            roleShared: shared,
+            order: bot.order,
+            instructionsHash: createHash('sha256').update(JSON.stringify(bot.instructions ?? '')).digest('hex'),
+          },
+          // A title he kept to himself stays that way.
+          ...(roleTitle !== undefined && {
+            roleTitle,
+            expectedRoleTitle: title,
+            roleShared: (!title || shared) && !!roleTitle.trim(),
+          }),
+        })
+        ctx.reach?.()
+        // A routine pauses itself when its bot gains a model it was not saved with.
+        const stale = order
+          ? many('SELECT title,allowed FROM routines WHERE threadId=? AND paused=0', ownChat(bot.id))
+              .filter((r) => order.some((model) => !JSON.parse(r.allowed).includes(model)))
+              .map((r) => named(r.title))
+          : []
+        if (stale.length)
+          notes.push(`These routines will pause at their next run until saved again with the new models: ${stale.join(', ')}.`)
+      }
+      if (manager !== undefined) {
+        const current = one('SELECT managerId FROM bot_reporting WHERE botId=?', bot.id)?.managerId ?? null
+        try {
+          if (manager !== current)
+            await act({ type: 'setReportingLine', botId: bot.id, reportsTo: manager, expected: current })
+          ctx.reach?.()
+        } catch (error) {
+          if (!profile || !error.expose) throw error
+          return refused(
+            [`The profile was saved. The reporting line was not changed: ${error.message}`, ...notes].join(' '),
+            `Changed ${name ?? bot.name}, but not whom it reports to`,
+          )
+        }
+      }
+      return {
+        ok: true,
+        content: [`Saved ${name ?? bot.name}.`, ...notes].join(' '),
+        summary: `Changed the bot ${name ?? bot.name}`,
+      }
+    },
+    async botDelete(ctx, { teammate }) {
+      const bot = member(teammate)
+      if (bot.id === ctx.bot.id)
+        return refused('You cannot delete yourself. Another bot can, or he can in Bot settings.', 'Tried to delete itself')
+      // Only his own message of this turn: not a helper, not a routine run.
+      // After a tap the message is the line RGOS wrote, which orders nothing.
+      const ordered =
+        !ctx.job.parent && !routineRun(ctx.job) && deletes(ctx.job.task, roster().map((b) => b.name)).has(bot.name)
+      if (!ordered)
+        return refused(
+          `He has not told you to delete ${bot.name} in this message. He can send: Delete ${bot.name}`,
+          `Did not delete ${bot.name}`,
+        )
+      await act({ type: 'deleteBot', botId: bot.id, name: bot.name, confirmed: true })
+      ctx.reach?.()
+      return {
+        ok: true,
+        content: `Deleted ${bot.name}. Its chat left the list and its routines stopped.`,
+        summary: `Deleted the bot ${bot.name}`,
+      }
+    },
+  }
+
   const toolbox = createToolbox({
     say,
     computer,
@@ -610,6 +867,7 @@ export function createAgents({
     library,
     work,
     routines: routines && schedules,
+    admin,
     integrations,
     postiz,
     vault,

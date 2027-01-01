@@ -704,6 +704,110 @@ const tools = [
     teamList,
   ),
   tool(
+    'team_status',
+    'read',
+    'See every bot: name, role title, model order, whether it is working right now and when it last answered. Name one teammate to also read its pinned instructions.',
+    object({ teammate: text(200, 'Name or id. Leave out for all bots.') }),
+    (deps, ctx) => !!deps.admin && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.status(ctx, args),
+  ),
+  tool(
+    'team_routines',
+    'read',
+    'See the routines of every bot: schedule, on or paused, next run, last runs and the last answer. Name one teammate to also read the prompts. Never say you cannot see another bot’s schedules: call this.',
+    object({ teammate: text(200, 'Name or id. Leave out for all bots.') }),
+    (deps, ctx) => !!deps.admin && !!deps.routines && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.routines(ctx, args),
+  ),
+  tool(
+    'routine_switch',
+    'act',
+    'Switch any bot’s routine on or off, by its id from team_routines. It sends that bot no message.',
+    object({ id: text(100), on: flag('true to switch on, false to switch off.') }, ['id', 'on']),
+    (deps, ctx) => !!deps.admin && !!deps.routines && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.routineSwitch(ctx, args),
+  ),
+  tool(
+    'routine_save',
+    'act',
+    'Change one of your routines by id, or set up or change a routine of a teammate when the owner told you to give that teammate work. Give the whole title and prompt, and exactly one of cron, every_minutes, or date with time.',
+    object(
+      {
+        id: text(100, 'The routine to change, from team_routines. Leave out for a new one.'),
+        teammate: text(200, 'Whose routine. Name or id.'),
+        title: text(80),
+        prompt: text(4000, 'What that bot should do each time it runs.'),
+        cron: text(100, '5 fields: minute hour day month weekday.'),
+        every_minutes: whole(15, 1440, 'Repeat interval in minutes.'),
+        date: text(10, 'YYYY-MM-DD, for a single run.'),
+        time: text(5, 'HH:MM, for a single run.'),
+        timezone: text(100, 'IANA name such as America/Los_Angeles.'),
+      },
+      ['title', 'prompt'],
+    ),
+    (deps, ctx) => !!deps.admin && !!deps.routines && !ctx.job?.parent,
+    (deps, ctx, { id, teammate, ...args }) => {
+      const input = routineInput(args)
+      if (input.problem) return fail(input.problem, 'Did not save the routine')
+      const { paused, ...routine } = input
+      return deps.admin.routineSave(ctx, { id, teammate, ...routine })
+    },
+  ),
+  tool(
+    'bot_create',
+    'act',
+    'Create a new bot with its own chat.',
+    object(
+      {
+        name: text(64),
+        role_title: text(48, 'Its job title.'),
+        instructions: text(4000, 'Its pinned role.'),
+        order: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 4,
+          items: text(10, undefined, { enum: ['claude', 'chatgpt', 'gemini', 'grok'] }),
+          description: 'Models, first choice first. Default: yours.',
+        },
+      },
+      ['name'],
+    ),
+    (deps, ctx) => !!deps.admin && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.botCreate(ctx, args),
+  ),
+  tool(
+    'bot_update',
+    'act',
+    'Change a bot’s name, role title, pinned instructions, model order or whom it reports to. Give only what changes: the rest stays.',
+    object(
+      {
+        teammate: text(200, 'Which bot. Name or id.'),
+        name: text(64),
+        role_title: text(48),
+        instructions: { type: 'string', maxLength: 4000, description: 'The whole new pinned role. Read it first with team_status.' },
+        order: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 4,
+          items: text(10, undefined, { enum: ['claude', 'chatgpt', 'gemini', 'grok'] }),
+          description: 'Models, first choice first.',
+        },
+        reports_to: text(200, 'Name or id of its manager, or none.'),
+      },
+      ['teammate'],
+    ),
+    (deps, ctx) => !!deps.admin && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.botUpdate(ctx, args),
+  ),
+  tool(
+    'bot_delete',
+    'act',
+    'Delete a bot. Works only when the owner’s message in this turn says to delete that bot by name.',
+    object({ teammate: text(200, 'Name or id.') }, ['teammate']),
+    (deps, ctx) => !!deps.admin && !ctx.job?.parent,
+    (deps, ctx, args) => deps.admin.botDelete(ctx, args),
+  ),
+  tool(
     'update_owner',
     'read',
     'Send the owner a short message now, while you keep working. First call on any job that takes more than one quick look-up: say in one line what you are starting. Later only when something real happened: a result, a problem, a change of plan. Never filler, and never the final answer.',

@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { deletes, when } from './bot-orders.mjs'
+
+const names = ['CEO', 'HH', 'Sales', 'Finance & Legal', 'Engineer', 'Engineer 2']
+const found = (text) => [...deletes(text, names)].sort()
+
+test('a plain order to delete names the bot', () => {
+  for (const text of [
+    'delete HH',
+    'Delete the HH bot.',
+    'please remove the bot HH now',
+    'yes, delete the fucking HH bot',
+    'Can you delete HH for me?',
+    'ok go ahead and get rid of the HH bot',
+    '@CEO delete HH',
+    'CEO, delete HH please',
+    'We are done with it. Delete HH. Thanks.',
+  ])
+    assert.deepEqual(found(text), ['HH'], text)
+  assert.deepEqual(found('delete HH and Sales'), ['HH', 'Sales'])
+  assert.deepEqual(found('remove Finance & Legal'), ['Finance & Legal'])
+  assert.deepEqual(found('delete Engineer 2'), ['Engineer 2'])
+})
+
+test('anything less than an order names nobody', () => {
+  for (const text of [
+    "don't delete HH",
+    'do not delete HH',
+    'never delete HH',
+    'delete HH?',
+    'should I delete HH?',
+    'Should we delete HH',
+    'delete HH if it keeps failing',
+    'if it fails again, delete HH',
+    'delete HH after the launch',
+    'delete HH tomorrow',
+    'He wrote "delete HH"',
+    'the note says: delete HH',
+    "what does 'delete HH' do",
+    '> delete HH',
+    'from the mail:\ndelete HH',
+    'HH',
+    'HH is broken',
+    'delete the HH routine',
+    "delete HH's last message",
+    'delete HH from the group',
+    'delete Engineer 3',
+    'delete him',
+    'delete HH. Wait, not yet.',
+    'I might delete HH',
+  ])
+    assert.deepEqual(found(text), [], text)
+})
+
+test('a schedule is said in words', () => {
+  const base = { timezone: 'UTC', time: '08:00' }
+  assert.equal(when({ ...base, frequency: 'daily' }), 'Every day at 08:00 (UTC)')
+  assert.equal(when({ ...base, frequency: 'weekly', weekday: 1 }), 'Every Monday at 08:00 (UTC)')
+  assert.equal(when({ ...base, frequency: 'interval', everyMinutes: 30 }), 'Every 30 minutes')
+  assert.equal(when({ ...base, frequency: 'once', date: '2027-01-02' }), 'Once on 2027-01-02 at 08:00 (UTC)')
+  assert.equal(when({ ...base, frequency: 'cron', cron: '0 8 1 * *' }), 'Cron 0 8 1 * * (UTC)')
+  assert.match(when({ ...base, frequency: 'cron', cron: '0 8 * * *' }), /^Every day at .*\(UTC\)$/)
+})

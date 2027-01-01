@@ -28,6 +28,12 @@ Ordinary direct, group, teammate and timed routine turns qualify. These stay tex
 | `knowledge_search` | read | A reference library is set up. Direct chats only, not helpers. The library's own reader and model rules still apply |
 | `chat_search` | read | Not helpers |
 | `team_list` | read | Always |
+| `team_status` | read | Not helpers. Every bot, and one bot's pinned instructions |
+| `team_routines` | read | Not helpers. Every bot's routines with their last runs and answer |
+| `routine_switch` | act | Not helpers. Any bot's routine on or off |
+| `routine_save` | act | Not helpers. Own routines by id. A teammate’s only when the owner’s words allow messaging it. Refused while the approvals switch is on |
+| `bot_create`, `bot_update` | act | Not helpers. An update keeps what it leaves out |
+| `bot_delete` | act | Not helpers. Only when the owner's message of this turn orders deleting that bot by name (`bot-orders.mjs`). Never itself |
 | `update_owner` | read | Only while the owner waits: not helpers, not routines |
 | `chat_read` | read | The owner's chat with any teammate |
 | `secret_save` | act | Adds a key under a new name, never replaces one |

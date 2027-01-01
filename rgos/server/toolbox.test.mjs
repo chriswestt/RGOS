@@ -6,6 +6,16 @@ import { createToolbox } from './toolbox.mjs'
 const secret = 'sk-TOPSECRET1234567890'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
+const admin = {
+  status: 'Checked on the team',
+  routines: 'Read 1 routine',
+  routineSwitch: 'Switched on the routine Brief of Rachel',
+  routineSave: 'Set up the routine Brief of Rachel',
+  botCreate: 'Created the bot Nia',
+  botUpdate: 'Changed the bot Rachel',
+  botDelete: 'Deleted the bot Rachel',
+}
+
 function fakes(over = {}) {
   const calls = []
   const rec = (name, reply) => (...args) => {
@@ -62,6 +72,9 @@ function fakes(over = {}) {
     },
     browse: rec('browse', async () => JSON.stringify({ url: 'https://example.com/', excerpt: 'hi' })),
     approvals: { request: rec('approval', async () => ({ id: 'a1' })) },
+    admin: Object.fromEntries(
+      Object.entries(admin).map(([name, summary]) => [name, rec('admin.' + name, async () => ({ ok: true, content: {}, summary }))]),
+    ),
     attachments: { open: rec('open', { path: '/x', name: 'x.png', type: 'image/png' }) },
     ...over,
   }
@@ -99,6 +112,13 @@ const happy = [
   ['knowledge_search', { query: 'voice guide' }, 'Searched the knowledge base for “voice guide”', 'read'],
   ['chat_search', { query: 'budget' }, 'Searched earlier chat for “budget”', 'read'],
   ['team_list', {}, 'Looked up 2 teammates', 'read'],
+  ['team_status', {}, admin.status, 'read'],
+  ['team_routines', {}, admin.routines, 'read'],
+  ['routine_switch', { id: 'r1', on: true }, admin.routineSwitch, 'act'],
+  ['routine_save', { teammate: 'Rachel', title: 'Brief', prompt: secret, cron: '0 8 * * 1' }, admin.routineSave, 'act'],
+  ['bot_create', { name: 'Nia' }, admin.botCreate, 'act'],
+  ['bot_update', { teammate: 'Rachel', instructions: secret }, admin.botUpdate, 'act'],
+  ['bot_delete', { teammate: 'Rachel' }, admin.botDelete, 'act'],
   ['ask_teammate', { teammate: 'rachel', request: secret }, 'Asked Rachel', 'act'],
   ['tasks_list', {}, 'Read 1 team task', 'read'],
   ['task_create', { project: 'P', title: 'Ship it' }, 'Claimed the task “Ship it”', 'act'],
@@ -604,4 +624,18 @@ test('chat read finds a group by title and passes the page on', async () => {
   assert.deepEqual(asked, [['b1', { limit: 100, contains: undefined, before: 'x #9', group: 'g1' }]])
   assert.match((await call('chat_read', { chat: 'Lunch' })).content, /Use one of: Launch Room/)
   assert.match((await call('chat_read', { limit: 101 })).content, /from 1 to 100/)
+})
+
+test('the team tools are closed to a helper, and routine_save checks the schedule', async () => {
+  const { box, of, call } = setup()
+  const helper = box.list(context({ job: { id: 'j', parent: 'p' } })).map((t) => t.name)
+  for (const name of ['team_status', 'team_routines', 'routine_switch', 'routine_save', 'bot_create', 'bot_update', 'bot_delete'])
+    assert(!helper.includes(name), name)
+  const wrong = await call('routine_save', { teammate: 'Rachel', title: 'A', prompt: 'B' })
+  assert.equal(wrong.ok, false)
+  assert.match(wrong.content, /exactly one of cron/)
+  await call('routine_save', { teammate: 'Rachel', title: ' A ', prompt: 'B', every_minutes: 30 })
+  assert.deepEqual(of('admin.routineSave').map(([, input]) => input), [
+    { id: undefined, teammate: 'Rachel', title: 'A', prompt: 'B', frequency: 'interval', everyMinutes: 30 },
+  ])
 })

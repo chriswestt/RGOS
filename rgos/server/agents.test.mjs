@@ -1746,3 +1746,176 @@ test('a teammate cannot ask for the Mac, and without a linked Mac there is nothi
   await alone.ask('Open Notes.')
   assert(!alone.calls[0].tools.mcp.tools.includes('mac_request'))
 })
+
+// A CEO chat with two teammates. The steps of one turn, with what each said.
+async function office(t, options) {
+  const f = await team(t, { botComputer: computer(), ...options })
+  f.bea = await f.bot('Bea')
+  f.hh = await f.bot('HH')
+  f.turn = async (text, steps) => {
+    const said = []
+    f.play = async ({ run }) =>
+      run(async (call) => {
+        for (const [name, args] of steps) said.push(await call(name, args))
+        return 'Done.'
+      })
+    said.runId = await f.ask(text)
+    return said
+  }
+  f.routine = async (botId, threadId, title, prompt = 'Report the numbers.') => {
+    const order = (await f.runtime.snapshot()).bots.find((b) => b.id === botId).order
+    return f.runtime.action({
+      type: 'saveRoutine',
+      confirmed: true,
+      requestId: randomUUID(),
+      threadId,
+      models: order,
+      title,
+      prompt,
+      frequency: 'daily',
+      time: '08:00',
+      timezone: 'UTC',
+    })
+  }
+  // Runs what is due, and waits for the turns to end.
+  f.due = async () => {
+    await f.runtime.tick((payload) => f.runtime.action(payload))
+    await settle(30)
+    for (let i = 0; i < 500 && (await f.messages()).some((m) => m.status === 'working'); i++) await settle()
+  }
+  f.named = async (name) => (await f.runtime.snapshot()).bots.find((b) => b.name === name)
+  return f
+}
+
+const routines0 = (said) => JSON.parse(said[2].text)
+
+test('the CEO sees every bot and its routines, and switches one without messaging it', async (t) => {
+  let later = 0
+  const vault = safe()
+  const f = await office(t, { vault, routineOptions: { now: () => Date.now() + later } })
+  const { id } = await f.routine(f.bea.botId, f.bea.threadId, 'Lead check')
+  await f.routine(f.hh.botId, f.hh.threadId, 'Inbox')
+  await f.routine(f.botId, f.threadId, 'Morning')
+  f.play = async () => 'Three leads. The key is ' + 'k'.repeat(12) + '. ' + 'x'.repeat(900)
+  const first = (await f.runtime.snapshot()).routines.find((r) => r.id === id)
+  later = first.nextAt + 1000 - Date.now()
+  await f.due()
+  vault.rows.LEADS_API_KEY = 'k'.repeat(12)
+  const said = await f.turn('What is everyone running? Switch off the lead check.', [
+    ['team_status', {}],
+    ['team_status', { teammate: 'Bea' }],
+    ['team_routines', {}],
+    ['team_routines', { teammate: 'Bea' }],
+    ['routine_switch', { id, on: false }],
+  ])
+  assert(said.every((s) => s.ok), JSON.stringify(said))
+  const all = JSON.parse(said[0].text)
+  assert.deepEqual(all.map((b) => b.name).sort(), ['Alex', 'Bea', 'HH'])
+  assert.equal(all.find((b) => b.name === 'Alex').workingNow, true)
+  assert.equal(all[0].instructions, undefined)
+  assert.match(routines0(said)[0].lastAnswer.text, /\[LEADS_API_KEY saved in Vault\]/)
+  assert.equal(routines0(said)[0].lastAnswer.text.length, 600)
+  assert.equal(routines0(said)[0].lastRuns[0].status, 'done')
+  assert.equal(JSON.parse(said[1].text)[0].instructions, 'Help the owner.')
+  const routines = JSON.parse(said[2].text)
+  assert.deepEqual(routines.map((r) => [r.bot, r.title, r.on]), [['Bea', 'Lead check', true], ['HH', 'Inbox', true], ['Alex', 'Morning', true]])
+  assert.equal(routines[0].schedule, 'Every day at 08:00 (UTC)')
+  assert.equal(routines[0].prompt, undefined)
+  assert.equal(JSON.parse(said[3].text)[0].prompt, 'Report the numbers.')
+  assert.doesNotMatch(said[2].text, /kkkkkkkkkkkk/)
+  const now = (await f.runtime.snapshot()).routines.find((r) => r.id === id)
+  assert.equal(now.paused, true)
+  const messages = await f.messages(said.runId)
+  assert(messages.every((m) => m.threadId === f.threadId))
+  assert.equal(messages.find((m) => m.botId).actions.at(-1).summary, 'Switched off the routine Lead check of Bea')
+})
+
+test('a teammate gets a routine only when the owner said to give it work', async (t) => {
+  const f = await office(t)
+  const save = { teammate: 'Bea', title: 'Leads', prompt: 'Check the leads.', cron: '0 7 * * *', timezone: 'UTC' }
+  const [refused] = await f.turn('Sort out the leads.', [['routine_save', save]])
+  assert.equal(refused.ok, false)
+  assert.match(refused.text, /He has not told you to give Bea work\. Ask him: Want me to tell Bea to/)
+  assert.deepEqual((await f.runtime.snapshot()).routines, [])
+  const [made, wider] = await f.turn('Have Bea check the leads every morning.', [
+    ['routine_save', save],
+    ['routine_save', { ...save, title: 'More', prompt: 'Tell HH to call them.' }],
+  ])
+  assert.equal(made.ok, true, made.text)
+  assert.equal(wider.ok, false)
+  assert.match(wider.text, /so a routine cannot either/)
+  const [routine] = (await f.runtime.snapshot()).routines
+  assert.equal(routine.threadId, f.bea.threadId)
+  assert.deepEqual((await f.messages()).filter((m) => m.threadId === f.bea.threadId), [])
+  // Its own routine changes by id, with no word about anyone.
+  const own = await f.routine(f.botId, f.threadId, 'Morning')
+  const [changed, theirs] = await f.turn('Move it to nine.', [
+    ['routine_save', { id: own.id, title: 'Morning', prompt: 'Report the numbers.', cron: '0 9 * * *' }],
+    ['routine_save', { id: routine.id, title: 'Leads', prompt: 'Check the leads.', cron: '0 9 * * *' }],
+  ])
+  assert.equal(changed.ok, true, changed.text)
+  assert.equal(theirs.ok, false)
+  const after = (await f.runtime.snapshot()).routines
+  assert.deepEqual(after.map((r) => [r.title, r.cron]), [['Leads', '0 7 * * *'], ['Morning', '0 9 * * *']])
+})
+
+test('a bot creates a bot and changes only what it names', async (t) => {
+  const f = await office(t)
+  const [made] = await f.turn('We need a designer.', [['bot_create', { name: 'Nia', role_title: 'Designer', instructions: 'Draw.' }]])
+  assert.equal(made.ok, true, made.text)
+  const nia = await f.named('Nia')
+  assert.deepEqual([nia.order, nia.roleTitle, nia.roleShared], [['claude', 'chatgpt'], 'Designer', true])
+  const said = await f.turn('Tidy up Nia.', [
+    ['bot_update', { teammate: 'Nia', order: ['chatgpt'] }],
+    ['bot_update', { teammate: 'Nia', reports_to: 'Bea' }],
+    ['bot_update', { teammate: 'Nia', name: 'Nadia' }],
+    ['bot_update', { teammate: 'Bea', reports_to: 'Nadia' }],
+  ])
+  assert.deepEqual(said.map((s) => s.ok), [true, true, true, false], JSON.stringify(said))
+  const after = await f.named('Nadia')
+  assert.deepEqual([after.instructions, after.order, after.roleTitle, after.roleShared], ['Draw.', ['chatgpt'], 'Designer', true])
+  assert.equal(after.reportsTo, f.bea.botId)
+  assert.deepEqual((await f.messages()).filter((m) => m.threadId !== f.threadId), [])
+})
+
+test('a bot is deleted only on the owner’s own order by name', async (t) => {
+  let later = 0
+  const f = await office(t, { routineOptions: { now: () => Date.now() + later } })
+  const remove = (teammate) => [['bot_delete', { teammate }]]
+  for (const text of ['Clean up the team.', 'Please do not delete HH now.', 'He wrote "delete HH" to me.', 'Delete HH if it fails again, ok?']) {
+    const [said] = await f.turn(text, remove('HH'))
+    assert.equal(said.ok, false, text)
+    assert.match(said.text, /He has not told you to delete HH in this message/)
+  }
+  const [self] = await f.turn('Please delete Alex now, and thanks.', remove('Alex'))
+  assert.equal(self.ok, false)
+  assert.match(self.text, /cannot delete yourself/)
+  // A routine's saved words are not his message of this turn.
+  await f.routine(f.botId, f.threadId, 'Purge', 'Yes, delete HH now.')
+  let scheduled
+  f.play = async ({ run }) => run(async (call) => ((scheduled = await call('bot_delete', { teammate: 'HH' })), 'Done.'))
+  const [due] = (await f.runtime.snapshot()).routines
+  later = due.nextAt + 1000 - Date.now()
+  await f.due()
+  assert.equal(scheduled.ok, false)
+  assert(await f.named('HH'))
+  const [gone, other] = await f.turn('Yes, delete the HH bot.', [...remove('HH'), ...remove('Bea')])
+  assert.equal(gone.ok, true, gone.text)
+  assert.equal(other.ok, false)
+  assert.equal(await f.named('HH'), undefined)
+  assert(await f.named('Bea'))
+})
+
+test('a run taken out of recall is left out of team_routines', async (t) => {
+  let later = 0
+  const f = await office(t, { routineOptions: { now: () => Date.now() + later } })
+  await f.routine(f.bea.botId, f.bea.threadId, 'Lead check')
+  f.play = async () => 'Private numbers.'
+  later = (await f.runtime.snapshot()).routines[0].nextAt + 1000 - Date.now()
+  await f.due()
+  const { runId } = (await f.runtime.snapshot()).routines[0].history[0]
+  await f.runtime.action({ type: 'setRecall', runId, excluded: true })
+  const [said] = await f.turn('What does Bea run?', [['team_routines', { teammate: 'Bea' }]])
+  const [routine] = JSON.parse(said.text)
+  assert.deepEqual([routine.lastRuns, routine.lastAnswer], [[], undefined])
+})
