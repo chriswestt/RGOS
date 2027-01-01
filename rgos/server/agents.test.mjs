@@ -1248,12 +1248,37 @@ test('work that already happened is never retried, and the next turn is told abo
     throw Object.assign(Error(), { code: 'transient' })
   }
   const runId = await f.send('Email the list.')
-  await f.finished(runId, 'error')
+  // It starts again by itself twice, each time told what is done, then asks him.
+  await f.finished(runId, 'paused')
+  assert.equal(f.calls.length, 3)
+  assert.doesNotMatch(f.calls[0].prompt, /broke off/)
+  for (const { prompt } of f.calls.slice(1)) {
+    assert.match(prompt, /This turn broke off partway and is starting again in a new session/)
+    assert.match(prompt, /Steps that changed something and are done: \["Ran a script in the workspace"/)
+    assert.match(prompt, /Never do one of those a second time/)
+  }
   const reply = (await f.messages(runId)).find((m) => m.botId)
-  assert.equal(reply.status, 'error')
-  assert.match(reply.text, /I got partway and then hit a problem/)
-  assert.equal(reply.actions.length, 1)
-  await assert.rejects(f.runtime.action({ type: 'resume', runId }), /not available/)
+  assert.equal(reply.status, 'paused')
+  assert.equal(reply.text, 'I got partway and then hit a problem. What I did is listed below. Choose Resume to carry on.')
+  assert.deepEqual(reply.actions.map((a) => a.tool), ['computer_run', 'carry_on', 'computer_run', 'carry_on', 'computer_run'])
+  assert.equal((await f.messages(runId)).filter((m) => !m.botId).length, 1)
+  // Resume carries on in the same reply, with the same list.
+  f.play = async () => 'All sent.'
+  await f.runtime.action({ type: 'resume', runId })
+  await f.finished(runId)
+  assert.match(f.calls.at(-1).prompt, /This turn broke off partway and is starting again in a new session/)
+  const done = (await f.messages(runId)).filter((m) => m.botId)
+  assert.equal(done.length, 1)
+  assert.equal(done[0].id, reply.id)
+  assert.equal(done[0].text, 'All sent.')
+  // A new message after a break is told too.
+  f.play = async ({ run }) => {
+    await run((call) => call('computer_run', { command: 'send-more' }))
+    throw Object.assign(Error(), { code: 'quota' })
+  }
+  const limited = await f.send('Email the second list.')
+  await f.finished(limited, 'paused')
+  assert.match((await f.messages(limited)).find((m) => m.botId).text, /^Usage limit reached partway through\. What I did is listed below\. Choose Resume to carry on\.$/)
   f.play = async () => 'All sent.'
   await f.ask('Carry on.')
   assert.match(f.calls.at(-1).prompt, /Your previous turn in this chat broke off before it finished, after starting or doing this: \["Ran a script in the workspace"\]/)
@@ -1262,8 +1287,10 @@ test('work that already happened is never retried, and the next turn is told abo
     await run((call) => call('file_read', { path: 'knowledge/INDEX.md' }))
     throw Object.assign(Error(), { code: 'transient' })
   }
+  const before = f.calls.length
   const paused = await f.send('Try again.')
   await f.finished(paused, 'paused')
+  assert.equal(f.calls.length, before + 3)
 })
 
 test('Stop ends a turn in the middle of a tool call', async (t) => {
@@ -1463,12 +1490,11 @@ test('a step that never reported back still shows after a restart, and the turn 
   const again = fixture(t, { path: join(directory, 'chat.sqlite'), botComputer: computer() })
   const messages = await again.messages(runId)
   const lead = messages.find((m) => m.botId === f.botId && !m.text.startsWith('@'))
-  // It had begun to change something, so it is not offered for Resume.
-  assert.equal(lead.status, 'error')
-  assert.match(lead.text, /I was interrupted partway/)
+  // It had begun to change something, and says so. Resume carries on from the list.
+  assert.equal(lead.status, 'paused')
+  assert.equal(lead.text, 'I was interrupted partway. What I did is listed below. Choose Resume to carry on.')
   assert.deepEqual(lead.actions.at(-1), { tool: 'computer_run', kind: 'act', summary: 'Started computer_run, not confirmed', ok: false })
-  assert.equal(again.runtime.taskDetails(runId).status, 'error')
-  await assert.rejects(again.runtime.action({ type: 'resume', runId }), /not available/)
+  assert.equal(again.runtime.taskDetails(runId).status, 'paused')
   // The teammate's unfinished turn ended with the asker.
   const helper = messages.find((m) => m.botId !== f.botId && m.botId)
   assert.equal(helper.status, 'error')
@@ -1492,7 +1518,7 @@ test('Stop while a turn is still starting leaves nothing open', async (t) => {
 })
 
 test('a teammate still working stops when the bot that asked fails', async (t) => {
-  const f = await team(t)
+  const f = await team(t, { carryOn: 0 })
   const bea = await f.bot('Bea')
   let helperStopped = false
   f.play = async ({ prompt, run, signal }) => {
@@ -1511,7 +1537,7 @@ test('a teammate still working stops when the bot that asked fails', async (t) =
     throw Object.assign(Error(), { code: 'transient' })
   }
   const runId = await f.send('Have Bea publish the post.')
-  await f.finished(runId, 'error')
+  await f.finished(runId, 'paused')
   for (let i = 0; i < 300 && !helperStopped; i++) await settle()
   assert.equal(helperStopped, true)
   const helper = (await f.messages(runId)).find((m) => m.botId === bea.botId)

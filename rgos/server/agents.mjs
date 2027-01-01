@@ -127,16 +127,12 @@ export function createAgents({
       requestId TEXT PRIMARY KEY, botId TEXT NOT NULL, keys TEXT NOT NULL, summary TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     UPDATE agent_approvals SET status='unknown' WHERE status='running';
-    -- After a restart, a turn that had begun to change something is not offered for Resume.
-    -- The owner sees what it did and decides whether to send it again.
-    UPDATE messages SET status='error', text='I was interrupted partway. What I did is listed below. Send it again to carry on.'
-      WHERE status='paused' AND id IN (SELECT messageId FROM jobs WHERE state='paused')
-      AND id IN (SELECT messageId FROM agent_actions WHERE kind='act');
-    UPDATE jobs SET state='error' WHERE state='paused'
-      AND messageId IN (SELECT messageId FROM agent_actions WHERE kind='act');
-    UPDATE runs SET status='error' WHERE status='paused'
-      AND EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='error')
-      AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.runId=runs.id AND jobs.state='paused')`)
+    -- After a restart, a turn that had begun to change something says so. The owner sees
+    -- what it did, and Resume carries on from that list in the same reply.
+    UPDATE messages SET text='I was interrupted partway. What I did is listed below. Choose Resume to carry on.'
+      WHERE status='paused' AND text='Interrupted. Resume to continue.'
+      AND id IN (SELECT messageId FROM jobs WHERE state='paused')
+      AND id IN (SELECT messageId FROM agent_actions WHERE kind='act')`)
   const one = (sql, ...args) => db.prepare(sql).get(...args)
   const many = (sql, ...args) => db.prepare(sql).all(...args)
   const write = (sql, ...args) => db.prepare(sql).run(...args)
@@ -1817,6 +1813,12 @@ export function createAgents({
   return {
     autonomy,
     handover,
+    // True once a turn has used a tool, not counting its own updates.
+    stepped,
+    // The turn broke off and starts again by itself. The list of steps says so.
+    carried(job) {
+      if (stepped(job)) record(job, { tool: 'carry_on', kind: 'read', summary: 'Picked up where it broke off', ok: true })
+    },
     // Which clients may run this turn with tools, or nothing for a text turn.
     eligible(job, order, answerOnly) {
       if (
@@ -2123,6 +2125,16 @@ export function createAgents({
             (row) => row.summary,
           )
         const again = steps(job.messageId)
+        // An earlier try of this same reply that broke off. Its session is gone, so what it
+        // told the owner and how far it got goes in writing.
+        const told = many("SELECT summary FROM agent_actions WHERE messageId=? AND tool='update' ORDER BY seq", job.messageId)
+          .map((row) => clip(veil(row.summary), 400))
+        const taken = one("SELECT count(*) AS n FROM agent_actions WHERE messageId=? AND tool NOT IN ('update','carry_on')", job.messageId).n
+        // A step that changed something is done, failed, or started with no word on how it ended.
+        const acts = (ok) =>
+          many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' AND ok=? ORDER BY seq", job.messageId, ok)
+            .map((row) => row.summary)
+            .slice(ok === 1 ? -40 : -10)
         const last =
           !job.parent &&
           one(
@@ -2243,11 +2255,29 @@ export function createAgents({
                 ' If the page is gone, that is expected.'
               : '',
             ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
-            again.length
-              ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +
-                JSON.stringify(again.slice(-40)) +
-                '. Do not do any of it a second time. Check what is already in place and carry on from there.'
-              : '',
+            back
+              ? again.length
+                ? 'This turn was interrupted and is starting again. Before it broke off you had already started or done this: ' +
+                  JSON.stringify(again.slice(-40)) +
+                  '. Do not do any of it a second time. Check what is already in place and carry on from there.'
+                : ''
+              : taken || told.length
+                ? 'This turn broke off partway and is starting again in a new session, so you remember none of it. You had taken ' +
+                  taken +
+                  (taken === 1 ? ' step.' : ' steps.') +
+                  (told.length
+                    ? ' Your updates to the owner so far, which he has read: ' + JSON.stringify(told.slice(-12)) + '. Do not repeat them, and do not send another opening line.'
+                    : '') +
+                  (acts(1).length
+                    ? ' Steps that changed something and are done: ' + JSON.stringify(acts(1)) + '. Never do one of those a second time.'
+                    : '') +
+                  (acts(-1).length
+                    ? ' Started, with no word on how it ended: ' + JSON.stringify(acts(-1)) + '. Find out whether each one happened before you do it again.'
+                    : '') +
+                  (acts(0).length ? ' Tried and failed, so not done: ' + JSON.stringify(acts(0)) + '.' : '') +
+                  (computer ? ' The files and notes you made are still on your computer.' : '') +
+                  ' Check what is already in place, carry on from where you stopped and finish the request.'
+                : '',
             before.length
               ? halted
                 ? 'The owner stopped your previous turn in this chat himself, after you had started or done this: ' +
@@ -2308,8 +2338,10 @@ export function createAgents({
     // A card belongs to one try at a reply. Any new try starts without it.
     reset(messageId) {
       write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", messageId)
-      // A bot sent back for a second try keeps the files it already sent.
-      if (!second(messageId)) attachments?.drop?.(messageId)
+      // A bot sent back for a second try keeps the files it already sent. So does one that
+      // carries on after a break: it is told what it had done and does not send them again.
+      if (!second(messageId) && !one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", messageId))
+        attachments?.drop?.(messageId)
     },
     // Called after any job ends, so a waiting bot hears from its teammate.
     settled(jobId) {

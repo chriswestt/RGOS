@@ -180,6 +180,8 @@ export function createRuntime({
   vault,
   agentTurns = false,
   agentSlots,
+  // How often a turn with tools that broke off starts again by itself before it asks him.
+  carryOn = 2,
   // Lets a test stand beside a running turn.
   makeAgents = createAgents,
 }) {
@@ -189,6 +191,8 @@ export function createRuntime({
   const many = (sql, ...args) => db.prepare(sql).all(...args)
   const write = (sql, ...args) => db.prepare(sql).run(...args)
   const active = new Map()
+  // Jobs that started again by themselves, and how often. A tap on Resume starts the count anew.
+  const carried = new Map()
   const writing = createWriting()
   let closed = false
   function transaction(fn) {
@@ -1425,17 +1429,35 @@ export function createRuntime({
     active.delete(job.id)
     const run = one('SELECT id,threadId FROM runs WHERE id=?', job.runId)
     let steered = []
+    // A turn with tools that broke off through no doing of his starts again by itself,
+    // in the same reply, knowing what it had done. He is asked only when that did not help.
+    // A refusal before any step is the model's answer, not a break.
+    const carry =
+      !!session &&
+      !job.parent &&
+      ['failed', 'transient', 'denied'].includes(failure) &&
+      (failure !== 'denied' || agents.stepped(job)) &&
+      (carried.get(job.id) ?? 0) < carryOn
     const status = transaction(() => {
       if (!skipped) tracking.finish(result, failure)
+      if (carry) {
+        carried.set(job.id, (carried.get(job.id) ?? 0) + 1)
+        agents.carried(job)
+        write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
+        return 'working'
+      }
+      carried.delete(job.id)
       if (failure) {
-        const pause = !job.acted && ([
+        // After a step that changed something, Resume carries on from the list of what was done.
+        const partway = job.acted && !!session && !job.parent
+        const pause = partway || (!job.acted && ([
           'quota',
           'rate',
           'unavailable',
           'transient',
           'restricted',
           'quote_restricted',
-        ].includes(failure) || (Object.hasOwn(computerNotes, failure) && !computerEnds.includes(failure)))
+        ].includes(failure) || (Object.hasOwn(computerNotes, failure) && !computerEnds.includes(failure))))
         const note = job.acted
           ? (failure === 'quota'
               ? 'Usage limit reached partway through.'
@@ -1444,9 +1466,10 @@ export function createRuntime({
                 : failure === 'restricted'
                   ? 'This bot’s model was switched off partway through.'
                   : failure === 'denied'
-                    ? 'The model declined to go on partway through.'
+                    ? 'I was cut off partway through.'
                     : 'I got partway and then hit a problem.') +
-            ' What I did is listed below. Send it again to carry on.'
+            ' What I did is listed below.' +
+            (partway ? ' Choose Resume to carry on.' : ' Send it again to carry on.')
           : Object.hasOwn(computerNotes, failure)
           ? computerNotes[failure]
           : job.computer && ['failed', 'denied', 'transient'].includes(failure)
@@ -1523,7 +1546,8 @@ export function createRuntime({
       write('UPDATE runs SET status=? WHERE id=?', final, run.id)
       return final
     })
-    agents.settled(job.id)
+    // A job that starts again is not over for a teammate waiting on it.
+    if (!carry) agents.settled(job.id)
     // Not a second finished task, so no second alert.
     for (const place of steered) notify({ type: 'message', ...place })
     if (job.boardTask && (status === 'error' || status === 'done')) {

@@ -1034,7 +1034,8 @@ test('end to end: a reading step carries one message, then the next two in a row
 })
 
 test('end to end: a turn that fails after delivery leaves his message to run on its own', async (t) => {
-  const d = await joined(t)
+  // Here the turn does not start again by itself: this is about what Resume does after that.
+  const d = await joined(t, { carryOn: 0 })
   await d.say('send the invoice')
   const turn = await d.turn(1)
   const second = await d.say('wrong client, use Acme')
@@ -1429,7 +1430,8 @@ test('a web search reported before the calls ahead of it still holds the send', 
 
 for (const words of ['no wait dont send that', 'wrong client, use Acme'])
   test(`Resume while “${words}” is still being answered waits for it, then reads the answer`, async (t) => {
-    const d = await joined(t)
+    // Here the turn does not start again by itself: this is about what Resume does after that.
+    const d = await joined(t, { carryOn: 0 })
     const first = await d.say('send the invoice to bob')
     const turn = await d.turn(1)
     const second = await d.say(words)
@@ -1526,7 +1528,8 @@ for (const [name, end] of [
   ['it fails', (d, own) => own.fail('denied')],
 ])
   test(`a resumed send still waits when ${name} before answering his “dont”`, async (t) => {
-    const d = await joined(t)
+    // Here the turn does not start again by itself: this is about what Resume does after that.
+    const d = await joined(t, { carryOn: 0 })
     const first = await d.say('send the invoice to bob')
     const turn = await d.turn(1)
     const second = await d.say('no wait dont send that')
@@ -1690,7 +1693,8 @@ test('a hold-on behind another model still holds one send when a look carried it
 
 for (const code of ['denied', 'failed'])
   test(`a correction whose own reply ${code} still counts when the first turn is resumed`, async (t) => {
-    const d = await joined(t)
+    // Here the turn does not start again by itself: this is about what Resume does after that.
+    const d = await joined(t, { carryOn: 0 })
     const first = await d.say('send the invoice to bob')
     const turn = await d.turn(1)
     const second = await d.say('send it to alice instead')
