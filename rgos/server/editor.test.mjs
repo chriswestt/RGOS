@@ -46,7 +46,7 @@ test('Studio only sends the instruction and timing, uses eligible subscriptions 
     assert.ok(prompt.includes(input.instruction))
   }
 })
-test('Studio rejects malformed, out-of-bounds and declined edits without rerouting', async () => {
+test('Studio rejects malformed, out-of-bounds and declined edits, trying the next model only after a decline', async () => {
   let calls = 0
   for (const body of [
     'bad JSON',
@@ -66,7 +66,8 @@ test('Studio rejects malformed, out-of-bounds and declined edits without rerouti
   await assert.rejects(denied(input, signal), /declined/)
   await assert.rejects(denied({ ...input, botId: 'unknown' }, signal), /Check/)
   await assert.rejects(denied({ ...input, end: 20 }, signal), /Check/)
-  assert.equal(calls, 4)
+  // The declined request went to both models.
+  assert.equal(calls, 5)
 })
 
 test('Studio applies new source ranges without leaking unrelated fields or discarding prior cuts', async () => {

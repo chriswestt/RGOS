@@ -129,11 +129,15 @@ After a worker restart, unfinished turns are paused with **Resume**, including t
 
 | Limit | Value |
 | --- | --- |
-| One turn, waiting on teammates included | 15 minutes |
+| One model's run in a turn, waiting on teammates included | 45 minutes |
+| Silence from the model client with no tool call in progress | 10 minutes |
+| One scheduled routine run started late | 6 hours, later ones are marked missed |
 | Recorded steps per reply | 500 |
 | Steps shown per reply | 80 |
 | Jobs per request | 10 |
 | One command | 900 seconds at most, 120 by default |
+
+If a model refuses or its reply cannot be read, the next model in the bot's order takes the turn, as long as no step that changes something has started. Looking things up does not count. After an act step the turn stops.
 
 If the owner takes a model away from a bot while it works, its tools refuse to run further.
 

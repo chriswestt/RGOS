@@ -190,7 +190,7 @@ test('a bot works with tools, and the owner sees what it did', async (t) => {
   const [{ order, prompt, tools }] = f.calls
   assert.deepEqual(order, ['claude', 'chatgpt'])
   assert.equal(tools.web, true)
-  assert.equal(tools.timeoutMs, 900000)
+  assert.equal(tools.timeoutMs, 2700000)
   for (const name of ['computer_run', 'file_read', 'file_write', 'team_list', 'routine_create', 'request_approval'])
     assert(tools.mcp.tools.includes(name), name)
   // The model client searches the web itself, and nothing is connected yet.

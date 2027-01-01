@@ -153,7 +153,8 @@ for (const way of ['stop', 'replace account', 'remove access', 'close', 'denied'
     calls[0].resolve('{"text":"late reply","steps":[{"model":"grok","task":"late work"}]}')
     await wait(145)
     assert.equal(frames.length, 2)
-    assert.equal(calls.length, 1)
+    // A declined request moves on to the next model.
+    assert.equal(calls.length, way === 'denied' ? 2 : 1)
     if (way === 'remove access' || way === 'replace account') {
       const snapshot = await runtime.snapshot()
       assert.equal(snapshot.runs[0].status, 'paused')

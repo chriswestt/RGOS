@@ -274,7 +274,7 @@ test('edits never repeat a remote save or search or allow retries of refusals', 
   assert.equal(fetches, 0)
   assert.deepEqual(
     d.stages[0].attempts.map((x) => x.outcome),
-    ['denied'],
+    ['denied', 'denied'],
   )
   assert.deepEqual(d.targets, [])
   await assert.rejects(edit(app, a, d.id), /unavailable/)

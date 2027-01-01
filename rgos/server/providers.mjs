@@ -31,6 +31,10 @@ const messages = {
 const failure = (code) => Object.assign(new Error(messages[code]), { code })
 const canceled = () => failure('failed')
 
+// Real work takes long. Only silence with no tool working ends a run sooner.
+const turnMs = 45 * 60 * 1000
+const idleMs = 10 * 60 * 1000
+
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 // Control characters are refused so every value is also a safe TOML string.
@@ -41,12 +45,15 @@ const toolName = /^[a-z][a-z0-9_]{0,63}$/
 // allow-list after it has been checked.
 function agentTools(tools, provider) {
   if (!isObject(tools)) throw failure('failed')
-  const { web, mcp, timeoutMs = 900000, onEvent, acted } = tools
+  const { web, mcp, timeoutMs = turnMs, idleMs: quietMs = idleMs, onEvent, acted } = tools
   if (
     typeof web !== 'boolean' ||
     !Number.isInteger(timeoutMs) ||
     timeoutMs < 1000 ||
-    timeoutMs > 900000 ||
+    timeoutMs > turnMs ||
+    !Number.isInteger(quietMs) ||
+    quietMs < 1000 ||
+    quietMs > idleMs ||
     (onEvent !== undefined && typeof onEvent !== 'function') ||
     (acted !== undefined && typeof acted !== 'function')
   )
@@ -68,7 +75,7 @@ function agentTools(tools, provider) {
       throw failure('failed')
     server = { command: mcp.command, args: [...mcp.args], env: { ...mcp.env }, tools: [...new Set(mcp.tools)] }
   }
-  const agent = { web, mcp: server, timeoutMs, acted: false }
+  const agent = { web, mcp: server, timeoutMs, idleMs: quietMs, acted: false }
   agent.onTool = (name) => {
     // Recorded first: a throwing listener must not make a retry look safe.
     agent.acted = true
@@ -141,7 +148,10 @@ async function attemptProviders(
   const attempts = []
   // The bridge can dispatch an action before the provider reports a tool.
   const dispatched = () => typeof tools?.acted === 'function' && tools.acted()
+  // With this hook, looking something up is not a change. Without it, any tool counts.
+  const hooked = typeof tools?.acted === 'function'
   let exhausted = 'unavailable'
+  let refused
   for (const provider of order) {
     if (signal?.aborted) throw canceled()
     if (permitted && !permitted(provider)) continue
@@ -189,13 +199,19 @@ async function attemptProviders(
     attempts.push(attempt)
     await onAttempt?.({ ...attempt })
     if (status === 'ok') return { provider, text, attempts }
-    if (acted || dispatched()) throw Object.assign(failure(status), { attempts, acted: true })
-    // Unknown errors, refusals and permission denials must never be routed around.
-    if (status === 'denied' || status === 'failed') throw Object.assign(failure(status), { attempts })
+    // A refusal or a broken reply goes to the next model while nothing was changed.
+    const declined = status === 'denied' || status === 'failed'
+    if (dispatched() || (acted && !(declined && hooked)))
+      throw Object.assign(failure(status), { attempts, acted: true })
+    if (declined) {
+      refused ??= status
+      continue
+    }
     if (status === 'quota' || (status === 'rate' && exhausted !== 'quota') || exhausted === 'unavailable')
       exhausted = status
   }
-  throw Object.assign(failure(exhausted), { attempts })
+  // A limit that passes can be resumed. A fallback that is not connected says nothing new.
+  throw Object.assign(failure(exhausted === 'unavailable' ? (refused ?? exhausted) : exhausted), { attempts })
 }
 
 async function executable(id, configured) {
@@ -400,7 +416,9 @@ function invoke(
     acp = false,
     inspect,
     partial = false,
-    timeout = probe ? 10000 : 120000,
+    timeout = probe ? 10000 : turnMs,
+    idle = probe ? undefined : idleMs,
+    busy,
     acted,
     limit = partial ? 16_000_000 : 2_000_000,
   } = {},
@@ -419,6 +437,7 @@ function invoke(
       if (done) return
       done = true
       clearTimeout(timer)
+      clearTimeout(silence)
       protocol?.dispose()
       signal?.removeEventListener('abort', abort)
       if (child.pid && child.exitCode == null && child.signalCode == null) {
@@ -433,10 +452,17 @@ function invoke(
     }
     const abort = () => stop(canceled())
     // After a tool has run, a timeout is not safe to retry.
-    const timer = setTimeout(
-      () => stop(failure(probe ? 'unavailable' : protocol?.completed || acted?.() ? 'failed' : 'transient')),
-      timeout,
-    )
+    const expire = () =>
+      stop(failure(probe ? 'unavailable' : protocol?.completed || acted?.() ? 'failed' : 'transient'))
+    const timer = setTimeout(expire, timeout)
+    // A tool may work quietly for a long time, so that silence does not count.
+    let silence
+    const listen = () => {
+      if (!idle) return
+      clearTimeout(silence)
+      silence = setTimeout(() => (busy?.() ? listen() : expire()), idle)
+    }
+    listen()
     const protocol = acp ? grokProtocol(profile, child.stdin, input, probe, stop, () => out.trim()) : null
     signal?.addEventListener('abort', abort, { once: true })
     child.once('error', () => stop(failure(protocol?.completed ? 'failed' : 'unavailable')))
@@ -486,6 +512,7 @@ function invoke(
       pipe.setEncoding('utf8')
       pipe.on('data', (chunk) => {
         if (done) return
+        listen()
         bytes += Buffer.byteLength(chunk)
         if (bytes > limit) return stop(failure('failed'))
         if (pipe === child.stderr) {
@@ -758,6 +785,7 @@ function claudeAgentInspector(write, allowed, onTool) {
     ended = false
   const blocks = new Map()
   const calls = new Map()
+  const running = new Set()
   const mcp = [...allowed].some((name) => name.startsWith(claudeMcpPrefix))
   const permittedCall = (call) =>
     typeof call.id === 'string' &&
@@ -768,9 +796,10 @@ function claudeAgentInspector(write, allowed, onTool) {
   const started = ({ id, name }) => {
     if (calls.has(id)) return
     calls.set(id, name)
+    running.add(id)
     onTool(Object.hasOwn(claudeWebTools, name) ? claudeWebTools[name] : name.slice(claudeMcpPrefix.length))
   }
-  return (event) => {
+  const inspect = (event) => {
     if (!event || ended) return false
     // A step that takes longer than 30 seconds says it is still running. That
     // signal names its call as the parent, unlike everything a subagent sends.
@@ -817,12 +846,13 @@ function claudeAgentInspector(write, allowed, onTool) {
     }
     if (event.type === 'user') {
       const content = event.message?.content
-      return (
+      const answered =
         event.parent_tool_use_id === null &&
         Array.isArray(content) &&
         content.length > 0 &&
         content.every((part) => part?.type === 'tool_result' && calls.has(part.tool_use_id))
-      )
+      if (answered) for (const part of content) running.delete(part.tool_use_id)
+      return answered
     }
     // A newer client may report something else. A plain notice, which holds no
     // call, result or answer, is no reason to end the turn.
@@ -850,6 +880,8 @@ function claudeAgentInspector(write, allowed, onTool) {
     else if (e?.type === 'message_delta' && e.delta?.stop_reason === 'refusal') return false
     return true
   }
+  inspect.busy = () => running.size > 0
+  return inspect
 }
 
 // Safe mode is left out here only: it also disables the RGOS MCP server.
@@ -891,11 +923,14 @@ async function claudeAgentTurn(profile, prompt, signal) {
     '--prompt-suggestions',
     'false',
   ]
+  const inspect = claudeAgentInspector(profile.onPartial ?? (() => {}), new Set(allowed), agent.onTool)
   const { events } = await invoke(profile, args, prompt, {
     signal,
-    inspect: claudeAgentInspector(profile.onPartial ?? (() => {}), new Set(allowed), agent.onTool),
+    inspect,
     partial: true,
     timeout: agent.timeoutMs,
+    idle: agent.idleMs,
+    busy: inspect.busy,
     acted: () => agent.acted,
     limit: agentOutputLimit,
   })
@@ -919,7 +954,8 @@ function codexAgentArgs({ web, mcp }) {
       'args=[' + mcp.args.map((arg) => JSON.stringify(arg)).join(',') + ']',
       'env={' + env.join(',') + '}',
       'default_tools_approval_mode="approve"',
-      'tool_timeout_sec=900',
+      // A teammate asked for help may take as long as a whole turn.
+      'tool_timeout_sec=' + turnMs / 1000,
       'startup_timeout_sec=20',
     ])
       args.push('-c', 'mcp_servers.rgos.' + setting)
@@ -930,7 +966,8 @@ function codexAgentArgs({ web, mcp }) {
 const mcpLookups = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 function codexAgentInspector({ web, mcp, onTool }) {
   const seen = new Set()
-  return (event) => {
+  const running = new Set()
+  const inspect = (event) => {
     const item = event.item
     // Its own to-do list is a note to itself, not an action.
     // An error item is a notice, such as a lost connection it is opening again.
@@ -948,8 +985,12 @@ function codexAgentInspector({ web, mcp, onTool }) {
       seen.add(item.id)
       onTool(name)
     }
+    if (event.type === 'item.started') running.add(item.id)
+    if (event.type === 'item.completed') running.delete(item.id)
     return true
   }
+  inspect.busy = () => running.size > 0
+  return inspect
 }
 
 async function ask(profile, prompt, signal) {
@@ -1084,7 +1125,13 @@ async function ask(profile, prompt, signal) {
     let afterThreadStart = false
     const { events } = await invoke(profile, args, prompt, {
       signal,
-      ...(agent && { timeout: agent.timeoutMs, acted: () => agent.acted, limit: agentOutputLimit }),
+      ...(agent && {
+        timeout: agent.timeoutMs,
+        idle: agent.idleMs,
+        busy: inspect.busy,
+        acted: () => agent.acted,
+        limit: agentOutputLimit,
+      }),
       inspect(event, index) {
         // Codex 0.180 reports our disabled code runner as a startup error item.
         const disabledHost = afterThreadStart && event.type === 'item.completed' &&

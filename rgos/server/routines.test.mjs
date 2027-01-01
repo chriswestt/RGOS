@@ -202,16 +202,16 @@ test('pause and edit survive restart; resuming recomputes the next local date an
   assert.equal(f.events.slice(offset).filter((event) => event.type === 'routine').length, 1)
 })
 
-test('missed windows skip old work, catch up only once within one hour and retain five recent results', async (t) => {
+test('missed windows skip old work, catch up only once within six hours and retain five recent results', async (t) => {
   const f = await setup(t)
   await f.action(request(f.threadId))
   const due = at('2026-03-06T13:00Z')
-  f.set(due + 3600001)
+  f.set(due + 6 * 3600000 + 1)
   await f.tick()
   assert.deepEqual((await f.first()).history, [{ at: due, status: 'missed' }])
   assert.equal(f.calls.length, 0)
   f.restart()
-  f.set(due + 30 * day + 3600000)
+  f.set(due + 30 * day + 6 * 3600000)
   await f.tick()
   assert.equal(f.calls.length, 1)
   assert.equal((await f.first()).lastAt, due + 30 * day)
@@ -401,13 +401,13 @@ test('pausing a scheduled message prevents dispatch, stale edits fail, and resch
   await f.tick()
   assert.equal(f.calls.length, 1)
 })
-test('one-time catch-up expires after an hour, and widening access cannot silently reroute a scheduled request', async (t) => {
+test('one-time catch-up expires after six hours, and widening access cannot silently reroute a scheduled request', async (t) => {
   for (const missed of [true, false]) {
     const f = await setup(t)
     await f.action(request(f.threadId, { frequency: 'once', date: '2026-03-06' }))
     if (!missed)
       await f.action({ ...bot, type: 'updateBot', botId: f.botId, order: ['claude', 'gemini', 'chatgpt'] })
-    f.set(missed ? '2026-03-06T14:00:01Z' : '2026-03-06T13:03Z')
+    f.set(missed ? '2026-03-06T19:00:01Z' : '2026-03-06T13:03Z')
     await f.tick()
     assert.equal((await f.first()).history[0].status, missed ? 'missed' : 'restricted')
     assert.equal((await f.first()).ended, true)
@@ -971,12 +971,14 @@ test('late cron and interval runs are missed or caught up once, like other routi
   const f = await setup(t)
   await f.action(repeat(f.threadId, { frequency: 'cron', cron: '0 9 * * *' }))
   await f.action(repeat(f.threadId, { frequency: 'interval', everyMinutes: 1440, prompt: 'Check mail.' }))
-  f.set('2026-03-07T14:00Z')
+  // More than six hours after the latest time of both.
+  f.set('2026-03-07T23:30Z')
   await f.tick()
   assert.equal(f.calls.length, 0)
   const [cronRow, intervalRow] = (await f.state()).routines
   assert.deepEqual(cronRow.history, [{ at: at('2026-03-06T17:00Z'), status: 'missed' }])
-  assert.equal(cronRow.nextAt, at('2026-03-07T17:00Z'))
+  // The clocks moved forward in between.
+  assert.equal(cronRow.nextAt, at('2026-03-08T16:00Z'))
   assert.deepEqual(intervalRow.history, [{ at: at('2026-03-07T12:00Z'), status: 'missed' }])
   assert.equal(intervalRow.nextAt, at('2026-03-08T12:00Z'))
 })
@@ -1028,4 +1030,12 @@ test('a routine can change between daily, cron and interval, and renaming keeps 
   assert.deepEqual([row.frequency, row.time, row.nextAt], ['daily', '13:00', at('2026-03-06T13:00Z')])
   assert.equal(row.cron, undefined)
   assert.equal(row.everyMinutes, undefined)
+})
+
+test('a run that is a few hours late still happens', async (t) => {
+  const f = await setup(t)
+  await f.action(request(f.threadId))
+  f.set(at('2026-03-06T13:00Z') + 5 * 3600000)
+  await f.tick()
+  assert.equal(f.calls.length, 1)
 })

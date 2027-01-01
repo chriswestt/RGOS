@@ -5,6 +5,8 @@ import { createHash, randomUUID } from 'node:crypto'
 const minute = 60000
 const hour = 60 * minute
 const day = 24 * hour
+// A run this late still happens, such as after the server was down.
+const grace = 6 * hour
 const validText = (value, max) =>
   typeof value === 'string' && value.trim() && value.length <= max && !value.includes('\0')
 function requireInput(valid, message) {
@@ -545,8 +547,8 @@ export function createRoutines(db, { now = Date.now } = {}) {
   // the normal runs.requestId receipt prevents replay even across restarts.
   function claim(row, clock) {
     const due =
-      row.frequency !== 'once' && row.nextAt < clock - hour
-        ? (following(row, clock - hour - 1) ?? row.nextAt)
+      row.frequency !== 'once' && row.nextAt < clock - grace
+        ? (following(row, clock - grace - 1) ?? row.nextAt)
         : row.nextAt
     const at = due <= clock ? due : row.nextAt
     // These run more than once a day, so each instant is its own occurrence.
@@ -556,8 +558,8 @@ export function createRoutines(db, { now = Date.now } = {}) {
       const requestId = randomUUID()
       const saved = db
         .prepare(`INSERT OR IGNORE INTO routine_history VALUES(?,?,?,?,?,?)`)
-        .run(row.id, key, at, requestId, row.revision, clock - at > hour ? 'missed' : null)
-      if (saved.changes && clock - at <= hour) take(row, at, requestId)
+        .run(row.id, key, at, requestId, row.revision, clock - at > grace ? 'missed' : null)
+      if (saved.changes && clock - at <= grace) take(row, at, requestId)
       db.prepare('UPDATE routines SET nextAt=? WHERE id=?').run(
         row.frequency === 'once' ? null : following(row, clock),
         row.id,
@@ -598,7 +600,7 @@ export function createRoutines(db, { now = Date.now } = {}) {
           row.frequency === 'webhook' ||
           row.paused ||
           row.revision !== item.revision ||
-          at - item.at > hour
+          at - item.at > grace
         )
           reason = 'missed'
         else if (!permitted(row)) {

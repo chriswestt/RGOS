@@ -44,7 +44,7 @@ test('exhaustion pauses without adding a paid provider', async () => {
   await assert.rejects(runWithFallback([], 'check'), { code: 'unavailable' })
 })
 
-test('a denial, ambiguous error, malformed response or cancellation is terminal', async () => {
+test('a denial, ambiguous error or malformed response tries every model once, cancellation none', async () => {
   for (const code of ['denied', 'unknown', 'malformed', 'canceled']) {
     const controller = new AbortController()
     let count = 0
@@ -60,7 +60,26 @@ test('a denial, ambiguous error, malformed response or cancellation is terminal'
       }),
       { code: code === 'denied' ? 'denied' : 'failed' },
     )
-    assert.equal(count, 1)
+    assert.equal(count, code === 'canceled' ? 1 : PROVIDERS.length)
+  }
+})
+
+test('the final error keeps a refusal over a missing fallback, and a limit over a refusal', async () => {
+  for (const [codes, code] of [
+    [['denied', 'unavailable'], 'denied'],
+    [['unavailable', 'failed'], 'failed'],
+    [['denied', 'quota'], 'quota'],
+    [['transient', 'denied'], 'transient'],
+  ]) {
+    let next = 0
+    await assert.rejects(
+      runWithFallback(['claude', 'chatgpt'], 'check', {
+        run: async () => {
+          throw fail(codes[next++])
+        },
+      }),
+      { code },
+    )
   }
 })
 
@@ -162,6 +181,7 @@ if (kind==='grok') {
 }
 function hang() { setInterval(()=>{},1000) }
 function transient() { console.error('service unavailable'); process.exitCode=1 }
+function deny() { console.error('Policy refused this'); process.exitCode=1 }
 // Replays the Claude Code agent-mode events measured on the server.
 function claudeAgent(input) {
   if (mode==='agent-transient') return transient()
@@ -193,6 +213,7 @@ function claudeAgent(input) {
   const answer=id=>send('user',{parent_tool_use_id:null,message:{content:[{type:'tool_result',tool_use_id:id,content:'ok'}]},tool_use_result:{}})
   use(0,'t1',mode==='agent-name'?'Bash':'mcp__rgos__spike_echo')
   if (mode==='agent-fail-after') return transient()
+  if (mode==='agent-deny-after') return deny()
   if (mode==='agent-hang-after') return hang()
   // Measured on 2.1.358: one of these for every 30 seconds a step takes.
   const beat=(call,tool_name)=>send('tool_progress',{tool_use_id:call+'-heartbeat-0',tool_name,parent_tool_use_id:call,
@@ -216,6 +237,7 @@ function claudeAgent(input) {
 }
 function codexAgent(input) {
   if (mode==='agent-transient') return transient()
+  if (mode==='agent-hang') return hang()
   log({type:'thread.started'})
   log({type:'turn.started'})
   const call={id:'item_1',type:'mcp_tool_call',server:mode==='agent-server'?'other':'rgos',
@@ -228,6 +250,8 @@ function codexAgent(input) {
   }
   log({type:'item.started',item:call})
   if (mode==='agent-fail-after') return transient()
+  if (mode==='agent-deny-after') return deny()
+  if (mode==='agent-hang-after') return hang()
   log({type:'item.completed',item:{...call,status:'completed',result:{content:[{type:'text',text:'ok'}]}}})
   log({type:'item.completed',item:{id:'item_2',type:'web_search',query:'q',action:{type:'search',query:'q'}}})
   log({type:'item.completed',item:{id:'item_3',type:'agent_message',text:input}})
@@ -439,17 +463,17 @@ test('Grok accepts late answer chunks only from the active session through quiet
   await f.mode('grok', 'all-late')
   assert.equal(await runProvider('grok', 'First'), 'After completion')
   await f.mode('grok', 'foreign-only')
-  await assert.rejects(runWithFallback(['grok', 'claude'], 'First'), { code: 'failed' })
-  await assert.rejects(f.log('claude'), { code: 'ENOENT' })
+  await assert.rejects(runWithFallback(['grok'], 'First'), { code: 'failed' })
+  assert.equal((await runWithFallback(['grok', 'claude'], 'First')).provider, 'claude')
 })
 
 test(
-  'Grok refuses ambiguous tails, tools and cancellation without retrying elsewhere',
+  'Grok refuses ambiguous tails and tools, and cancellation never retries elsewhere',
   { timeout: 8000 },
   async (t) => {
     const f = await setup(t)
     f.enable()
-    const run = (signal) => runWithFallback(['grok', 'claude'], 'First', { signal })
+    const run = (signal, order = ['grok']) => runWithFallback(order, 'First', { signal })
     for (const mode of ['tool_call', 'tool_call_update', 'refusal', 'late-refusal', 'late-tool']) {
       await f.mode('grok', mode)
       await assert.rejects(run(), { code: 'denied' })
@@ -458,7 +482,7 @@ test(
     await assert.rejects(run(), { code: 'failed' })
     await f.mode('grok', 'endless')
     const controller = new AbortController()
-    const canceled = assert.rejects(run(controller.signal), { code: 'failed' })
+    const canceled = assert.rejects(run(controller.signal, ['grok', 'claude']), { code: 'failed' })
     for (let i = 0; i < 100; i++) {
       if (await readFile(join(f.base, 'grok', 'draining'), 'utf8').catch(() => '')) break
       await new Promise((resolve) => setTimeout(resolve, 10))
@@ -482,9 +506,9 @@ test('Antigravity handles streamed error strings and stops unauthorized subagent
   assert.doesNotMatch(JSON.stringify(result), /private session data/)
   for (const mode of ['blocked', 'subagent']) {
     await f.mode('gemini', mode)
-    await assert.rejects(runWithFallback(['gemini', 'claude'], 'check'), { code: 'denied' })
+    await assert.rejects(runWithFallback(['gemini'], 'check'), { code: 'denied' })
+    assert.equal((await runWithFallback(['gemini', 'claude'], 'check')).provider, 'claude')
   }
-  assert.equal((await f.log('claude')).length, 2) // One probe and one permitted fallback only.
 })
 
 test('rechecks login, rejects API-only sessions, disallows tool requests and redacts diagnostics', async (t) => {
@@ -500,10 +524,10 @@ test('rechecks login, rejects API-only sessions, disallows tool requests and red
   await f.mode('claude', 'quota')
   await assert.rejects(runProvider('claude', 'check'), { code: 'quota', message: 'Usage limit reached' })
   await f.mode('claude', 'deny')
-  await assert.rejects(runWithFallback(PROVIDERS, 'check'), { code: 'denied' })
+  await assert.rejects(runWithFallback(['claude'], 'check'), { code: 'denied' })
 })
 
-test('temporary rate limits do not claim plan exhaustion, leak details or override denials', async (t) => {
+test('temporary rate limits do not claim plan exhaustion or leak details', async (t) => {
   const f = await setup(t)
   f.enable()
   for (const mode of ['rate', 'busy']) {
@@ -518,8 +542,9 @@ test('temporary rate limits do not claim plan exhaustion, leak details or overri
   }
   await f.mode('chatgpt', 'quota')
   await assert.rejects(runWithFallback(['claude', 'chatgpt'], 'hello'), { code: 'quota' })
+  // Claude is still busy, so the turn can be resumed.
   await f.mode('chatgpt', 'deny')
-  await assert.rejects(runWithFallback(['claude', 'chatgpt'], 'hello'), { code: 'denied' })
+  await assert.rejects(runWithFallback(['claude', 'chatgpt'], 'hello'), { code: 'rate' })
 })
 
 test('Claude text previews isolate answer blocks and preserve the authoritative result', async (t) => {
@@ -553,14 +578,13 @@ test('Claude text previews isolate answer blocks and preserve the authoritative 
   ]) {
     pieces.length = 0
     await f.mode('claude', mode)
-    await assert.rejects(runWithFallback(['claude', 'chatgpt'], 'check', { onPartial }), {
+    await assert.rejects(runWithFallback(['claude'], 'check', { onPartial }), {
       code: ['unfinished', 'max_tokens', 'model_context_window_exceeded'].includes(mode)
         ? 'failed'
         : 'denied',
     })
     if (['other', 'tool', 'tools', 'no-init'].includes(mode)) assert.deepEqual(pieces, [])
   }
-  await assert.rejects(f.log('chatgpt'), { code: 'ENOENT' })
 })
 
 test('an unrecognized Codex diagnostic still stops the chat', async (t) => {
@@ -707,7 +731,7 @@ test('Claude agent mode denies anything outside the allow-list', async (t) => {
   for (const mode of ['init-tool', 'name', 'server', 'plugin', 'orphan', 'subagent', 'beat-orphan', 'beat-name', 'beat-parent', 'unknown-tool', 'unknown-call']) {
     await f.mode('claude', 'agent-' + mode)
     await assert.rejects(
-      runWithFallback(['claude', 'chatgpt'], 'check', { tools: { web: true, mcp: bridge() } }),
+      runWithFallback(['claude'], 'check', { tools: { web: true, mcp: bridge() } }),
       { code: 'denied' },
       mode,
     )
@@ -735,7 +759,7 @@ test('Codex agent mode allows RGOS tools and web search only', async (t) => {
   assert.ok(
     args.includes(`mcp_servers.rgos.env={RGOS_TOOLS_SOCKET="/tmp/t.sock",RGOS_TOOLS_TOKEN="${token}"}`),
   )
-  assert.ok(args.includes('mcp_servers.rgos.tool_timeout_sec=900'))
+  assert.ok(args.includes('mcp_servers.rgos.tool_timeout_sec=2700'))
   assert.ok(args.includes('mcp_servers.rgos.startup_timeout_sec=20'))
   assert.equal(args.at(-1), '-')
   // A notice, a look for resources and a misspelled tool end nothing: none of them ran a step.
@@ -780,6 +804,49 @@ test('a started tool stops fallback, an earlier failure does not', async (t) => 
     })
     assert.deepEqual(events, [first])
     assert.equal((await f.log(second)).length, calls)
+
+    // A refusal with nothing changed goes to the next model, also after a lookup.
+    for (const mode of ['deny', 'agent-deny-after']) {
+      await f.mode(first, mode)
+      const next = await runWithFallback([first, second], 'check', { tools: { ...tools, acted: () => false } })
+      assert.equal(next.provider, second, mode)
+      assert.deepEqual(
+        next.attempts.map((a) => a.status),
+        ['denied', 'ok'],
+      )
+    }
+    // Once a step that changes something began, it stops.
+    const before = (await f.log(second)).length
+    let acted = false
+    await f.mode(first, 'agent-deny-after')
+    await assert.rejects(
+      runWithFallback([first, second], 'check', {
+        tools: { ...tools, onEvent: () => (acted = true), acted: () => acted },
+      }),
+      { code: 'denied', acted: true },
+    )
+    // Without the hook nobody knows what the tool did.
+    await assert.rejects(runWithFallback([first, second], 'check', { tools }), { code: 'denied', acted: true })
+    assert.equal((await f.log(second)).length, before)
+  }
+})
+
+test('silence ends a run only while no tool call is in progress', async (t) => {
+  const f = await setup(t)
+  f.enable()
+  for (const id of ['claude', 'chatgpt']) {
+    // No tool: silence ends it long before the turn limit.
+    await f.mode(id, 'agent-hang')
+    let began = Date.now()
+    const quiet = { web: true, mcp: bridge(), idleMs: 1000, timeoutMs: 60000 }
+    await assert.rejects(runProvider(id, 'check', { tools: quiet }), { code: 'transient' }, id)
+    assert.ok(Date.now() - began < 50000, id)
+    // A tool still working: only the turn limit ends it. The margins allow for a busy machine.
+    await f.mode(id, 'agent-hang-after')
+    began = Date.now()
+    const working = { web: true, mcp: bridge(), idleMs: 4000, timeoutMs: 7000 }
+    await assert.rejects(runProvider(id, 'check', { tools: working }), { code: 'failed', acted: true }, id)
+    assert.ok(Date.now() - began >= 7000, id)
   }
 })
 
@@ -839,7 +906,9 @@ test('malformed tools and tools with images fail before any client starts', asyn
     {},
     { web: 'yes' },
     { web: true, timeoutMs: 999 },
-    { web: true, timeoutMs: 900001 },
+    { web: true, timeoutMs: 2700001 },
+    { web: true, idleMs: 999 },
+    { web: true, idleMs: 600001 },
     { web: true, timeoutMs: 1500.5 },
     { web: true, onEvent: 'x' },
     { web: true, acted: true },

@@ -11,7 +11,7 @@ import { openBridge } from './agent-bridge.mjs'
 
 // Only these clients can call tools. The others keep answering with text.
 const providers = ['claude', 'chatgpt']
-const turnLimit = 15 * 60 * 1000
+const turnLimit = 45 * 60 * 1000
 const maxActions = 500
 // The owner's line after a tap on a card.
 const tapped = 'Approved.'

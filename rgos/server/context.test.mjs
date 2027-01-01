@@ -76,7 +76,7 @@ test('excluding a source during an attempt blocks the stale fallback and resume 
   assert.doesNotMatch(app.calls.at(-1).prompt, /A-991/)
 })
 
-test('a denied review does not try other allowed providers or send its result back for synthesis', async (t) => {
+test('a denied review moves on to the next allowed provider and its private error stays hidden', async (t) => {
   const app = open(t)
   const bot = await app.bot()
   const helper = await app.action({ type: 'createBot', name: 'Ben', order: ['gemini', 'claude'] })
@@ -85,11 +85,10 @@ test('a denied review does not try other allowed providers or send its result ba
     return JSON.stringify({ text: 'Checking', handoffs: [{ botId: helper.botId, task: 'Review' }] })
   }
   const run = await app.send(bot, 'Draft')
-  assert.equal(run.status, 'error')
-  await assert.rejects(app.resume(run.id), /not available/)
+  assert.equal(run.status, 'done')
   assert.deepEqual(
-    app.calls.map((call) => call.provider),
-    ['claude', 'gemini'],
+    app.calls.slice(0, 3).map((call) => call.provider),
+    ['claude', 'gemini', 'claude'],
   )
   assert.doesNotMatch(JSON.stringify(await app.snapshot()), /private denial/)
 })

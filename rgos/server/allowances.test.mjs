@@ -351,16 +351,14 @@ test('Resume uses the bot’s current models and never probes a held model that 
   assert.equal((await f.provider()).quotaHold, undefined)
 })
 
-test('a terminal refusal following quota stops the chain and cannot be resumed', async (t) => {
+test('a refusal following quota tries the next model and stays resumable', async (t) => {
   const f = fixture(t, (id) => fail(id === 'claude' ? 'quota' : 'denied'))
   const a = await f.bot('A', [...models, 'grok'])
   const r = await f.send(a)
-  assert.deepEqual(f.calls, models)
-  assert.equal(f.task(r).status, 'error')
+  assert.deepEqual(f.calls, [...models, 'grok'])
+  assert.equal(f.task(r).status, 'paused')
   assert.ok((await f.provider()).quotaHold)
   assert.equal((await f.provider('chatgpt')).quotaHold, undefined)
-  await assert.rejects(f.resume(r), /not available/)
-  assert.deepEqual(f.calls, models)
 })
 
 for (const code of ['denied', 'failed', 'rate', 'transient', 'unavailable']) {
@@ -368,11 +366,9 @@ for (const code of ['denied', 'failed', 'rate', 'transient', 'unavailable']) {
     const f = fixture(t, (id) => (id === 'claude' ? fail(code) : 'Ready'))
     const a = await f.bot('A')
     const r = await f.send(a)
-    const terminal = code === 'denied' || code === 'failed'
-    assert.equal(f.task(r).status, terminal ? 'error' : 'done')
-    assert.deepEqual(f.calls, terminal ? ['claude'] : models)
+    assert.equal(f.task(r).status, 'done')
+    assert.deepEqual(f.calls, models)
     assert.equal((await f.provider()).quotaHold, undefined)
-    if (terminal) await assert.rejects(f.resume(r), /not available/)
   })
 }
 
