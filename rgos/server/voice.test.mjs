@@ -59,7 +59,7 @@ const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // A team with real attached files, a computer that holds them, and an ear that
 // hears whatever text a file holds.
-async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: machine = true } = {}) {
+async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: machine = true, ...options } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-'))
   const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
   const disk = new Map()
@@ -67,7 +67,7 @@ async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: 
   const computer = {
     slug: (name) => name.toLowerCase(),
     health: async () => ({ ok: true }),
-    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+    run: async ({ command }) => ((f.ran ??= []).push(command), { code: 0, stdout: '', stderr: '' }),
     read: async () => ({ text: '' }),
     write: async () => ({ bytes: 1 }),
     list: async () => ({ entries: [] }),
@@ -88,6 +88,7 @@ async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: 
     agentTurns: true,
     attachments,
     vault,
+    ...options,
     ...(machine && { botComputer: computer }),
     transcribe: async (machine, path, options, signal) => {
       f.heard.push({ path, options })
@@ -413,4 +414,168 @@ test('a 150 MB recording reaches the computer as a stream and is left for transc
   assert.equal(String(f.disk.get(f.puts[0])), 'ID3|x')
   assert.match(f.calls[0].prompt, /all hands\.mp3 is longer than 10 minutes and was not transcribed automatically\. The file is on your computer: transcribe will hear it\./)
   assert.ok(f.calls[0].prompt.includes(JSON.stringify(f.puts)))
+})
+
+// A voice note sent while the bot works. The turn speaks, waits for `go`, then
+// makes its calls; whatever he says joins it at the next one.
+async function working(t, { calls = [['computer_run', { command: 'send-invoice' }]], before = [], task = 'send the invoice to bob', bots = [], ...options } = {}) {
+  const ear = Promise.withResolvers()
+  const f = await team(t, {
+    hear: async (text, signal) => {
+      if (!text.startsWith('slow ')) return { ok: true, text, duration: 4, next: null }
+      const stop = new Promise((resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      return Promise.race([ear.promise.then((result) => result ?? { ok: true, text: text.slice(5), duration: 4 }), stop])
+    },
+    ...options,
+  })
+  f.ear = ear
+  f.ran = []
+  f.answers = []
+  f.go = Promise.withResolvers()
+  let turns = 0
+  f.play = async ({ run }) => {
+    if (turns++) return 'Own turn.'
+    return run(async (call) => {
+      await call('update_owner', { text: 'On it.' })
+      for (const [name, args] of before) f.answers.push(await call(name, args))
+      await f.go.promise
+      // A number is a pause, in milliseconds.
+      for (const step of calls) typeof step === 'number' ? await settle(step) : f.answers.push(await call(...step))
+      return 'One reply.'
+    })
+  }
+  for (const name of bots) await f.bot(name)
+  f.first = await f.send(task)
+  for (let i = 0; i < 400 && !f.calls.length; i++) await settle()
+  f.say = async (words) => f.send('', { attachmentIds: [await f.file('Voice note.m4a', words)] })
+  f.owner = async (runId) => (await f.messages(runId)).find((m) => !m.botId)
+  f.code = () => /a line starting with (OWNER-\w+)/.exec(f.calls[0].prompt)[1]
+  f.listening = async () => {
+    for (let i = 0; i < 400 && !f.heard.length; i++) await settle()
+    assert.equal(f.heard.length, 1)
+  }
+  return f
+}
+
+test('“no wait dont send that”, spoken, holds the send until it is heard, and one reply answers both', async (t) => {
+  const f = await working(t)
+  const second = await f.say('slow no wait dont send that')
+  await f.listening()
+  assert.equal((await f.owner(second)).steer, 'waiting')
+  f.go.resolve()
+  await settle(80)
+  // The step is waiting to hear him.
+  assert.deepEqual([f.answers.length, f.ran], [0, []])
+  f.ear.resolve()
+  await f.finished(f.first)
+  assert.deepEqual(f.ran, [])
+  assert.equal(f.answers[0].ok, false)
+  assert.ok(f.answers[0].text.includes(f.code() + ' no wait dont send that'), JSON.stringify(f.answers))
+  assert.equal(f.calls.length, 1)
+  assert.equal((await f.owner(second)).steer, 'seen')
+  assert.deepEqual((await f.messages(second)).filter((m) => m.botId), [])
+  assert.deepEqual((await f.messages(f.first)).filter((m) => m.botId).map((m) => m.text), ['One reply.'])
+  assert.equal(f.heard.length, 1)
+  // Later turns read what he said.
+  await f.ask('what did i say')
+  assert.match(f.calls[1].prompt, /transcribed \(may contain mishearings\): \\"no wait dont send that/)
+})
+
+test('“actually ask Rachel”, spoken, opens the messaging lock from delivery and not before', async (t) => {
+  const ask = ['ask_teammate', { teammate: 'Rachel', request: 'Check it.' }]
+  const f = await working(t, { task: 'tell Eva to check the list', bots: ['Eva', 'Rachel'], before: [ask], calls: [ask, 1100, ask] })
+  for (let i = 0; i < 400 && !f.answers.length; i++) await settle()
+  assert.equal(f.answers[0].ok, false, f.answers[0].text)
+  const second = await f.say('slow actually ask Rachel')
+  await f.listening()
+  f.go.resolve()
+  await settle(60)
+  assert.equal(f.answers.length, 1)
+  f.ear.resolve()
+  await f.finished(f.first)
+  // Held once with his note, then allowed.
+  assert.ok(f.answers[1].text.includes(f.code() + ' actually ask Rachel'), f.answers[1].text)
+  assert.equal(f.answers[2].ok, true, f.answers[2].text)
+  assert.equal((await f.owner(second)).steer, 'seen')
+})
+
+test('a note that cannot be heard runs as its own turn, and the held step goes ahead', async (t) => {
+  const f = await working(t)
+  const second = await f.say('slow dont send it')
+  await f.listening()
+  f.go.resolve()
+  await settle(60)
+  assert.deepEqual(f.ran, [])
+  f.ear.resolve({ ok: false, reason: 'Nothing could be made out.' })
+  await f.finished(f.first)
+  await f.finished(second)
+  assert.deepEqual(f.ran, ['send-invoice'])
+  assert.equal(f.calls.length, 2)
+  assert.match(f.calls[1].prompt, /could not be transcribed: Nothing could be made out/)
+  assert.equal((await f.owner(second)).steer, undefined)
+  // Its own turn listened again.
+  assert.equal(f.heard.length, 2)
+})
+
+test('a note that takes too long lets the step go, and is heard in its own turn', async (t) => {
+  let tries = 0
+  const f = await working(t, {
+    steerHearing: 150,
+    hear: (text, signal) =>
+      tries++
+        ? { ok: true, text, duration: 4, next: null }
+        : new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+  })
+  const second = await f.say('dont send it')
+  f.go.resolve()
+  await f.finished(f.first)
+  await f.finished(second)
+  assert.deepEqual(f.ran, ['send-invoice'])
+  assert.ok(f.calls[1].prompt.endsWith('Current task: dont send it'))
+})
+
+test('a note with typed text, a video and a forwarded recording wait their turn and hold nothing', async (t) => {
+  for (const [text, name, body, type] of [
+    ['and this', 'Voice note.m4a', 'stop'],
+    ['', 'clip.mp4', '\0\0\0\x18ftypisom|stop', 'video/mp4'],
+    ['', 'forwarded.m4a', 'stop'],
+  ]) {
+    const f = await working(t)
+    const second = await f.send(text, { attachmentIds: [await f.file(name, body, type)] })
+    await settle(40)
+    assert.equal((await f.owner(second)).steer, undefined, name)
+    assert.equal(f.heard.length, 0, name)
+    f.go.resolve()
+    await f.finished(f.first)
+    assert.deepEqual(f.ran, ['send-invoice'], name)
+    await f.finished(second)
+  }
+})
+
+test('Stop while a step waits to hear him ends the turn, and the note is not lost', async (t) => {
+  const f = await working(t)
+  const second = await f.say('slow use acme')
+  await f.listening()
+  f.go.resolve()
+  await settle(60)
+  await f.runtime.action({ type: 'stop', runId: f.first })
+  f.ear.resolve()
+  await f.finished(second)
+  assert.deepEqual(f.ran, [])
+  assert.equal(f.runtime.taskDetails(f.first).status, 'stopped')
+  assert.equal(f.calls.length, 2)
+  assert.ok(f.calls[1].prompt.endsWith('Current task: use acme'))
+})
+
+test('Stop on the note itself lets the running turn go on', async (t) => {
+  const f = await working(t)
+  const second = await f.say('slow dont send it')
+  await f.listening()
+  f.go.resolve()
+  await settle(60)
+  await f.runtime.action({ type: 'stop', runId: second })
+  await f.finished(f.first)
+  assert.deepEqual(f.ran, ['send-invoice'])
+  assert.equal(f.runtime.taskDetails(second).status, 'stopped')
 })

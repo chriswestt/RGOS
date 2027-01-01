@@ -28,6 +28,15 @@ const filesOf = (db, messageId) =>
   db.prepare('SELECT id,name,type,size FROM attachments WHERE messageId=? ORDER BY position').all(messageId)
 const named = (file) => (hasSecret(file.name) ? 'a file' : file.name)
 
+// A message that is nothing but voice notes he recorded: his, once they are heard.
+export function loneVoiceNote(db, messageId) {
+  const message = db.prepare('SELECT botId,text FROM messages WHERE id=?').get(messageId)
+  if (!message || message.botId || message.text.trim()) return false
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='attachments'").get()) return false
+  const files = filesOf(db, messageId)
+  return !!files.length && files.length <= MAX_FILES && files.every(recorded)
+}
+
 // What he said, when the message is nothing but voice notes he recorded and
 // every one was heard. Otherwise nothing on it counts as his words.
 export function spokenWords(db, messageId) {
@@ -114,13 +123,15 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
     return path
   }
 
-  async function run(file, message, signal, deadline) {
+  // `trial`: a pass for a running turn. A failure is not kept, so the note's own turn tries again.
+  async function run(file, message, signal, deadline, trial) {
     const both = AbortSignal.any([signal, deadline.signal])
+    const failed = (failure) => (trial ? { failure } : save(file.id, { failure }))
     try {
       const path = await copy(file, message, both)
       const result = await transcribe(computer, path, voiceNote(deadline.left(), names()), both)
       signal.throwIfAborted()
-      if (!result.ok) return save(file.id, { failure: veil(result.reason) })
+      if (!result.ok) return failed(veil(result.reason))
       if (result.duration > MAX_SECONDS || result.next != null)
         return save(file.id, { failure: LONG, duration: result.duration })
       return save(file.id, {
@@ -130,17 +141,17 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
       })
     } catch (error) {
       if (signal.aborted) throw signal.reason
-      return save(file.id, {
-        failure: deadline.signal.aborted
+      return failed(
+        deadline.signal.aborted
           ? 'Transcribing took too long. Try transcribe on the file.'
           : error?.expose
             ? veil(error.message)
             : 'The computer did not answer. Try transcribe on the file.',
-      })
+      )
     }
   }
 
-  async function one(file, message, signal, deadline) {
+  async function one(file, message, signal, deadline, trial) {
     for (;;) {
       signal.throwIfAborted()
       const row = kept(db, file.id)
@@ -150,7 +161,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
         await wait(other, signal)
         continue
       }
-      const work = run(file, message, signal, deadline)
+      const work = run(file, message, signal, deadline, trial)
       running.set(file.id, work.then(() => {}, () => {}))
       try {
         return await work
@@ -160,7 +171,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
     }
   }
 
-  async function heard(message, media, { signal, progress, apart = false, limit = WAIT }) {
+  async function heard(message, media, { signal, progress, apart = false, limit = WAIT, trial = false }) {
     const audio = media.filter(isAudio).slice(0, MAX_FILES).filter((file) => file.size <= MAX_BYTES)
     const until = Date.now() + limit
     const deadline = { signal: AbortSignal.timeout(limit), left: () => Math.max(1, until - Date.now()) }
@@ -170,7 +181,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
       if (apart) missed.set(file.id, 'This bot is kept apart from the team computer. Ask another bot.')
       else if (!computer?.put) missed.set(file.id, 'No computer is connected to hear it on.')
       else if (!kept(db, file.id)?.text) progress?.()
-      if (!missed.has(file.id)) await one(file, message, signal, deadline)
+      if (!missed.has(file.id)) await one(file, message, signal, deadline, trial)
     }
     const words = spokenWords(db, message.id)
     return {

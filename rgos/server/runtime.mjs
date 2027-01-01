@@ -32,7 +32,7 @@ import { createTranscript } from './transcript.mjs'
 import { createWriting } from './writing.mjs'
 import { createAgents } from './agents.mjs'
 import { createSteers } from './steers.mjs'
-import { createVoice, isAudio } from './voice.mjs'
+import { createVoice, isAudio, loneVoiceNote, spokenWords } from './voice.mjs'
 import { transcribe as whisper } from './transcribe.mjs'
 import { createPassages, passage } from './passages.mjs'
 import { comparisonFor, createComparisons } from './comparisons.mjs'
@@ -172,6 +172,8 @@ export function createRuntime({
   postiz,
   botComputer,
   transcribe = whisper,
+  // How long a running turn's steps wait to hear a voice note sent to it.
+  steerHearing = 120000,
   integrations,
   vault,
   agentTurns = false,
@@ -247,9 +249,42 @@ export function createRuntime({
   const steers = createSteers(db, {
     jobs: () => (closed ? [] : [...active.values()].flatMap((item) => (item.steer ? [item.steer] : []))),
     plain: plainMessage,
+    spoken: spokenNote,
     changed: (runId, threadId) => notify({ type: 'message', runId, threadId }),
   })
-  // Only what he typed, and nothing else riding on it, may join a running turn.
+  // Voice notes heard for a running turn, one try each.
+  const listening = new Map()
+  function spokenNote(run, owner) {
+    if (!loneVoiceNote(db, owner.id)) return
+    const words = spokenWords(db, owner.id)
+    if (words) return { words }
+    let heard = listening.get(owner.id)
+    if (!heard) {
+      const stop = new AbortController()
+      heard = { stop, runId: run.id }
+      listening.set(owner.id, heard)
+      let timer
+      heard.pending = Promise.race([
+        // Not inside whatever read or change asked about it.
+        Promise.resolve().then(() =>
+          closed ? undefined : voiceNotes.hear(run.id, { signal: stop.signal, limit: steerHearing, trial: true })),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, steerHearing)
+          stop.signal.addEventListener('abort', resolve, { once: true })
+        }),
+      ])
+        .catch(() => {})
+        .then(() => {
+          clearTimeout(timer)
+          // Too slow or not heard: it runs as its own turn, which listens again.
+          stop.abort()
+          heard.pending = undefined
+          if (!closed) notify({ type: 'message', runId: run.id, threadId: run.threadId })
+        })
+    }
+    return { pending: heard.pending }
+  }
+  // Only what he typed or said, and nothing else riding on it, may join a running turn.
   function plainMessage(run, owner) {
     const computer = computerLink && computerRequest(owner.text)
     return !(
@@ -262,7 +297,7 @@ export function createRuntime({
       one('SELECT 1 FROM question_turns WHERE runId=?', run.id) ||
       // A request that already ran once may have done part of its work.
       one('SELECT 1 FROM task_attempts a JOIN jobs j ON j.id=a.jobId WHERE j.runId=?', run.id) ||
-      attachments?.list(owner.id).length ||
+      (attachments?.list(owner.id).length && !loneVoiceNote(db, owner.id)) ||
       passages.isEdit(run.id) || comparisons.get(run.id) || specialists.has(run.id) ||
       board.get(run.id) || approved.get(run.id)
     )
@@ -1896,6 +1931,7 @@ export function createRuntime({
     let also = []
     if (p.type === 'stop') {
       also = steers.stop(r.id)
+      for (const heard of listening.values()) if ([r.id, ...also].includes(heard.runId)) heard.stop.abort()
       for (const id of [r.id, ...also]) {
         activity.stop(id)
         write('DELETE FROM sequences WHERE jobId IN (SELECT id FROM jobs WHERE runId=?)', id)
@@ -2185,6 +2221,7 @@ export function createRuntime({
     close() {
       if (closed) return
       closed = true
+      for (const heard of listening.values()) heard.stop.abort()
       allowances.close()
       drafts.close()
       calls.close()

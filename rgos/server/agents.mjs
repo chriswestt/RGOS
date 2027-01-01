@@ -1000,10 +1000,23 @@ export function createAgents({
     return { note: note && '\n\n' + note, waits }
   }
   const holdBack = (content) => ({ ok: false, content, summary: heldBack, kind: 'read' })
+  // A voice note he sent may say to stop, so a step that changes something waits
+  // until it is heard. The runtime bounds that wait, and Stop ends it.
+  async function heardOut(ctx) {
+    for (let pending; !ctx.signal.aborted && (pending = steer.hearing?.(ctx.job)); )
+      await new Promise((resolve) => {
+        ctx.signal.addEventListener('abort', resolve, { once: true })
+        pending.then(resolve).finally(() => ctx.signal.removeEventListener('abort', resolve))
+      })
+  }
   async function call(ctx, name, args) {
     if (!ctx.steerable || !ctx.allowed()) return perform(ctx, name, args)
-    const { note, waits } = deliver(ctx)
     const changes = ctx.kinds.get(name) === 'act'
+    if (changes) {
+      await heardOut(ctx)
+      if (ctx.signal.aborted) return holdBack('Nothing ran. This turn was stopped.')
+    }
+    const { note, waits } = deliver(ctx)
     if (changes && note) {
       ctx.notedAt = Date.now()
       return holdBack(

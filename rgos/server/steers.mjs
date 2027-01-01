@@ -9,6 +9,8 @@
 // Nothing he typed is ever lost: anything short of "answered" or "stopped" goes
 // back to the queue and runs as its own turn.
 
+import { spokenWords } from './voice.mjs'
+
 const held = "state IN ('taken','briefed')"
 const skill = /\[Skill · [^\r\n]+\]/i
 const reference = /\[Reference from [^\n]{1,96} · untrusted content\]/i
@@ -20,6 +22,9 @@ export function createSteers(db, {
   jobs = () => [],
   // Whatever else makes a message more than plain words: files, a reply, a card.
   plain = () => true,
+  // For a lone voice note: { words } once heard, or { pending } while it is being
+  // heard, which also starts that. Nothing for any other message.
+  spoken = () => undefined,
   // A message was taken or handed back outside any other change.
   changed = () => {},
 } = {}) {
@@ -59,6 +64,7 @@ export function createSteers(db, {
 
   // The messages that may join, in order. The first one that may not ends the
   // list, so nothing he sent ever jumps ahead of what he sent before it.
+  // A voice note still being heard ends the list too, and is returned as `hearing`.
   function queue(job) {
     if (!steerable(job)) return []
     const current = one(
@@ -69,7 +75,7 @@ export function createSteers(db, {
     if (!current) return []
     const found = []
     const later = many(
-      `SELECT id,requestId,model FROM runs WHERE threadId=? AND rowid>? AND status='working' ORDER BY rowid`,
+      `SELECT id,threadId,requestId,model FROM runs WHERE threadId=? AND rowid>? AND status='working' ORDER BY rowid`,
       job.threadId,
       current.turn,
     )
@@ -82,14 +88,23 @@ export function createSteers(db, {
       )
       const owner = many('SELECT id,text FROM messages WHERE runId=? AND botId IS NULL', run.id)
       const [next] = theirs
-      const [message] = owner
+      let [message] = owner
       if (
         theirs.length !== 1 || owner.length !== 1 || next.state !== 'queued' || next.parent ||
         next.botId !== job.botId || next.threadId !== job.threadId ||
-        !message.text.trim() || message.text !== next.task ||
+        (run.model && run.model !== (job.requested ?? job.preferred))
+      )
+        break
+      const voice = !message.text.trim() && spoken(run, message)
+      if (voice) {
+        if (voice.pending && plain(run, message))
+          found.hearing = { id: message.id, runId: run.id, done: voice.pending }
+        if (!voice.words) break
+        message = { id: message.id, text: voice.words }
+      } else if (!message.text.trim() || message.text !== next.task) break
+      if (
         skill.test(message.text) || reference.test(message.text) || remember.test(message.text) ||
         command.test(message.text) ||
-        (run.model && run.model !== (job.requested ?? job.preferred)) ||
         !plain(run, message)
       )
         break
@@ -99,7 +114,12 @@ export function createSteers(db, {
   }
 
   const waiting = (job) => queue(job).map(({ id, text }) => ({ id, text }))
-  const waitingRuns = () => jobs().flatMap((job) => queue(job).map((item) => item.runId))
+  // Everything he is waiting to have seen, heard or not yet.
+  const shown = (job) => {
+    const found = queue(job)
+    return found.hearing ? [...found, found.hearing] : found
+  }
+  const waitingRuns = () => jobs().flatMap((job) => shown(job).map((item) => item.runId))
   const rowsOf = (job) =>
     many(
       `SELECT s.*,r.threadId FROM steers s JOIN runs r ON r.id=s.runId
@@ -138,6 +158,8 @@ export function createSteers(db, {
   return {
     // The owner's later messages that may join this turn, oldest first.
     waiting,
+    // A promise while a voice note that may join is still being heard.
+    hearing: (job) => queue(job).hearing?.done,
     // The message now belongs to this turn. False: it is gone, say nothing of it.
     take(job, id) {
       const taken = transaction(() => {
@@ -168,7 +190,7 @@ export function createSteers(db, {
     taken: (job) =>
       rowsOf(job).map(({ messageId }) => ({
         id: messageId,
-        text: one('SELECT text FROM messages WHERE id=?', messageId).text,
+        text: one('SELECT text FROM messages WHERE id=?', messageId).text || spokenWords(db, messageId),
       })),
     // These are now written into the prompt itself.
     briefed(job) {
@@ -213,7 +235,7 @@ export function createSteers(db, {
         if (row.state === 'taken' || row.state === 'briefed') holding.set(row.runId, row.placeholderId)
       }
       for (const job of jobs())
-        for (const item of queue(job)) {
+        for (const item of shown(job)) {
           marks.set(item.id, 'waiting')
           reported.add(item.runId)
         }
