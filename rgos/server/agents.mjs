@@ -1927,6 +1927,8 @@ export function createAgents({
           )
         if (grant) write('DELETE FROM agent_grants WHERE requestId=?', grant.requestId)
         const mine = !!grant && grant.botId === job.botId
+        // An approval an earlier try of this reply held, which did not come along.
+        const lapsed = mine ? undefined : unused.get(job.messageId)
         if (mine) unused.set(job.messageId, grant)
         const approved = mine ? names(parsed(grant.keys, [])) : []
         // A card left by an earlier try of this reply no longer matches it.
@@ -2293,6 +2295,11 @@ export function createAgents({
                 ' If the page is gone, that is expected.'
               : '',
             ctx.typing ? `He approved typing ${ctx.typing.key} on ${ctx.typing.site}, and only there.` : '',
+            lapsed && broke
+              ? 'Before this turn broke off, the owner had approved this request of yours: ' +
+                JSON.stringify(lapsed.summary) +
+                '. That approval does not come along, because it may already have been used. Find out whether it was done. If it was not, ask again with request_approval.'
+              : '',
             broke
               ? 'This turn broke off partway and is starting again in a new session, so you remember none of it. You had taken ' +
                 taken +

@@ -1330,23 +1330,6 @@ export function createRuntime({
         const asked = !job.parent && one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         // Saved for this request before the tools open, from what the owner typed.
         agents.handover(ownWords(job), getThread(job.threadId))
-        // This turn is told to finish what the reply before it left undone. That older
-        // reply stops offering Resume, so the same work cannot be carried on twice.
-        const over = agents.takesOver(job)
-        if (over && one('SELECT 1 FROM messages WHERE id=? AND status=? AND text LIKE ?', over.id, 'paused', '%' + partwayEnd)) {
-          transaction(() => {
-            write(
-              "UPDATE messages SET status='error', text=replace(text, ?, ' I carry on in my next reply.') WHERE id=?",
-              partwayEnd,
-              over.id,
-            )
-            write("UPDATE jobs SET state='error' WHERE runId=? AND state='paused'", over.runId)
-            if (!one("SELECT 1 FROM jobs WHERE runId=? AND state IN ('queued','active','paused')", over.runId))
-              write("UPDATE runs SET status='error' WHERE id=? AND status='paused'", over.runId)
-          })
-          transcript.record({ runId: over.runId })
-          notify({ type: 'message', runId: over.runId, threadId: job.threadId })
-        }
         session = await agents.begin({
           job,
           bot,
@@ -1451,6 +1434,7 @@ export function createRuntime({
     active.delete(job.id)
     const run = one('SELECT id,threadId FROM runs WHERE id=?', job.runId)
     let steered = []
+    let retired
     // A turn with tools that broke off through no doing of his starts again by itself,
     // in the same reply, knowing what it had done. He is asked only when that did not help.
     // A refusal before any step is the model's answer, not a break.
@@ -1556,7 +1540,28 @@ export function createRuntime({
       } else {
         complete(job, result)
         // Sent back for a second try, the job keeps what he sent.
-        if (one('SELECT state FROM jobs WHERE id=?', job.id).state === 'done') steered = steers.settle(job)
+        if (one('SELECT state FROM jobs WHERE id=?', job.id).state === 'done') {
+          steered = steers.settle(job)
+          // This turn was told to finish what the reply before it left undone, and it has
+          // answered. That older reply stops offering Resume, so the work is not carried on twice.
+          const over = session && agents.takesOver(job)
+          if (over && one("SELECT 1 FROM messages WHERE id=? AND status='paused' AND instr(text, ?) > 0", over.id, partwayEnd)) {
+            write(
+              "UPDATE messages SET status='error', text=replace(text, ?, ' I carried on in my next reply.') WHERE id=?",
+              partwayEnd,
+              over.id,
+            )
+            // Only that bot's reply and the teammates it had asked, not another bot's in the same request.
+            write(
+              "UPDATE jobs SET state='error' WHERE state='paused' AND (messageId=? OR parent IN (SELECT id FROM jobs WHERE messageId=?))",
+              over.id,
+              over.id,
+            )
+            if (!one("SELECT 1 FROM jobs WHERE runId=? AND state IN ('queued','active','paused')", over.runId))
+              write("UPDATE runs SET status='error' WHERE id=? AND status='paused'", over.runId)
+            retired = over
+          }
+        }
       }
       if (one("SELECT 1 FROM jobs WHERE runId=? AND state IN ('queued','active')", run.id)) return 'working'
       const states = many('SELECT state FROM jobs WHERE runId=?', run.id).map((j) => j.state)
@@ -1589,6 +1594,10 @@ export function createRuntime({
     if (!carry) agents.settled(job.id)
     // Not a second finished task, so no second alert.
     for (const place of steered) notify({ type: 'message', ...place })
+    if (retired) {
+      transcript.record({ runId: retired.runId })
+      notify({ type: 'message', runId: retired.runId, threadId: job.threadId })
+    }
     if (job.boardTask && (status === 'error' || status === 'done')) {
       await board.settle(run.id, status === 'done')
       if (closed) return

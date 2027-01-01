@@ -1856,24 +1856,40 @@ test('a usage limit after a change is not tried again, and Resume carries on in 
   assert.equal(state.replies(first)[0].id, reply.id)
 })
 
-test('his next message takes over a reply that waits paused partway, which then offers no Resume', async (t) => {
+test('his next message takes over a reply that waits paused partway, and once answered that reply offers no Resume', async (t) => {
   const d = await joined(t)
   const first = await limited(d)
-  assert.equal((await d.look()).status(first), 'paused')
   const second = await d.say('what is on today')
   const own = await d.call(2)
   assert.match(own.prompt, /Current task: what is on today/)
-  // It is told to finish what the older reply left, so that one cannot be carried on as well.
+  // It is told to finish what the older reply left.
   assert.match(own.prompt, /Your previous turn in this chat broke off before it finished/)
-  const taken = await d.look()
-  assert.equal(taken.status(first), 'error')
-  assert.equal(taken.replies(first)[0].status, 'error')
-  assert.equal(taken.replies(first)[0].text, 'Usage limit reached partway through. I carry on in my next reply.')
-  await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /not available/)
-  own.done('Nothing.')
+  // Until it has answered, the older reply can still be resumed.
+  assert.equal((await d.look()).status(first), 'paused')
+  own.done('Nothing, and the invoice is out.')
   const state = await d.when(second, 'done')
-  assert.deepEqual(state.replies(second).map((m) => m.text), ['Nothing.'])
+  assert.deepEqual(state.replies(second).map((m) => m.text), ['Nothing, and the invoice is out.'])
+  assert.equal(state.status(first), 'error')
+  assert.equal(state.replies(first)[0].status, 'error')
+  assert.equal(state.replies(first)[0].text, 'Usage limit reached partway through. I carried on in my next reply.')
+  await assert.rejects(d.app.action({ type: 'resume', runId: first.runId }), /not available/)
   assert.equal(d.calls.length, 2)
+})
+
+test('a next message that fails leaves the paused reply resumable', async (t) => {
+  const d = await joined(t, { carryOn: 0 })
+  const first = await limited(d)
+  const second = await d.say('what is on today')
+  ;(await d.call(2)).fail('failed')
+  await d.when(second, 'error')
+  const state = await d.look()
+  assert.equal(state.status(first), 'paused')
+  assert.equal(state.replies(first)[0].text, 'Usage limit reached partway through. Choose Resume and I carry on from where I stopped.')
+  await d.app.action({ type: 'resume', runId: first.runId })
+  const again = await d.call(3)
+  assert.match(again.prompt, broke)
+  again.done('Invoice sent.')
+  await d.when(first, 'done')
 })
 
 test('a reply paused before it changed anything stays resumable when he sends something else', async (t) => {

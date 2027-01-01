@@ -3957,6 +3957,60 @@ test('an approved follow-up that breaks off before it changed anything keeps the
   assert.equal(machine.ran.length, 1)
 })
 
+test('an approval that did not come along is named to the next try', async (t) => {
+  const machine = computer()
+  const f = await team(t, { botComputer: machine })
+  f.play = async ({ run }) => (await run((call) => call(...askToPay)), 'Card.')
+  const first = await f.ask('pay the hosting')
+  let tries = 0
+  let paid
+  f.play = async ({ run }) => {
+    if (++tries === 1) {
+      await run((call) => call('computer_run', { command: 'ls' }))
+      cut()
+    }
+    paid = await run((call) => call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] }))
+    return 'Asked again.'
+  }
+  await approve(f, first)
+  assert.equal(tries, 2)
+  const { prompt } = f.calls.at(-1)
+  assert.match(prompt, /Before this turn broke off, the owner had approved this request of yours: "Pay the hosting\\nInvoice 12\."\. That approval does not come along/)
+  assert.doesNotMatch(prompt, /The owner approved this request of yours|you may use these keys/)
+  assert.equal(paid.ok, false)
+  assert.deepEqual(machine.ran.map((r) => r.command ?? r), ['ls'])
+})
+
+test('in a group, the next message to one bot leaves another bot’s paused reply resumable', async (t) => {
+  const f = await team(t, { botComputer: computer(), carryOn: 0 })
+  const bea = await f.bot('Bea')
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Crew', botIds: [f.botId, bea.botId] })
+  f.threadId = group.threadId
+  const isBea = (prompt) => /^You are Bea|Your name is Bea/m.test(prompt)
+  f.play = async ({ prompt, run }) => {
+    await run((call) => call('computer_run', { command: isBea(prompt) ? 'bea-send' : 'alex-send' }))
+    throw Object.assign(Error(), { code: 'quota' })
+  }
+  const first = await f.send('@everyone do your part.')
+  await f.finished(first, 'paused')
+  const paused = (await f.messages(first)).filter((m) => m.botId)
+  assert.deepEqual(paused.map((m) => m.status), ['paused', 'paused'])
+  f.play = async () => 'Done.'
+  const second = await f.send('@Alex continue.')
+  await f.finished(second)
+  const after = (await f.messages(first)).filter((m) => m.botId)
+  const alex = after.find((m) => m.botId === f.botId)
+  const other = after.find((m) => m.botId === bea.botId)
+  assert.equal(alex.status, 'error')
+  assert.match(alex.text, /I carried on in my next reply\.$/)
+  assert.equal(other.status, 'paused')
+  assert.match(other.text, /Choose Resume and I carry on from where I stopped\.$/)
+  assert.equal(f.runtime.taskDetails(first).status, 'paused')
+  await f.runtime.action({ type: 'resume', runId: first })
+  await f.finished(first, 'error')
+  assert.equal((await f.messages(first)).find((m) => m.botId === bea.botId).text, 'Done.')
+})
+
 test('an approved follow-up that breaks off after paying cannot pay again', async (t) => {
   const machine = computer()
   const f = await team(t, { botComputer: machine })
