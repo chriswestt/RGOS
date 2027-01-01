@@ -158,6 +158,33 @@ const happy = [
   ['request_approval', { summary: 'Buy a domain', details: secret }, 'Asked the owner to approve: Buy a domain', 'act'],
 ]
 
+test('app_actions looks in the app’s other connection, then at all its actions, before it comes back empty', async () => {
+  const seen = []
+  const tools = { discordbot: [{ action: 'DISCORDBOT_CREATE_MESSAGE' }], notion: [{ action: 'NOTION_ADD_ROW' }] }
+  const { call } = setup({
+    integrations: {
+      configured: true,
+      async action(input) {
+        seen.push(input)
+        if (input.action === 'list') return { items: [{ slug: 'discord' }, { slug: 'discordbot' }, { slug: 'notion' }] }
+        if (input.slug === 'notion') return { items: input.search ? [] : tools.notion }
+        return { items: tools[input.slug] ?? [] }
+      },
+    },
+  })
+  const twin = await call('app_actions', { app: 'discord', search: 'message' })
+  assert.match(twin.content, /DISCORDBOT_CREATE_MESSAGE/)
+  assert.match(twin.content, /use app \\?"discordbot\\?" in app_act/)
+  assert.equal(twin.summary, 'Looked up actions in discordbot')
+  const all = await call('app_actions', { app: 'notion', search: 'send fax' })
+  assert.match(all.content, /NOTION_ADD_ROW/)
+  assert.match(all.content, /Nothing in notion matches/)
+  // Found at once: no second look.
+  seen.length = 0
+  await call('app_actions', { app: 'discordbot', search: 'message' })
+  assert.equal(seen.length, 1)
+})
+
 test('lists every tool with a closed schema', () => {
   const { box, ctx } = setup()
   const listed = box.list(ctx)

@@ -423,8 +423,29 @@ async function appRead(deps, ctx, { app, query, selection, account }) {
   return done(reply, query ? `Read ${name} for ${quoted(query)}` : `Read ${name}`)
 }
 
+// An app can be connected twice under two names, such as Discord as the owner's
+// account and as a bot. What one has no action for, the other often does.
 async function appActions(deps, ctx, { app, search }) {
-  const reply = await deps.integrations.action({ action: 'tools', slug: app, ...(search && { search }) }, ctx.reader)
+  const find = (slug, words) => deps.integrations.action({ action: 'tools', slug, ...(words && { search: words }) }, ctx.reader)
+  const reply = await find(app, search)
+  if (!Array.isArray(reply.items) || reply.items.length) return done(reply, `Looked up actions in ${short(app, 40)}`)
+  const listed = await deps.integrations.action({ action: 'list', connected: true }, ctx.reader).catch(() => ({}))
+  const twins = (listed.items ?? [])
+    .map((item) => item.slug)
+    .filter((slug) => typeof slug === 'string' && slug !== app && (slug.startsWith(app) || app.startsWith(slug)))
+  for (const twin of twins) {
+    const other = await find(twin, search).catch(() => ({}))
+    if (other.items?.length)
+      return done(
+        { ...other, note: `${app} has no action for that. These are from ${twin}, which is connected too: use app "${twin}" in app_act.` },
+        `Looked up actions in ${short(twin, 40)}`,
+      )
+  }
+  if (search) {
+    const all = await find(app).catch(() => ({}))
+    if (all.items?.length)
+      return done({ ...all, note: `Nothing in ${app} matches “${short(search, 60)}”. These are all its actions.` }, `Looked up actions in ${short(app, 40)}`)
+  }
   return done(reply, `Looked up actions in ${short(app, 40)}`)
 }
 
