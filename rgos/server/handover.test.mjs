@@ -667,3 +667,17 @@ test('in a plain order, what the teammate is told or asked to do is not a wait o
   ])
     assert.deepEqual(who(text), [], text)
 })
+
+test('a wait on his signal counts with "the", "on my", "pending" and no subject at all', () => {
+  for (const wait of [
+    'after the green light', 'on my go', 'on my signal', 'on my word', 'pending my ok', 'pending approval', 'once approved', 'once confirmed',
+    'once cleared', 'when Dan gives the word', 'but only with my ok', 'not until I say', 'hold until I say go', 'after the go-ahead', 'after the ok',
+    'once the word is in', 'with my ok', 'once signed off', 'when Dan gives the go-ahead',
+  ])
+    for (const opener of ['', 'actually ']) assert.deepEqual(who(opener + 'ask Rachel about it ' + wait), [], opener + wait)
+  for (const text of [
+    'tell Rachel to post only with my ok', 'ask Rachel to post it after my call with Dan', 'tell Rachel to send it once the video renders',
+    'ask Rachel how it went after the launch', 'ask Rachel about the pending invoices', 'tell Rachel to hold it on my word doc', 'ask Rachel about it after the call',
+  ])
+    assert.deepEqual(who(text), ['Rachel'], text)
+})

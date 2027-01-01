@@ -116,8 +116,11 @@ const fromHim = phrases(
 )
 const saySo = phrases(
   "says ok|says okay|says yes|says so|says go|say ok|say yes|say so|approves|approve|signs off|sign off|agrees|agree|confirms|greenlights|oks it|" +
-    "gives the go-ahead|gives the go ahead|gives the ok|gives the okay|gives an ok|gives the green light|gives a thumbs up|is fine with|is ok with|is okay with|is good with",
+    "gives the word|gives the signal|gives the go|gives go ahead|gives the go-ahead|gives the go ahead|gives the ok|gives the okay|gives an ok|gives the green light|gives a thumbs up|is fine with|is ok with|is okay with|is good with",
 )
+// "After the green light" and "once approved" need no "my" and no subject.
+const theSignal = phrases('the green light|the greenlight|the go-ahead|the go ahead|the ok|the okay|the word|the signal|the approval|the sign-off|the go')
+const done = phrases('approved|confirmed|cleared|signed off')
 function onHisSignal(list) {
   return list.some((_, i) => {
     const length = take(list, i, waiting)
@@ -129,11 +132,18 @@ function onHisSignal(list) {
       // "My call with Dan" is on his calendar, and "go to" is a trip.
       return said > 0 && !(word === 'call' && clause[j + 1] === 'with') && !(word === 'go' && clause[j + 1] === 'to')
     })
-    return (signal && clause.some((word) => first.has(word))) || clause.some((_, j) => take(clause, j, fromHim) || take(clause, j, saySo))
+    const named = clause.some((_, j) => {
+      const said = take(clause, j, theSignal)
+      return said > 0 && !['to', 'live'].includes(clause[j + said])
+    })
+    return named || take(clause, 0, done) > 0 || (signal && clause.some((word) => first.has(word))) || clause.some((_, j) => take(clause, j, fromHim) || take(clause, j, saySo))
   })
 }
-// "Only with my ok" waits with no waiting word.
-const onlyWith = phrases('only with my ok|only with my okay|only with my approval|only with my permission|only with my go-ahead|only with my blessing|only with my sign-off')
+// "On my go", "pending approval": a wait with no waiting word.
+const marks = ['go', 'signal', 'word', 'ok', 'okay', 'go-ahead', 'go ahead', 'green light', 'say', 'say-so', 'approval', 'nod', 'sign-off', 'blessing', 'permission']
+const unworded = phrases(
+  marks.flatMap((mark) => [`on my ${mark}`, `with my ${mark}`, `pending ${mark}`, `pending my ${mark}`, `pending the ${mark}`]).join('|'),
+)
 // "Ask Bea if I should …" is the question itself.
 const wonders = (list) => list[0] === 'if' && ['i', 'we'].includes(list[1]) && ['should', 'can', 'could', 'need'].includes(list[2])
 // In a plain order, "to …", "that …", "if she …" and his own plans are what the
@@ -748,7 +758,8 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
       const rest = sentence.list.slice(order.next)
       const told = message(rest, order.tells)
       // Inside "to …" it is the teammate's rule.
-      if (rest.slice(told).some((_, i, own) => take(own, i, onlyWith))) return true
+      // "On my word doc" is a file.
+      if (rest.slice(told).some((_, i, own) => take(own, i, unworded) && own[i + take(own, i, unworded)] !== 'doc')) return true
       const skip = order.late ? 0 : told
       return onHisSignal(rest.slice(skip || (order.asked && wonders(rest) ? 1 : 0)))
     }
