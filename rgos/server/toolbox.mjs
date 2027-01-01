@@ -749,7 +749,7 @@ const tools = [
   tool(
     'postiz_overview',
     'read',
-    'Read the owner’s Postiz live: social channels with their ids and the posts from the last 3 and next 14 days. Use it before posting and to check what is scheduled.',
+    'Read the owner’s Postiz live: social channels with their ids and the posts from the last 90 and next 90 days. Use it before posting and to check what is scheduled.',
     object(),
     posting,
     async (deps, ctx) => {

@@ -78,7 +78,8 @@ export function createPostiz({ vault, fetcher = fetch, now = Date.now }) {
           channel: String(p.integration?.id ?? ''),
           state: clean(p.state, 20),
           at: clean(p.publishDate, 40),
-          text: fullText ? p.content ?? '' : clean(p.content, 2000),
+          // The list also goes into prompts, so a caption stays short there. The tool can ask for all of it.
+          text: fullText ? p.content ?? '' : clean(p.content, 400),
           ...(p.error && { error: clean(typeof p.error === 'string' ? p.error : JSON.stringify(p.error), 160) }),
           ...(p.releaseURL && { url: clean(p.releaseURL, 200) }),
         })),

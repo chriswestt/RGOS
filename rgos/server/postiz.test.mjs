@@ -114,7 +114,7 @@ test('full captions for deletion reviews stay out of the cached overview', async
   })
   const full = await postiz.overview(undefined, true, true)
   assert.equal(postiz.plan([{ action: 'delete', post: 'q1' }], full, [])[0].text, content)
-  assert.equal((await postiz.overview()).posts[0].text.length, 2000)
+  assert.equal((await postiz.overview()).posts[0].text.length, 400)
 })
 
 test('the overview covers 90 days each way and keeps the posts closest to now', async () => {
