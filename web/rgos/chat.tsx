@@ -52,6 +52,7 @@ import {
   FolderInput,
   Plus,
   Reply,
+  MessageCircleMore,
   RotateCw,
   TextQuote,
   Settings2,
@@ -511,6 +512,7 @@ export function Chat({
   }
   const follow = useRef(true)
   const lastBottom = useRef(0)
+  const lastHeight = useRef(0)
   const [jump, promptJump] = useState('')
   const [copyId, copied] = useState('')
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
@@ -794,6 +796,7 @@ export function Chat({
     if (list.current) {
       list.current.scrollTop = list.current.scrollHeight
       lastBottom.current = list.current.scrollTop
+      lastHeight.current = list.current.scrollHeight
     }
     follow.current = true
     promptJump('')
@@ -844,13 +847,25 @@ export function Chat({
     const stream = list.current
     const transcript = stream?.querySelector('.transcript')
     if (!stream || !transcript || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => followSizeChange())
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => followSizeChange())
+    })
     observer.observe(stream)
     observer.observe(transcript)
-    return () => observer.disconnect()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [hasMessages])
   useLayoutEffect(() => {
-    if (list.current && list.current.scrollTop < lastBottom.current - 1) follow.current = false
+    const stream = list.current
+    if (
+      stream &&
+      stream.scrollTop < lastBottom.current - 1 &&
+      stream.scrollHeight - stream.clientHeight - stream.scrollTop > 1
+    ) follow.current = false
     if (atLatest() && follow.current) bottom()
     else promptJump('New messages')
   }, [latest?.id, latest?.text, latest?.botId, rows.length])
@@ -1931,7 +1946,7 @@ export function Chat({
               onClick={chooseBot}
               title={thread.group ? 'Members' : 'Bot settings'}
             >
-              <Portrait thread={thread} bots={members} size={22} />
+              <Portrait thread={thread} bots={members} size={24} />
             </button>
             <button
               className="who-toggle"
@@ -1943,7 +1958,6 @@ export function Chat({
               onClick={() => changeDetails(!detailsOpen)}
             >
               <strong>{thread.title}</strong>
-              <ChevronDown size={14} />
             </button>
           </div>
           <div className="head-end">
@@ -2135,13 +2149,16 @@ export function Chat({
               follow.current &&
               end === rows.length &&
               distance > 1 &&
-              el.scrollTop >= lastBottom.current - 1
+              (el.scrollTop >= lastBottom.current - 1 || el.scrollHeight < lastHeight.current)
             ) {
               bottom()
               return
             }
             follow.current = end === rows.length && distance <= 1
-            if (follow.current) lastBottom.current = el.scrollTop
+            if (follow.current) {
+              lastBottom.current = el.scrollTop
+              lastHeight.current = el.scrollHeight
+            }
             // Hold the start of the visible batch while new turns arrive.
             else if (!range && !focus) showPage({ first, focus })
             promptJump((old) => (follow.current ? '' : old || 'Jump to latest'))
@@ -2490,14 +2507,15 @@ export function Chat({
           {jump && (!focus || byId.has(focus.id)) && (
             <button
               className="jump"
+              aria-label={jump}
+              title={jump}
               onClick={() => {
                 showPage(undefined)
                 if (focus) select(thread.id)
                 bottom()
               }}
             >
-              <ArrowDown size={15} />
-              {jump}
+              <ArrowDown size={17} />
             </button>
           )}
           <div className="send-extras" ref={extras}>
@@ -2708,38 +2726,6 @@ export function Chat({
                 )}
               </div>
             )}
-            {replyTo && (
-              <div className="reply-draft" role="group" aria-label="Reply reference">
-                <Reply size={16} />
-                <Quote
-                  source={unavailable ? undefined : byId.get(replyTo)}
-                  composing
-                  range={quoteRange}
-                  bots={state.bots}
-                  open={(id) => select(thread.id, { id })}
-                />
-                {quoteRange && !unavailable && (
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Edit quoted passage"
-                    disabled={pending}
-                    onClick={() => pick({ id: replyTo, initial: quoteRange })}
-                  >
-                    <TextQuote size={16} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label="Remove reply"
-                  disabled={pending}
-                  onClick={() => changeReply()}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            )}
             {comparison && (
               <CompareDraft
                 value={comparison}
@@ -2857,6 +2843,38 @@ export function Chat({
                 <span>Drop files for {thread.title}</span>
               </div>
             )}
+            {replyTo && (
+              <div className="reply-draft" role="group" aria-label="Reply reference">
+                <MessageCircleMore size={14} />
+                <Quote
+                  source={unavailable ? undefined : byId.get(replyTo)}
+                  composing
+                  range={quoteRange}
+                  bots={state.bots}
+                  open={(id) => select(thread.id, { id })}
+                />
+                {quoteRange && !unavailable && (
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-label="Edit quoted passage"
+                    disabled={pending}
+                    onClick={() => pick({ id: replyTo, initial: quoteRange })}
+                  >
+                    <TextQuote size={16} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Remove reply"
+                  disabled={pending}
+                  onClick={() => changeReply()}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
             <Popup label="More actions" button={<Plus size={20} />} className="compose-circle" align="start">
               <Menu.Item
                 disabled={pending || files.length >= maxFiles || listening || voicePrompt}
@@ -2890,7 +2908,7 @@ export function Chat({
               value={text}
               readOnly={pending}
               maxLength={16000}
-              placeholder={listening ? 'Listening…' : 'Message ' + thread.title}
+              placeholder={listening ? 'Listening…' : replyTo ? 'Reply…' : 'Message ' + thread.title}
               aria-label="Message"
               onPaste={(e) => {
                 if (e.clipboardData.files.length) {

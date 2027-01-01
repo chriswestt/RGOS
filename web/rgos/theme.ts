@@ -17,7 +17,7 @@ function paint(mode: Mode) {
   document.documentElement.dataset.theme = mode
   document
     .querySelector('meta[name=theme-color]')
-    ?.setAttribute('content', mode === 'dark' ? '#111214' : '#ffffff')
+    ?.setAttribute('content', mode === 'dark' ? '#121212' : '#ffffff')
 }
 // Show the saved scheme during startup, including a slow sign-in or pairing.
 paint(resolve(preferredTheme(), lightMode()))

@@ -2,6 +2,7 @@
 // bundle and the complete shipped Composio directory. No upstream fixtures.
 import { chromium, devices, expect, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
+import catalog from '../../rgos/server/composio-catalog.json' with { type: 'json' }
 import { once } from 'node:events'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -102,7 +103,10 @@ try {
     }
     await expect(dialog.getByRole('heading', { name: 'Composio apps', exact: true })).toBeVisible()
     await expect(rows).toHaveCount(40)
-    await expect(dialog).toContainText(/2[,.\s]?623/)
+    await expect.poll(async () => {
+      const count = (await dialog.innerText()).match(/([0-9,.\s]+) apps · Composio directory/)
+      return Number(count?.[1].replace(/\D/g, ''))
+    }).toBe(catalog.toolkits.length)
     await expect(button('All apps')).toBeVisible()
     await expect(button('Connected')).toBeVisible()
     await expect(dialog.locator('input:not([type=search])')).toHaveCount(0)

@@ -615,7 +615,14 @@
   margin-bottom: 10px;
 }
 .ca-shell[data-directory] .ca-search {
-  height: 34px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 36px;
+  box-shadow: 0 -10px 0 6px var(--panel);
+}
+.ca-shell[data-directory] .ca-scroll {
+  scroll-padding-top: 48px;
 }
 .ca-shell[data-directory] .ca-count {
   font-size: 12.5px;

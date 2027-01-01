@@ -186,7 +186,9 @@ async function check(page, hex, mode) {
       }, 0.05)
     const ratio = (a, b) => Math.max(luminance(a), luminance(b)) / Math.min(luminance(a), luminance(b))
     const style = (selector) => getComputedStyle(document.querySelector(selector))
-    const bg = style('.mine .bubble').backgroundColor
+    const bg = style('.mine .msg').backgroundColor === 'rgba(0, 0, 0, 0)'
+      ? style('.mine .bubble').backgroundColor
+      : style('.mine .msg').backgroundColor
     const reply = style('.theirs .bubble').backgroundColor
     const quote = style('.mine .reply-quote').backgroundColor
     const sender = style('.composer .send')

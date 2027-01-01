@@ -66,7 +66,7 @@ try {
       type: 'createBot',
       name,
       roleTitle,
-      instructions: notes,
+      instructions: name === 'Nova' ? 'Leave room for edits.' : notes,
       order: ['chatgpt', 'claude'],
       appearance: { icon, color, shape: 'Circle', version: null, confirmed: true },
     })
@@ -205,6 +205,13 @@ try {
     if (!mobile) {
       const grip = panel.getByRole('separator')
       const value = await grip.boundingBox()
+      const roster = page.getByRole('navigation', { name: 'Chat list' })
+      await click(button('Nova', roster))
+      await expect(panel.locator('.dt-profile')).toContainText('Nova')
+      await expect(panel).not.toContainText(notes)
+      await click(button('Atlas', roster))
+      await expect(panel.locator('.dt-profile')).toContainText('Atlas')
+      await expect(field).toHaveValue(draft)
       const w = (await panel.boundingBox()).width
       await page.mouse.move(value.x + 4, value.y + 10)
       await page.mouse.down()
@@ -280,6 +287,13 @@ try {
     await expect(panel).not.toContainText(question)
     await expect(panel).not.toContainText('Scene timings.txt')
     await layout(mobile ? 'library-phone' : 'library-desktop')
+    const librarySearch = panel.getByRole('searchbox', { name: 'Search library' })
+    await librarySearch.fill('storyboard')
+    await expect(button('Storyboard.md')).toBeVisible()
+    await expect(button('Production plan.txt')).toHaveCount(0)
+    await librarySearch.fill('Scene timings')
+    await expect(panel).toContainText('No matching files.')
+    await librarySearch.fill('')
     await click(button('Storyboard.md'))
     await expect(form('Chat files')).toContainText('Storyboard.md')
     await click(button('Close chat files', form('Chat files')))

@@ -247,3 +247,51 @@
   font-size: 13px;
   line-height: 18px;
 }
+
+.rs-pins {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.expanded .rs-pins {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding-block: 6px;
+  border: 0;
+}
+.expanded .rs-pins > div {
+  width: min(50%, 98px);
+  min-width: 0;
+}
+.expanded .rs-pins .chat-link {
+  flex-direction: column;
+  height: 98px;
+  gap: 6px;
+  padding: 8px 5px;
+}
+.expanded .rs-pins .rail-text {
+  width: 100%;
+  text-align: center;
+  font-size: 12px;
+}
+.expanded .rs-pins .rail-text small,
+.expanded .rs-pins .pinned {
+  display: none;
+}
+.expanded .rs-pins .chat-link > .dot {
+  position: absolute;
+  right: calc(50% - 30px);
+  top: 9px;
+  box-shadow: 0 0 0 2px var(--rail);
+}
+.expanded .rs-head .rs-toggle,
+.expanded .rs-label {
+  font-weight: 400;
+}
+@media (hover: hover) {
+  .expanded .rs-head:not(:hover, :focus-within) > .icon,
+  .expanded .rs-head:not(:hover, :focus-within) .rs-toggle[aria-expanded='true'] small {
+    opacity: 0;
+  }
+}

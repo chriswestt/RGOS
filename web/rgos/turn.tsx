@@ -131,6 +131,7 @@ export function Quote({
     <button
       type="button"
       className="reply-quote"
+      data-passage={range ? true : undefined}
       title="Jump to quoted message"
       aria-label={'Jump to quoted message from ' + author}
       onClick={() => open(source.id)}

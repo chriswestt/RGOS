@@ -530,3 +530,63 @@
 .shared-batch .shared-document .file-link {
   align-items: center;
 }
+
+.file-link .document-name {
+  display: flex;
+  min-width: 0;
+}
+.document-name bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.document-name span {
+  flex: none;
+}
+.bubble > .shared-document {
+  width: 245px;
+  max-width: 100%;
+  padding: 12px 8px 12px 18px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--reply) 96%, var(--text));
+  box-shadow: 0 2px 6px #0002;
+  color: var(--text);
+}
+.mine .bubble > .shared-document {
+  background: var(--sender);
+}
+.bubble > .shared-document .file-link b {
+  font-size: 14px;
+}
+.bubble > .shared-document .file-link small {
+  font-size: 13px;
+}
+.bubble > .shared-document + .shared-document {
+  margin-top: 12px;
+}
+@media (hover: hover) {
+  .shared-document:not(:hover, :focus-within) .shared-actions a {
+    opacity: 0;
+  }
+}
+
+/* Standalone documents share the message's actions but have their own card. */
+.turn article .bubble:has(> .shared-document):not(:has(> :not(.shared-document, .msg))) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: fit-content;
+}
+.turn article .bubble:has(> .shared-document):not(:has(> :not(.shared-document, .msg))) > .msg:not(:empty) {
+  padding: 8px 14px;
+  margin-top: 12px;
+  border-radius: 20px;
+  background: var(--reply);
+  width: fit-content;
+}
+.turn .mine .bubble:has(> .shared-document) > .shared-document,
+.turn .mine .bubble:has(> .shared-document) > .msg {
+  margin-left: auto;
+}
+.turn article.mine .bubble:has(> .shared-document):not(:has(> :not(.shared-document, .msg))) > .msg:not(:empty) {
+  background: var(--sender);
+}

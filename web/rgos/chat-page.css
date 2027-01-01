@@ -1,5 +1,5 @@
 .workspace:has(> .pg-side) {
-  grid-template-columns: 68px minmax(0, 1fr) auto;
+  grid-template-columns: var(--rail-size) minmax(0, 1fr) auto;
 }
 .workspace.expanded:has(> .pg-side) {
   grid-template-columns: min(var(--rail-width, 320px), 100vw - 400px) minmax(0, 1fr) auto;

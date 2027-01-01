@@ -19,6 +19,7 @@ import {
   Monitor,
   Pencil,
   Repeat2,
+  Search,
   Users,
   Video,
   X,
@@ -68,7 +69,7 @@ function initialWidth() {
   } catch {
     /* Browser storage can be unavailable. */
   }
-  return 356
+  return 316
 }
 const dialogSelector = 'dialog[open], [role="dialog"], [role="alertdialog"]'
 const summarize = (text: string) => text.trim().slice(0, 180).replace(/\s+/g, ' ')
@@ -145,6 +146,22 @@ function fileIcon(type: string) {
         : FileText
 }
 
+function LibraryImage({ file }: { file: Attachment }) {
+  const [failed, fail] = useState(false)
+  if (failed) return <ImageIcon size={17} />
+  return (
+    <img
+      className="dt-thumbnail"
+      src={'/api/attachments/' + file.id}
+      loading="lazy"
+      decoding="async"
+      fetchPriority="low"
+      alt=""
+      onError={() => fail(true)}
+    />
+  )
+}
+
 export default function Details({
   sample,
   action,
@@ -167,9 +184,11 @@ export default function Details({
   const [width, resize] = useState(initialWidth)
   const [maximum, setMaximum] = useState(480)
   const visibleWidth = Math.min(width, maximum)
+  const [fullAbout, expandAbout] = useState(false)
   const [tab, choose] = useState<Tab>(initialTab ?? 'Overview')
   const [limit, show] = useState(12)
-  const [fileLimit, showFiles] = useState(4)
+  const [query, search] = useState('')
+  const [fileLimit, showFiles] = useState(12)
   const dismiss = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -252,7 +271,8 @@ export default function Details({
   function switchTo(key: Tab, focus = false) {
     choose(key)
     show(12)
-    showFiles(4)
+    search('')
+    showFiles(12)
     if (focus)
       tabs.current?.querySelectorAll<HTMLButtonElement>('button').item(pageNames.indexOf(key))?.focus()
   }
@@ -320,14 +340,25 @@ export default function Details({
       />
     )
   }
+  const term = query.trim().toLowerCase()
+  const results = term ? attachments.filter((file) => file.name.toLowerCase().includes(term)) : attachments
+  const matches = (message: Message) =>
+    !term ||
+    message.text.toLowerCase().includes(term) ||
+    canvases
+      .get(thread.id + '.' + message.id)
+      ?.name.toLowerCase()
+      .includes(term)
   const pages = documents.filter(
     (m) => isPage(m, requests.get(m.runId)) || pageSessions.has(thread.id + '.' + m.id),
   )
-  const draftDocs = documents.filter((m) => canvases.has(thread.id + '.' + m.id))
+  const draftDocs = documents.filter((m) => canvases.has(thread.id + '.' + m.id) && matches(m))
   const pagesById = new Set(pages.map((m) => m.id))
   const textDocs = documents.filter(
     (m) => m.botId && !pagesById.has(m.id) && !canvases.has(thread.id + '.' + m.id),
   )
+  const foundPages = term ? pages.filter(matches) : pages
+  const foundReplies = term ? textDocs.filter(matches) : textDocs
   const content = (
     <>
       <div className="dt-bar">
@@ -343,14 +374,14 @@ export default function Details({
             aria-label="Edit bot avatar"
             onClick={() => launch(() => edit(bot, true))}
           >
-            <Avatar bot={bot} size={54} />
+            <Avatar bot={bot} size={60} />
             <i>
               <Pencil size={11} />
             </i>
           </button>
         ) : (
           <button className="dt-avatar" aria-label="Edit group avatar" onClick={() => launch(editGroup)}>
-            <Portrait thread={thread} bots={members} size={54} />
+            <Portrait thread={thread} bots={members} size={60} />
             <i>
               <Pencil size={11} />
             </i>
@@ -399,9 +430,21 @@ export default function Details({
         {tab === 'Overview' && (
           <>
             {bot?.instructions.trim() && (
-              <p className="dt-about" dir="auto">
-                {summarize(bot.instructions)}
-              </p>
+              <div className="dt-intro">
+                <p className="dt-about" id="dt-summary" data-expanded={fullAbout} dir="auto">
+                  {bot.instructions.trim()}
+                </p>
+                {bot.instructions.trim().length > 140 || bot.instructions.split('\n').length > 4 ? (
+                  <button
+                    className="dt-more"
+                    aria-expanded={fullAbout}
+                    aria-controls="dt-summary"
+                    onClick={() => expandAbout(!fullAbout)}
+                  >
+                    {fullAbout ? 'Show less' : 'Show more'}
+                  </button>
+                ) : null}
+              </div>
             )}
             {bot && (
               <Section
@@ -441,6 +484,21 @@ export default function Details({
         )}
         {tab === 'Library' && (
           <>
+            <label className="dt-search">
+              <Search size={16} />
+              <input
+                type="search"
+                value={query}
+                placeholder="Search"
+                aria-label="Search library"
+                onChange={(e) => {
+                  search(e.target.value)
+                  showFiles(12)
+                  show(12)
+                  if (body.current) body.current.scrollTop = 0
+                }}
+              />
+            </label>
             <Section
               title="Chat files"
               more={
@@ -450,13 +508,13 @@ export default function Details({
                 </button>
               }
             >
-              {!attachments.length && (
+              {!results.length && (
                 <p className="dt-empty">
                   <Files size={17} />
-                  No files in this chat.
+                  {term ? 'No matching files.' : 'No files in this chat.'}
                 </p>
               )}
-              {attachments.slice(0, fileLimit).map((file) => {
+              {results.slice(0, fileLimit).map((file) => {
                 const Icon = fileIcon(file.type)
                 return (
                   <Row
@@ -467,20 +525,26 @@ export default function Details({
                         ? (file.size / 1048576).toFixed(1) + ' MB'
                         : Math.ceil(file.size / 1024) + ' KB'
                     }
-                    icon={<Icon size={17} />}
+                    icon={
+                      /^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 2 * 1024 ** 2 ? (
+                        <LibraryImage file={file} />
+                      ) : (
+                        <Icon size={17} />
+                      )
+                    }
                     click={files && (() => launch(() => files(file.id)))}
                   />
                 )
               })}
-              {fileLimit < attachments.length && (
-                <button className="dt-more" onClick={() => showFiles(fileLimit + 8)}>
+              {fileLimit < results.length && (
+                <button className="dt-more" onClick={() => showFiles(fileLimit + 12)}>
                   Show more files
                 </button>
               )}
             </Section>
-            {pages.length > 0 && (
+            {foundPages.length > 0 && (
               <Section title="Pages">
-                {pages.slice(0, limit).map((message) => (
+                {foundPages.slice(0, limit).map((message) => (
                   <Row
                     key={message.id}
                     icon={<FileText size={17} />}
@@ -489,7 +553,7 @@ export default function Details({
                     click={() => launch(() => openPage(message.id))}
                   />
                 ))}
-                {limit < pages.length && (
+                {limit < foundPages.length && (
                   <button className="dt-more" onClick={() => show(limit + 12)}>
                     Show older pages
                   </button>
@@ -498,9 +562,11 @@ export default function Details({
             )}
             {!!draftDocs.length && <Section title="Canvas drafts">{draftDocs.map(documentRow)}</Section>}
             <Section title="Bot replies">
-              {!textDocs.length && <p className="dt-empty">No completed replies yet.</p>}
-              {textDocs.slice(0, limit).map(documentRow)}
-              {limit < textDocs.length && (
+              {!foundReplies.length && (
+                <p className="dt-empty">{term ? 'No matching replies.' : 'No completed replies yet.'}</p>
+              )}
+              {foundReplies.slice(0, limit).map(documentRow)}
+              {limit < foundReplies.length && (
                 <button className="dt-more" onClick={() => show(limit + 12)}>
                   Show older messages
                 </button>
@@ -570,7 +636,7 @@ export default function Details({
         aria-valuemin={312}
         aria-valuemax={maximum}
         aria-valuenow={visibleWidth}
-        onDoubleClick={() => remember(356)}
+        onDoubleClick={() => remember(316)}
         onKeyDown={(event) => {
           const next =
             event.key === 'ArrowLeft'

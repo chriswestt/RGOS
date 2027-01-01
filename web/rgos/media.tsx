@@ -424,6 +424,7 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
   const url = '/api/attachments/' + item.id
   const photo = item.type.startsWith('image/')
   const document = !/^(image|audio|video)\//.test(item.type)
+  const suffix = document && /\.[a-z0-9]{1,10}$/i.exec(item.name)
   return (
     <div className={document ? 'shared-file shared-document' : 'shared-file'}>
       {photo && (
@@ -451,7 +452,12 @@ export function SharedFile({ item, preview }: { item: Attachment; preview?: (id:
           title="Open in chat files"
         >
           {document ? <span className="page-glyph" aria-hidden="true" /> : <Files size={15} />}
-          <b>{item.name}</b>
+          {suffix && suffix.index > 0 ? (
+            <b className="document-name" title={item.name}>
+              <bdi>{item.name.slice(0, suffix.index)}</bdi>
+              <span>{suffix[0]}</span>
+            </b>
+          ) : <b>{item.name}</b>}
           <small>{fileSize(item.size)}</small>
         </button>
         <a

@@ -180,6 +180,7 @@ try {
   try {
     await btn('Alice', page.locator('.roster')).click()
     await expect(field).toHaveAttribute('placeholder', 'Message Alice')
+    await expect(field).toHaveValue('Other chat draft')
     await field.fill('Private new draft')
     await btn('Project', page.locator('.roster')).click()
     // It is already in the chat, once, and the composer is ready for more.
