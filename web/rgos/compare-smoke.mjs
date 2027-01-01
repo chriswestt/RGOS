@@ -7,6 +7,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { runWithFallback } from '../../rgos/server/providers.mjs'
 import { pickChatTool, showSettingsPart } from './check-ui.mjs'
+import { openReplyTo } from './check-ui-d.mjs'
 const wk = process.env.RGOS_WEBKIT === '1'
 const order = ['claude', 'chatgpt', 'gemini', 'grok']
 const gate = Promise.withResolvers()
@@ -197,7 +198,7 @@ try {
   await expect(menu('Auto')).toBeVisible()
   await expect(menu('Compare models')).toHaveCount(0)
   await page.keyboard.press('Escape')
-  await btn('Reply to').tap()
+  await openReplyTo(page, 'tap')
   await menu('Theo').tap()
   await open()
   await btn('Use 2 models').tap()

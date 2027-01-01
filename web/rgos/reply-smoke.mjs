@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openReplyTo } from './check-ui-d.mjs'
 
 const listeners = new Set()
 // The last steps make the provider fail outright or ask for a later retry.
@@ -70,6 +71,7 @@ try {
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
   const quote = page.getByRole('group', { name: 'Reply reference' })
   const open = async (i) => btn('Message actions', article.nth(i)).press('Enter')
+  const turnOf = (row) => row.locator('xpath=..')
   const reply = async (i) => {
     await open(i)
     await menu('Reply').tap()
@@ -82,10 +84,10 @@ try {
       })
     assert(
       await page.evaluate(() =>
-        ['html', '.stream', '.send-area', '.composer'].every((s) => {
-          const el = document.querySelector(s)
-          return el.scrollWidth <= el.clientWidth + 1
-        }),
+        // The composer area's fade reaches past it by design.
+        [...document.querySelectorAll('html,.stream,.send-area > *,.composer')].every(
+          (el) => el.scrollWidth <= el.clientWidth + 1,
+        ),
       ),
     )
   }
@@ -98,12 +100,11 @@ try {
   await expect(quote).toHaveCount(0)
   await field.fill('Other chat draft')
   await page.goBack()
-  await btn('Project', page.locator('.roster')).tap()
   await expect(quote).toContainText('A very specific reference')
   await capture('draft')
   await btn('Remove reply').tap()
   await expect(quote).toHaveCount(0)
-  await btn('Reply to').tap()
+  await openReplyTo(page, 'tap')
   await menu('Bob').tap()
   await btn('Model for this message').tap()
   await menu('Gemini').tap()
@@ -121,10 +122,11 @@ try {
     return attempts.length === 1 ? route.abort() : route.continue()
   })
   await btn('Send').tap()
-  await expect(page.locator('.out-failed')).toBeVisible()
-  await expect(quote).toHaveCount(0)
-  await expect(page.locator('article.mine .reply-quote').last()).toContainText(answer.text)
-  await btn('Send again').tap()
+  // With nothing typed since, the message and its reply go back in the box.
+  await expect(page.locator('.compose-error')).toBeVisible()
+  await expect(field).toHaveValue(text)
+  await expect(quote).toContainText('Fixture answer via claude.')
+  await btn('Send').tap()
   await expect.poll(() => attempts.length).toBe(2)
   await expect(page.locator('.out-failed')).toHaveCount(0)
   await page.unroute('**/api/action')
@@ -137,10 +139,12 @@ try {
   const sent = article.nth(2)
   await expect(sent.locator('.msg')).toHaveText(text)
   await expect(btn('Earlier messages in context', sent)).toHaveCount(0)
-  await expect(btn('Jump to quoted message from Alice', sent)).toBeVisible()
+  // A single quote sits above the sent bubble, in the same turn.
+  const sentTurn = page.locator('.turn').filter({ has: page.getByText(text, { exact: true }) })
+  await expect(btn('Jump to quoted message from Alice', sentTurn)).toBeVisible()
   await capture('sent')
   await page.reload()
-  await btn('Jump to quoted message from Alice', sent).tap()
+  await btn('Jump to quoted message from Alice', sentTurn).tap()
   await expect(page).toHaveURL(url + '#m-' + answer.id)
   await page.setViewportSize({ width: 1280, height: 800 })
   await reply(0)
@@ -248,7 +252,9 @@ try {
     resume()
   }
   await expect(article).toHaveCount(10)
-  await expect(article.nth(8).locator('.msg')).toHaveText(question)
+  // A mention shows as the bot's face and name, without the "@".
+  await expect(article.nth(8).locator('.msg')).toHaveText(question.slice(1))
+  await expect(btn('Open chat with Bob', article.nth(8))).toBeVisible()
   await expect(article.nth(9).locator('.msg')).toContainText('Fixture answer via gemini.')
   await page.unroute('**/api/action')
   assert.equal(posts.length, 1)
@@ -283,16 +289,19 @@ try {
   // A reply whose source left recall is handed back, never sent without it.
   await fail({ text: '@Bob Expand on that.', replyTo: answer.id, requestId: 'fixture-reply' })
   await expect(article).toHaveCount(18)
-  await expect(btn('Jump to quoted message from Alice', article.nth(16))).toBeVisible()
+  await expect(btn('Jump to quoted message from Alice', turnOf(article.nth(16)))).toBeVisible()
   await runtime.action({ type: 'setRecall', runId: original.runId, excluded: true })
-  await expect(btn('Jump to quoted message from Alice', article.nth(16))).toHaveCount(0)
+  await expect(btn('Jump to quoted message from Alice', turnOf(article.nth(16)))).toHaveCount(0)
   runs = await runCount()
   await again(article.nth(17)).click()
   await expect(page.locator('.compose-error')).toContainText('Send or clear your current message')
   await expect(field).toHaveValue('Unsent note')
   await field.fill('')
-  await again(article.nth(17)).click()
-  await expect(field).toHaveValue('@Bob Expand on that.')
+  // The emptied draft takes a moment to be forgotten.
+  await expect(async () => {
+    await again(article.nth(17)).click()
+    await expect(field).toHaveValue('@Bob Expand on that.', { timeout: 500 })
+  }).toPass()
   await expect(page.locator('.compose-error')).toContainText('cannot be repeated as it was')
   assert.equal(posts.length, 2)
   assert.equal(await runCount(), runs)

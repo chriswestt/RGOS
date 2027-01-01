@@ -121,7 +121,10 @@ try {
   }
   await expect(log.locator('.is-page')).toHaveCount(0)
   await expect(mine).toHaveText(task)
-  await expect(mine.locator('h2,strong,a,button')).toHaveCount(0)
+  // The words stay as typed. Only a bare address in them can be opened.
+  await expect(mine.locator('h2,strong,button')).toHaveCount(0)
+  await expect(mine.locator('a')).toHaveCount(1)
+  await expect(mine.locator('a')).toHaveAttribute('href', 'https://example.invalid/owner')
   await expect(answer.getByRole('heading', { level: 2 })).toHaveText('Friday review')
   await expect(answer.locator('strong')).toHaveText('release notes')
   await expect(answer.locator('ol')).toHaveAttribute('start', '3')

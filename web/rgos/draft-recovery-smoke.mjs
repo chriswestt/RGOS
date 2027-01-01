@@ -11,6 +11,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { pickChatTool, showSettingsPart } from './check-ui.mjs'
+import { openReplyTo } from './check-ui-d.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-drafts-'))
 const listeners = new Set()
@@ -166,7 +167,7 @@ try {
   await count(0)
   await button('Message actions', page.getByRole('article').nth(1)).press('Enter')
   await menu('Reply').click()
-  await button('Reply to').click()
+  await openReplyTo(page)
   await menu('Bob').click()
   await button('Model for this message').click()
   await menu('Gemini').click()
@@ -252,8 +253,9 @@ try {
   const receipts = (r) => (r.request().postDataJSON().action === 'check' ? r.abort() : r.continue())
   await page.route('**/api/draft-recovery', receipts)
   await button('Send').click()
-  await expect(page.locator('.out-failed')).toBeVisible()
-  await expect(field).toHaveValue('')
+  // With nothing typed since, the message goes back in the box with the reason.
+  await expect(page.locator('.compose-error')).toBeVisible()
+  await expect(field).toHaveValue(lost)
   await count(1)
   await page.unroute('**/api/draft-recovery', receipts)
   checks.length = 0
@@ -268,7 +270,8 @@ try {
   await field.fill(retry)
   await page.route('**/api/action', (r) => r.abort(), { times: 1 })
   await button('Send').click()
-  await expect(page.locator('.out-failed')).toBeVisible()
+  await expect(page.locator('.compose-error')).toBeVisible()
+  await expect(field).toHaveValue(retry)
   await count(1)
   await page.reload()
   await expect(field).toHaveValue(retry)
@@ -338,7 +341,7 @@ try {
   await page.reload()
   // A restored draft keeps its original routing, even if a bot's allowed
   // providers have changed. Sending must wait for an explicit replacement.
-  await button('Reply to').click()
+  await openReplyTo(page)
   await menu('Bob').click()
   await button('Model for this message').click()
   await menu('Gemini').click()
