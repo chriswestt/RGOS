@@ -66,8 +66,9 @@ const destinations: Destination[] = [
   },
   {
     tab: 'Usage',
-    name: 'Task history',
-    terms: 'week activity requests report chart totals completed paused',
+    name: 'Weekly usage',
+    section: 'This week',
+    terms: 'activity requests report chart totals by source bot routine',
   },
   { tab: 'Usage', name: 'Free storage', section: 'Chat server', terms: 'disk space chat server' },
   {

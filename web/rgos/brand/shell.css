@@ -135,7 +135,7 @@
     width: 87px;
   }
   :root .workspace.expanded > .roster > * {
-    width: 239px;
+    width: calc(var(--sb-width, 240px) - 1px);
   }
 }
 @media (min-width: 761px) and (prefers-reduced-motion: no-preference) {
@@ -147,8 +147,32 @@
 /* A phone on its side: keep clear of the camera and the rounded corners. */
 @media (min-width: 700px) {
   :root .workspace {
+    position: relative;
     padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
     background: linear-gradient(var(--rail) 0 0) 0 / env(safe-area-inset-left) 100% no-repeat;
+  }
+  /* Straddle the grid line so the roster's overflow clip doesn't cut off the target. */
+  .sb-resize {
+    position: absolute;
+    grid-column: 1 / 2;
+    inset: 0 -5px 0 auto;
+    width: 10px;
+    z-index: 9;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+  .sb-resize:is(:hover, :active, :focus-visible)::before {
+    content: '';
+    position: absolute;
+    inset: 0 4px;
+    background: var(--blue);
+  }
+  :root .workspace:has(> .sb-resize:active) {
+    transition: none;
+    cursor: col-resize;
+    user-select: none;
+    -webkit-user-select: none;
   }
 }
 
@@ -192,11 +216,11 @@
 
 /* Open sidebar */
 :root .workspace.expanded {
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: var(--sb-width, 240px) minmax(0, 1fr);
 }
 :root .workspace.expanded:has(> .details-pane),
 :root .workspace.expanded:has(> .pg-side) {
-  grid-template-columns: 240px minmax(0, 1fr) auto;
+  grid-template-columns: var(--sb-width, 240px) minmax(0, 1fr) auto;
 }
 :root .expanded .sb-top {
   height: 60px;
@@ -408,7 +432,7 @@
 @media (min-width: 700px) {
   /* A scrollbar that takes up room must not squeeze the rows. */
   :root .expanded .rail-list > * {
-    width: 215px;
+    width: calc(var(--sb-width, 240px) - 25px);
   }
   :root .rs-pins .portrait {
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
@@ -676,7 +700,7 @@
 :root .sb-profile > span:last-child {
   position: relative;
   top: 1px;
-  overflow: var(--name-overflow, hidden);
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }

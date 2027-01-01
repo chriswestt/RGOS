@@ -13,21 +13,25 @@ const labels = {
 export function UpdateIcon() {
   const { phase, note } = useUpdate()
   if (phase === 'hidden') return null
+  const feedback = phase === 'working' ? labels.working : note
   return (
     <>
       <button
+        type="button"
         className="sb-round up-icon"
         data-phase={phase}
         aria-label={labels[phase]}
         aria-busy={phase === 'working'}
+        aria-description={note || undefined}
+        data-tip-detail={phase === 'ready' ? 'Click to update now' : note || undefined}
         onClick={updateNow}
       >
         {phase === 'failed' ? <CloudAlert /> : <CloudDownload />}
       </button>
       <span className="up-status" role="status">
-        {note && (
-          <span className="up-note" key={phase + note}>
-            {note}
+        {feedback && (
+          <span className="up-note" key={phase + feedback}>
+            {feedback}
           </span>
         )}
       </span>

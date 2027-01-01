@@ -27,6 +27,7 @@ import { useDrawer } from './brand/drawer'
 import { useBack } from './brand/back'
 import { installHoverLabels } from './brand/hover-label'
 import { SidebarFoot, SidebarTop } from './brand/profile-menu'
+import { SidebarResize } from './brand/sidebar-resize'
 import { startAutoUpdate, useUpdateGuard } from './brand/auto-update'
 import { binding, Shortcuts, mod } from './shortcuts'
 import {
@@ -153,6 +154,7 @@ function write(k: string, value: unknown) {
 }
 // Branded builds start with the sidebar open and use one phone width throughout.
 const railKey = 'rgos.rail'
+const railWidthKey = 'rgos.rail.width'
 const lastChatKey = 'rgos.last-chat'
 // Search results show part of a message, often cut inside its formatting. Drop
 // only the marks. Things like 2**3, 5 * 3 and snake_case stay as written.
@@ -508,6 +510,15 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
     if (launch) history.replaceState({}, '', location.pathname + location.hash)
   }, [launch])
   const [wide, toggle] = useState(() => read(railKey, __BRANDED__))
+  const [railWidth, setRailWidth] = useState(() => read(railWidthKey, 240))
+  function changeRail(open: boolean, width?: number) {
+    toggle(open)
+    write(railKey, open)
+    if (width !== undefined) {
+      setRailWidth(width)
+      write(railWidthKey, width)
+    }
+  }
   const [pageSessions] = useState(() => new Map<string, PageSession>())
   const [canvases] = useState(() => new Map<string, { name: string; text: string }>())
   const drafts = useDraftBook(state.csrf)
@@ -760,10 +771,8 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
       else if (command === 'apps') connect()
       else if (command === 'create') edit()
       else if (command === 'sidebar') {
-        if (!compact) {
-          toggle(!wide)
-          write(railKey, !wide)
-        } else if (phone) changeDrawer(!drawer)
+        if (!compact) changeRail(!wide)
+        else if (phone) changeDrawer(!drawer)
         else show('search')
       } else show(command)
     }
@@ -792,10 +801,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
       </button>
     )
   }
-  const resize = () => {
-    toggle(!wide)
-    write(railKey, !wide)
-  }
+  const resize = () => changeRail(!wide)
   return (
     <>
       {state.bots.length === 0 ? (
@@ -811,6 +817,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
           }
         >
           <aside
+            id="chat-sidebar"
             className="roster"
             aria-label="Conversations"
             inert={phone && !drawer}
@@ -834,10 +841,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
                     <button
                       aria-label="Collapse sidebar"
                       className="icon"
-                      onClick={() => {
-                        toggle(false)
-                        write(railKey, false)
-                      }}
+                      onClick={resize}
                     >
                       <PanelLeft size={17} />
                     </button>
@@ -895,10 +899,7 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
               {!expanded &&
                 railButton(compact ? 'Conversations' : 'Expand sidebar', <PanelLeft />, () => {
                   if (compact) showNew()
-                  else {
-                    toggle(true)
-                    write(railKey, true)
-                  }
+                  else resize()
                 })}
               {!mobile && railButton('New conversation', <Plus />, create)}
               {!expanded && railButton('Search', <Search />, showNew)}
@@ -909,6 +910,15 @@ function Workspace({ state, refresh }: { state: Snapshot; refresh: () => Promise
             </div>
             )}
           </aside>
+          {__BRANDED__ && !phone && (
+            <SidebarResize
+              expanded={expanded}
+              preferred={railWidth}
+              details={!!thread && detailsFor?.id === thread.id}
+              preview={toggle}
+              save={changeRail}
+            />
+          )}
           {!thread && (!mobile || phone) && !roster.list.length && (
             <main className="intro">
               <h1>All chats are hidden</h1>

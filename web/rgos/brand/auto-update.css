@@ -1,9 +1,20 @@
-/* The cloud button that appears once a new version is ready. */
-:root .sb-round.up-icon {
+/* Keep the blue cloud distinct even on the compact rail's bare icon buttons. */
+:root .workspace .sb-foot > button.sb-round.up-icon[data-phase] {
+  border-radius: 50%;
+  color: #fff;
+  background: #3064d8;
+  box-shadow: none;
   animation: up-fade 0.2s ease-out;
 }
-:root .up-icon[data-phase='failed'] {
-  color: var(--danger);
+:root .workspace .sb-foot > button.sb-round.up-icon[data-phase='failed'] {
+  color: var(--bg);
+  background: var(--danger);
+}
+:root .up-icon:hover {
+  filter: brightness(1.1);
+}
+:root .up-icon:active {
+  filter: brightness(0.9);
 }
 :root .up-icon:is([data-phase='working'], [data-phase='waiting'])::after {
   content: '';
@@ -17,22 +28,27 @@
 :root .up-icon[data-phase='waiting']::after {
   animation-duration: 2.4s;
 }
-/* "You" still fits beside one more button. */
-:root .sb-foot:has(.up-icon) .sb-profile {
-  --name-overflow: visible;
+/* Follow the footer when the sidebar is resized or a phone has a bottom inset. */
+:root .sb-foot:has(.up-icon) {
+  position: relative;
 }
-/* A few words when it has to wait or did not finish. They cover nothing for
-   long and never move the buttons. */
 :root .up-status {
-  display: contents;
+  position: absolute;
+  z-index: 60;
+  bottom: calc(100% + 8px);
+  right: 12px;
+  width: max-content;
+  max-width: min(216px, 100% - 24px);
+  pointer-events: none;
+}
+:root .workspace:not(.expanded) .up-status {
+  position: fixed;
+  bottom: 104px;
+  left: 76px;
+  right: auto;
 }
 :root .up-note {
-  position: fixed;
-  z-index: 60;
-  bottom: 60px;
-  left: 12px;
-  width: max-content;
-  max-width: 216px;
+  display: block;
   padding: 5px 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -42,12 +58,7 @@
   font-size: 13px;
   line-height: 19px;
   text-wrap: balance;
-  pointer-events: none;
   animation: up-note 7s ease-out forwards;
-}
-:root .workspace:not(.expanded) .up-note {
-  bottom: 152px;
-  left: 76px;
 }
 @keyframes up-fade {
   from {
@@ -73,12 +84,7 @@
   }
 }
 @media (max-width: 699px) {
-  :root .workspace .up-note {
-    top: calc(max(12px, env(safe-area-inset-top)) + 52px);
-    right: calc(100vw - var(--drawer) + 16px);
-    bottom: auto;
-    left: auto;
-    max-width: calc(var(--drawer) - 34px);
+  :root .up-note {
     font-size: 15px;
     line-height: 20px;
   }

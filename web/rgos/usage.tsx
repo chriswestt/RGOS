@@ -1,158 +1,85 @@
 import { useState } from 'react'
-import { ArrowUpRight } from 'lucide-react'
-import { type Snapshot, type Run } from './client'
+import type { Run, Snapshot } from './client'
 import './usage.css'
 
-type Status = Run['status']
-const labels = {
-  done: 'Completed',
-  working: 'Working',
-  paused: 'Paused',
-  stopped: 'Stopped',
-  error: 'Failed',
-}
-const days = (date: Date, delta: number) =>
-  new Date(date.getFullYear(), date.getMonth(), date.getDate() + delta)
-const midnight = (ms: number) => days(new Date(ms), 0).getTime()
-const format = (date: Date | number, style: Intl.DateTimeFormatOptions) =>
-  new Date(date).toLocaleDateString(undefined, style)
-const dayLabel = (date: number) => format(date, { month: 'short', day: 'numeric' })
+const palette = ['#3d84f7', '#e8963a', '#4fb59a', '#8b5cf6', '#e5539b', '#8a8f98']
+const views = [
+  ['source', 'By source'],
+  ['bot', 'By bot'],
+  ['routine', 'By routine'],
+] as const
+type View = (typeof views)[number][0]
+const date = (at: Date) => at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
-export function TaskUsage({
-  state,
-  select,
-}: {
-  state: Snapshot
-  select: (id: string, focus?: { id: string; fromPanel?: boolean }) => void
-}) {
-  const [date, filter] = useState<number>()
-  const [kind, choose] = useState<Status>()
-  const [limit, show] = useState(5)
+/** Where this week's tasks came from, counted from the workspace itself. */
+export function WeekUsage({ state }: { state: Snapshot }) {
+  const [view, show] = useState<View>('source')
   const today = new Date()
-  const week = Array.from({ length: 7 }, (_, i) => days(today, i - 6).getTime())
-  const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
-  const threads = new Map(state.threads.map((t) => [t.id, t.title]))
-  const counts = new Map<number, number>()
-  const tasks = state.runs.filter((run) => !run.importedNote && requests.has(run.id))
-  for (const run of tasks) {
-    const day = midnight(run.createdAt)
-    counts.set(day, (counts.get(day) || 0) + 1)
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)
+  // Count requests without copying their text into the settings panel.
+  const sent = new Set(state.messages.filter((m) => !m.botId && m.text).map((m) => m.runId))
+  const runs = state.runs.filter((run) => !run.importedNote && sent.has(run.id) && run.createdAt >= start.getTime())
+  const threads = new Map(state.threads.map((t) => [t.id, t]))
+  const bots = new Map(state.bots.map((b) => [b.id, b.name]))
+  // RGOS also identifies runs older than the per-routine receipt window.
+  const byId = new Map(state.routines?.map((r) => [r.id, r.title]))
+  const routines = new Map(
+    (state.routines ?? []).flatMap((r) => r.history.flatMap((h) => (h.runId ? [[h.runId, r.title] as const] : []))),
+  )
+  const label = (run: Run) => {
+    const thread = threads.get(run.threadId)
+    const routine = run.routineId ? (byId.get(run.routineId) ?? 'Former routine') : routines.get(run.id)
+    if (view === 'routine') return routine
+    if (view === 'source') return routine ? 'Routines' : thread?.group ? 'Group chats' : 'You'
+    return thread?.group ? 'Group chats' : (bots.get(thread?.botIds[0] ?? '') ?? 'Other')
   }
-  const max = Math.max(1, ...week.map((day) => counts.get(day) || 0))
-  const period = date == null ? tasks : tasks.filter((t) => midnight(t.createdAt) === date)
-  const matches = (kind ? period.filter((r) => kind === r.status) : [...period]).reverse()
-  const title = date != null ? dayLabel(date) : 'All time'
+  const totals = new Map<string, number>()
+  for (const run of runs) {
+    const name = label(run)
+    if (name) totals.set(name, (totals.get(name) ?? 0) + 1)
+  }
+  const ranked = [...totals].sort((a, b) => b[1] - a[1])
+  const parts =
+    ranked.length > palette.length
+      ? [...ranked.slice(0, 5), ['Everything else', ranked.slice(5).reduce((sum, [, n]) => sum + n, 0)] as const]
+      : ranked
   return (
-    <section className="rp-section usage">
-      <h3>Tasks</h3>
+    <section className="rp-section wu" data-setting="This week">
+      <h3 tabIndex={-1}>This week</h3>
       <div className="rp-card">
-        <div className="usage-header">
-          <span className="usage-total">
-            <span>Total</span>
-            <strong>{period.length.toLocaleString()}</strong>
-          </span>
-          <span>
-            {date == null ? (
-              title
-            ) : (
-              <button
-                className="pill"
-                onClick={() => {
-                  filter(undefined)
-                  show(5)
-                }}
-                aria-label="Show all dates"
-              >
-                {title} ×
+        <div className="wu-top">
+          <div>
+            <strong>{runs.length.toLocaleString()}</strong>
+            <span className="rp-detail">
+              {runs.length === 1 ? 'request' : 'requests'} · {date(start)} – {date(today)}
+            </span>
+          </div>
+          <div className="wu-views" role="group" aria-label="Group requests">
+            {views.map(([id, name]) => (
+              <button key={id} type="button" aria-pressed={view === id} onClick={() => show(id)}>
+                {name}
               </button>
-            )}
-          </span>
+            ))}
+          </div>
         </div>
-        <div className="usage-week" role="group" aria-label="Tasks started in the last seven days">
-          {week.map((day) => {
-            const n = counts.get(day) || 0
-            const label = dayLabel(day) + ' · ' + n.toLocaleString() + (n === 1 ? ' task' : ' tasks')
-            return (
-              <button
-                key={day}
-                aria-label={label}
-                title={label}
-                aria-pressed={date === day}
-                onClick={() => {
-                  filter(date === day ? undefined : day)
-                  show(5)
-                }}
-              >
-                <span>{n.toLocaleString()}</span>
-                <span className="usage-plot">
-                  <i style={{ height: n ? Math.max(7, (n / max) * 100) + '%' : '2px' }} data-empty={!n} />
-                </span>
-                <span>{format(day, { weekday: 'short' })}</span>
-              </button>
-            )
-          })}
-        </div>
-        <div className="usage-kinds" role="group" aria-label="Filter by status">
-          {(Object.keys(labels) as Status[]).map((k) => (
-            <button
-              key={k}
-              aria-pressed={kind === k}
-              onClick={() => {
-                choose(kind === k ? undefined : k)
-                show(5)
-              }}
-            >
-              <i data-kind={k} />
-              <span>{labels[k]}</span>
-              <strong>{period.filter((r) => r.status === k).length.toLocaleString()}</strong>
-            </button>
+        <div className="wu-bar" aria-hidden="true">
+          {parts.map(([name, n], i) => (
+            <i key={name} style={{ flexGrow: n, background: palette[i] }} />
           ))}
         </div>
-      </div>
-      <div className="usage-history">
-        <h3 aria-live="polite">
-          {kind ? labels[kind] : 'Recent tasks'} · {title}
-        </h3>
-        {matches.length ? (
-          <div className="rp-card">
-            {matches.slice(0, limit).map((r) => {
-              const source = requests.get(r.id)!
-              const time = new Date(r.createdAt).toLocaleTimeString(undefined, {
-                hour: 'numeric',
-                minute: '2-digit',
-              })
-              return (
-                <button
-                  key={r.id}
-                  className="rp-row"
-                  onClick={() => select(r.threadId, { id: source.id, fromPanel: true })}
-                >
-                  <i data-kind={r.status} />
-                  <span className="rp-grow">
-                    <span className="usage-task">{source.text.slice(0, 220)}</span>
-                    <span className="rp-detail usage-source">{threads.get(r.threadId)}</span>
-                    <span className="rp-detail usage-stamp">
-                      {labels[r.status]} ·{' '}
-                      <time dateTime={new Date(r.createdAt).toISOString()}>
-                        {dayLabel(r.createdAt)}, {time}
-                      </time>
-                    </span>
-                  </span>
-                  <ArrowUpRight size={16} />
-                </button>
-              )
-            })}
-            {matches.length > limit && (
-              <button className="rp-row" onClick={() => show(limit + 10)}>
-                Show more tasks
-              </button>
-            )}
-          </div>
+        {parts.length ? (
+          <ul className="wu-legend">
+            {parts.map(([name, n], i) => (
+              <li key={name}>
+                <i style={{ background: palette[i] }} />
+                <bdi>{name}</bdi>
+                <span>{n.toLocaleString()}</span>
+              </li>
+            ))}
+          </ul>
         ) : (
-          <p className="rp-tip">
-            {tasks.length
-              ? 'No tasks match this selection.'
-              : 'Your requests will appear here. Files sent without text are excluded.'}
+          <p className="rp-detail">
+            {view === 'routine' && runs.length ? 'No routines ran this week.' : 'No requests this week.'}
           </p>
         )}
       </div>

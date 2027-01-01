@@ -94,6 +94,49 @@ try {
     await expect(page).toHaveTitle(/RGOS/)
     await expect(page.locator('body')).not.toContainText('Rhare')
   }
+  const sidebar = desk.locator('.workspace > .roster')
+  const edge = desk.getByRole('separator', { name: 'Resize sidebar' })
+  const toggle = desk.getByRole('button', { name: 'Toggle compact sidebar' })
+  const expectWidth = async (width) => {
+    await expect.poll(async () => Math.round((await sidebar.boundingBox()).width)).toBe(width)
+    await expect(edge).toHaveAttribute('aria-valuenow', String(width))
+    if (width > 88) {
+      const selected = sidebar.locator('.chat-link[aria-current]')
+      await expect.poll(async () => Math.round((await selected.boundingBox()).width)).toBe(width - 25)
+    }
+    await expect.poll(async () => {
+      const box = await edge.boundingBox()
+      return Math.abs(box.x + box.width / 2 - width)
+    }).toBeLessThan(2)
+  }
+  const drag = async (to, width) => {
+    const box = await edge.boundingBox()
+    await desk.mouse.move(box.x + box.width / 2, 350)
+    await desk.mouse.down()
+    await desk.mouse.move(to, 350, { steps: 10 })
+    // The list and chat should reflow before releasing the mouse.
+    await expectWidth(width)
+    await desk.mouse.up()
+    await expectWidth(width)
+  }
+  await expect(phone.locator('.sb-resize')).toHaveCount(0)
+  await expectWidth(240)
+  await drag(340, 340)
+  await desk.reload()
+  await expectWidth(340)
+  await desk.locator('.composer textarea').fill('Draft while resizing')
+  await drag(80, 88)
+  await toggle.click()
+  await expectWidth(340)
+  await toggle.click()
+  await expectWidth(88)
+  await drag(302, 302)
+  await edge.press('ArrowRight')
+  await expectWidth(318)
+  await expect(desk.locator('.composer textarea')).toHaveValue('Draft while resizing')
+  await snap(desk, 'resized')
+  await edge.dblclick()
+  await expectWidth(240)
   const send = async (page, text) => {
     const field = page.locator('.composer textarea')
     await field.fill(text)
@@ -144,7 +187,7 @@ try {
   assert.equal(state.threads.length,2)
   assert.equal(state.messages.length,4)
   assert.deepEqual(errors, [])
-  console.log('PASS WebKit desktop and phone, two-way live messages, active follow-up, drawer, switch, find, settings, draft and reload')
+  console.log('PASS WebKit desktop and phone, drag, toggle, resize persistence, live messages, drawer, switch, find, settings, draft and reload')
 } finally {
   await browser?.close()
   runtime.close()

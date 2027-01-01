@@ -103,7 +103,6 @@ export function SidebarTop({
       <button className="sb-round sb-search" aria-label="Search" onClick={search}>
         <Search />
       </button>
-      {phone && <UpdateIcon />}
       {phone && (
         <Menu.Root modal={false}>
           <Menu.Trigger
@@ -290,13 +289,13 @@ export function SidebarFoot({
             <Plus />
           </i>
         </button>
+        <UpdateIcon />
       </div>
     )
   return (
     <div className="sb-foot">
       {rail && (
         <>
-          <UpdateIcon />
           <ToggleSidebar rail={rail} resize={resize} />
           <button className="sb-round sb-new" aria-label="New bot" onClick={newBot}>
             <Plus />
@@ -304,6 +303,7 @@ export function SidebarFoot({
           <button className="sb-round" aria-label="Search" onClick={search}>
             <Search />
           </button>
+          <UpdateIcon />
           {apps}
         </>
       )}
@@ -357,8 +357,8 @@ export function SidebarFoot({
       </Menu.Root>
       {!rail && (
         <>
-          <UpdateIcon />
           {apps}
+          <UpdateIcon />
         </>
       )}
     </div>

@@ -12,7 +12,7 @@ import type { PageSession } from '../page-model'
 const every = 3 * 60_000
 const quiet = 3_000 // since any tap, key or scroll
 const midSentence = 15_000 // since the last key while the composer has text
-const buttonAfter = 4_000 // so a prompt update never flashes the button
+const autoAfter = 15_000 // give the owner time to use the button in the foreground
 const pickerLimit = 10 * 60_000 // for a file picker that never reports back
 const pickerReturn = 20_000 // a chosen photo can still be on its way
 const drawLimit = 15_000 // for a preview that can't be drawn
@@ -276,10 +276,7 @@ const away = () => document.visibilityState === 'hidden'
 function attempt(hidden = away()) {
   if (!next || asked || next.held || next.step === 'switching') return
   if (next.step === 'failed') return show('failed', unfinished)
-  if (busy(hidden)) {
-    if (Date.now() - next.since >= buttonAfter) show('ready')
-    return
-  }
+  if ((!hidden && Date.now() - next.since < autoAfter) || busy(hidden)) return show('ready')
   if (next.step === 'switched') return reopen()
   if (!claim(next.key)) {
     next.step = 'failed'
