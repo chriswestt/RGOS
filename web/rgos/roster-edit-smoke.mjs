@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
-import { expandSidebar } from './check-ui.mjs'
+import { expandSidebar, pickChatTool } from './check-ui.mjs'
 
 const runtime = createRuntime({
   path: ':memory:',
@@ -78,7 +78,7 @@ try {
   await expect(btn('Beta',page.locator('.roster'))).toHaveCount(0)
   await expect(field).toHaveValue(draft + 'More text')
   await field.fill('')
-  await btn('Bot settings').first().click()
+  await pickChatTool(page, 'Bot settings')
   await btn('Delete bot').click()
   await btn('Cancel', confirm('Alpha')).click()
   await expect(page.getByLabel('Bot name')).toHaveValue('Alpha')

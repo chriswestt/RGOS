@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, devices, expect, webkit } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
+import { pickChatTool, showBotOptions } from './check-ui.mjs'
 
 const faces = [
   'Round',
@@ -101,7 +102,7 @@ try {
     const click = (name, scope) => (phone ? button(name, scope).tap() : button(name, scope).click())
     const palette = page.getByRole('group', { name: 'Bot palette', exact: true })
     const shapes = page.getByRole('group', { name: 'Bot shape', exact: true })
-    const edit = () => click('Bot settings', page.locator('.who'))
+    const edit = () => pickChatTool(page, 'Bot settings', phone ? 'tap' : 'click')
     const portrait = page.locator('.who-toggle > span:visible .avatar')
     const draft = button('Edit avatar').locator('.avatar')
     async function shot(name) {
@@ -142,6 +143,7 @@ try {
         })
     }
     async function open() {
+      await showBotOptions(page, phone ? 'tap' : 'click')
       await click('Edit avatar')
       await expect(shapes).toBeVisible()
       await expect(shapes.getByRole('button')).toHaveCount(faces.length)
@@ -178,7 +180,7 @@ try {
   await desktop.choose('Square', desktop.shapes)
   await desktop.choose('Blue', desktop.palette)
   await desktop.shot('bot-picker-desktop')
-  await desktop.click('Create bot')
+  await desktop.click('Create')
   await expect(desktop.button('Set avatar')).toBeFocused()
   assert.deepEqual(writes, [])
   await desktop.click('Set avatar')
@@ -190,7 +192,7 @@ try {
   await desktop.choose('Drop', desktop.shapes)
   await desktop.click('Cancel')
   await expect(desktop.draft).toHaveAttribute('data-glyph', 'BotSquare')
-  await desktop.click('Create bot')
+  await desktop.click('Create')
   await expect(desktop.portrait).toHaveAttribute('data-glyph', 'BotSquare')
   await expect(desktop.portrait.locator('path[fill]')).toHaveAttribute('fill', '#1e87fc')
   const state = await runtime.snapshot()

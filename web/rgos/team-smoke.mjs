@@ -82,7 +82,7 @@ try {
   }
   async function team() {
     await page.keyboard.press('Control+,')
-    await button('Bots', dialog.getByRole('navigation')).click()
+    await button(/^(Bot|Bots and groups)$/, dialog.getByRole('navigation')).click()
     await expect(dialog.getByRole('heading', { name: 'Team chart' })).toBeVisible()
   }
   async function active(title, content = '') {
@@ -92,7 +92,7 @@ try {
   }
   await page.goto(origin)
   await openSettings(page, 'tap')
-  await button('Bots', dialog.getByRole('navigation')).click()
+  await button(/^(Bot|Bots and groups)$/, dialog.getByRole('navigation')).click()
   await expect(chart).toContainText('Create two bots')
   await expect(button('New group')).toHaveCount(0)
   await button('New bot').tap()
@@ -130,7 +130,7 @@ try {
   const edited = instructions.get('Editor') + ' ' + custom
   await brief.fill(edited)
   await expect(role('Writer')).toBeDisabled()
-  await button('Create bot').tap()
+  await button('Create').tap()
   await active('Reel reviewer')
   const direct = page.url()
   await draft.fill('Private review notes')
@@ -165,7 +165,7 @@ try {
   await button('New bot').tap()
   await role('Writer').tap()
   await titleField.fill('Publishing specialist')
-  await button('Create bot').tap()
+  await button('Create').tap()
   await active('Writer')
   const writer = page.url()
   await draft.fill('Private writing notes')

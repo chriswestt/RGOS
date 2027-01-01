@@ -16,7 +16,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPairing } from '../../rgos/server/phone-host.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createPush } from '../../rgos/server/push.mjs'
-import { openSettings } from './check-ui.mjs'
+import { openSettings, showSettingsPart } from './check-ui.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'rgos-check-'))
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
@@ -167,7 +167,10 @@ async function check(browser, tls, phone) {
   page.setDefaultTimeout(7500)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const toggle = (name) => page.getByRole('switch', { name, exact: true })
-  const open = () => openSettings(page)
+  const open = async () => {
+    await openSettings(page, phone ? 'tap' : 'click')
+    await showSettingsPart(page, 'Notifications', phone ? 'tap' : 'click')
+  }
   const checker = button('Check a bot alert')
   const send = button('Send bot test')
   const box = page.getByRole('group', { name: 'Bot alert test' })

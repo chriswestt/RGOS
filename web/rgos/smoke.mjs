@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { runWithFallback, PROVIDERS } from '../../rgos/server/providers.mjs'
-import { openSettings, expandSidebar } from './check-ui.mjs'
+import { openSettings, expandSidebar, showBotOptions, pickChatTool } from './check-ui.mjs'
 
 delete process.env.RGOS_OE_URL
 delete process.env.RGOS_OE_THREADS
@@ -95,11 +95,12 @@ try {
   }
   async function bot(name) {
     await btn('New bot').click()
-    await p.getByPlaceholder('Researcher').fill(name)
+    await p.getByLabel('Bot name').fill(name)
+    await showBotOptions(p)
     await p
       .getByPlaceholder('What should this bot always know or do?')
       .fill('Review reports and compare sources.')
-    await btn('Create bot').click()
+    await btn('Create').click()
     await chatTitle(name).waitFor()
     await portrait()
   }
@@ -137,7 +138,7 @@ try {
   assert.equal(providers.gemini.quotaHold, undefined)
   assert.ok(providers.claude.quotaHold)
   for (const id of ['grok', 'chatgpt']) runtime.releaseAllowance(id, providers[id].quotaHold.since)
-  await btn('Bot settings').click()
+  await pickChatTool(p, 'Bot settings')
   await btn('Move Grok up').click()
   await btn('Move Grok up').click()
   await screenshot('bot-editor')

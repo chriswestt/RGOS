@@ -16,7 +16,7 @@ import { createPush } from '../../rgos/server/push.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { localNotifications } from './notifications-smoke.mjs'
 import { pairedAlerts } from './paired-alerts-smoke.mjs'
-import { openSettings } from './check-ui.mjs'
+import { openSettings, showSettingsPart } from './check-ui.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'rgos-https-'))
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
@@ -144,6 +144,7 @@ try {
     true,
   )
   await openSettings(page)
+  await showSettingsPart(page, 'Notifications')
   await expect(names).toHaveCount(0)
   await expect(chats).toHaveCount(0)
   assert.equal(await page.evaluate(() => window.prompts), 0)

@@ -71,3 +71,10 @@ export async function expandSidebar(page) {
   await toggle.waitFor()
   if ((await toggle.getAttribute('aria-pressed')) === 'true') await toggle.click()
 }
+
+// The bot editor folds everything past the name under one disclosure.
+export async function showBotOptions(page, press = 'click') {
+  const more = page.locator('details.rb-more').last()
+  await more.waitFor()
+  if (!(await more.evaluate((el) => el.open))) await more.locator(':scope > summary')[press]()
+}

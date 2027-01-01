@@ -9,6 +9,7 @@ import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createAvatar } from '../../rgos/server/avatar.mjs'
 import { avatarPairing } from './avatar-paired.mjs'
 import { avatarImages } from './avatar-image-smoke.mjs'
+import { showBotOptions, pickChatTool } from './check-ui.mjs'
 
 const prompts = []
 const designs = []
@@ -136,6 +137,7 @@ try {
   await page.goto(origin)
   await button('New bot').tap()
   await page.getByLabel('Bot name').fill('Media Buyer')
+  await showBotOptions(page, 'tap')
   await button('Edit avatar').tap()
   await button('More styles').tap()
   await button('Design avatar').tap()
@@ -150,7 +152,7 @@ try {
   await expect(button('Octagon')).toHaveAttribute('aria-pressed', 'true')
   assert.match(await preview.evaluate((el) => el.style.clipPath), /^polygon/)
   await check('avatar-flux')
-  await button('Create bot').tap()
+  await button('Create').tap()
   await expect(button('Use avatar')).toBeFocused()
   await expect(page.locator('#av-decision')).toBeInViewport()
   assert.equal((await runtime.snapshot()).bots.length, 0)
@@ -222,7 +224,7 @@ try {
   await check('avatar-mobile')
   assert.equal(await sync.isChecked(), true)
   await sync.tap()
-  await button('Create bot').tap()
+  await button('Create').tap()
   await portrait.locator('svg').waitFor()
   assert.equal(await portrait.evaluate((el) => el.style.borderRadius), '50%')
   await page.reload()
@@ -232,7 +234,7 @@ try {
   assert.equal((await runtime.snapshot()).bots[0].appearance, undefined)
   assert.equal((await prefs()).avatars[id].icon, 'Bloom')
   assert.equal((await prefs()).colors[id], '#763ded')
-  await page.locator('.who-toggle > span:visible').click()
+  await pickChatTool(page, 'Bot settings')
   assert.equal(await sync.isChecked(), false)
   await button('Edit avatar').click()
   await button('More styles').click()
@@ -414,14 +416,16 @@ try {
     JSON.stringify([await runtime.snapshot(), prompts, submissions]),
     /data:image|private-photo|avatars/,
   )
-  await page.locator('.who-toggle > span:visible').click()
+  await pickChatTool(page, 'Bot settings')
+  await showBotOptions(page)
   await button('Edit avatar').click()
   await button('More styles').click()
   await button('Remove photo').click()
   await button('Circle').click()
   await button('Close').click()
   assert.equal(await saved.getAttribute('src'), selected)
-  await page.locator('.who-toggle > span:visible').click()
+  await pickChatTool(page, 'Bot settings')
+  await showBotOptions(page)
   await button('Edit avatar').click()
   await button('More styles').click()
   await button('Remove photo').click()
@@ -433,7 +437,8 @@ try {
     .first()
     .waitFor()
   assert.equal((await prefs()).avatars[id].photo, undefined)
-  await page.locator('.who-toggle > span:visible').click()
+  await pickChatTool(page, 'Bot settings')
+  await showBotOptions(page)
   await button('Edit avatar').click()
   await button('More styles').click()
   await button('Design avatar').click()
@@ -504,7 +509,8 @@ try {
   }
   assert.deepEqual((await prefs()).avatars[id].robot, originalParts)
   const reopenRobot = async () => {
-    await page.locator('.who-toggle > span:visible').click()
+    await pickChatTool(page, 'Bot settings')
+    await showBotOptions(page)
     await button('Edit avatar').click()
     await button('More styles').click()
     await expect(button('Design avatar')).toHaveAttribute('aria-pressed', 'true')
@@ -562,7 +568,8 @@ try {
   )
   await page.reload()
   await expect(saved).toHaveAttribute('src', generated)
-  await page.locator('.who-toggle > span:visible').click()
+  await pickChatTool(page, 'Bot settings')
+  await showBotOptions(page)
   await button('Edit avatar').click()
   await button('More styles').click()
   await expect(button('Photo')).toHaveAttribute('aria-pressed', 'true')

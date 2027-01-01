@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { showBotOptions, pickChatTool } from './check-ui.mjs'
 
 const listeners = new Set()
 const errors = []
@@ -112,7 +113,10 @@ try {
       }, origin)
     const page = await context.newPage()
     const activate = (locator) => (mobile ? locator.tap() : locator.press('Enter'))
-    const open = () => activate(page.locator('.who-toggle > span:visible'))
+    const open = async () => {
+      await pickChatTool(page, 'Bot settings', mobile ? 'tap' : 'click')
+      await showBotOptions(page, mobile ? 'tap' : 'click')
+    }
     const panel = dialog(page, 'Bot settings')
     const presets = dialog(page, 'Role presets')
     const picker = async (parent = panel) => {
@@ -220,7 +224,8 @@ try {
     await activate(button(panel, 'Teal'))
     const second = await context.newPage()
     await second.goto(origin + '/n/' + seed.threadId)
-    await activate(second.locator('.who-toggle > span:visible'))
+    await pickChatTool(second, 'Bot settings', mobile ? 'tap' : 'click')
+    await showBotOptions(second, mobile ? 'tap' : 'click')
     const fresh = dialog(second, 'Bot settings')
     await activate(fresh.getByRole('switch', { name: 'Disable Gemini' }))
     await brief(fresh).fill('Use only the reviewed source.')
@@ -257,7 +262,8 @@ try {
     assert.equal(recovered.appearance.color, '#096e66')
     assert.deepEqual(recovered.order, ['claude'])
     await page.keyboard.press('Control+n')
-    const create = dialog(page, 'New bot')
+    const create = dialog(page, 'Create new Bot')
+    await showBotOptions(page, mobile ? 'tap' : 'click')
     await picker(create)
     await select('Custom')
     await expect(title(create)).toBeFocused()
@@ -270,7 +276,7 @@ try {
     await expect(title(create)).toHaveValue('Content strategist')
     await expect(button(create, 'Teal')).toHaveAttribute('aria-pressed', 'true')
     await expect(brief(create)).toHaveValue(/editorial plan/)
-    await activate(button(create, 'Create bot'))
+    await activate(button(create, 'Create'))
     await expect(create).toHaveCount(0)
     const added = (await runtime.snapshot()).bots.find((b) => b.name === 'Creator ' + suffix)
     assert.equal(added.roleShared, true)

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { pickChatTool, showBotOptions } from './check-ui.mjs'
 
 const errors = []
 const listeners = new Set()
@@ -101,7 +102,7 @@ try {
     const close = (panel) => press(button(panel, 'Close'))
     const edit = dialog(page, 'Bot settings'),
       outgoing = dialog(page, 'Export template')
-    const create = dialog(page, 'New bot'),
+    const create = dialog(page, 'Create new Bot'),
       incoming = dialog(page, 'Import template')
     const photo = page.locator('.who-toggle > span:visible')
     const check = async (panel, label) => {
@@ -141,7 +142,8 @@ try {
         .setInputFiles({ name: 'private.json', mimeType: 'application/json', buffer })
     }
     await page.goto(origin + '/n/' + seed.threadId)
-    await press(photo)
+    await pickChatTool(page, 'Bot settings', mobile ? 'tap' : 'click')
+      await showBotOptions(page, mobile ? 'tap' : 'click')
     await expect(button(edit, 'Import template')).toHaveCount(0)
     await press(button(edit, 'Export template'))
     await expect(box(outgoing, 'Include instructions')).not.toBeChecked()
@@ -228,11 +230,11 @@ try {
     assert.deepEqual((await runtime.snapshot()).bots, before.bots)
     assert.equal(page.url(), origin + '/n/' + seed.threadId)
     await field(create, 'Bot name').fill(name)
-    await press(button(create, 'Create bot'))
+    await press(button(create, 'Create'))
     await expect(create.getByRole('alert')).toContainText('unique bot name')
     assert.deepEqual((await runtime.snapshot()).bots, before.bots)
     await field(create, 'Bot name').fill(name + ' copy')
-    await press(button(create, 'Create bot'))
+    await press(button(create, 'Create'))
     await expect(create).toHaveCount(0)
     const state = await runtime.snapshot(),
       saved = state.bots.at(-1)

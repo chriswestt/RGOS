@@ -145,7 +145,7 @@ try {
   const existing = 'Keep my unfinished message here.'
   await draft.fill(existing)
   await menu('Settings')
-  await btn('Bots', page.getByRole('navigation', { name: 'Settings' })).click()
+  await btn(/^(Bot|Bots and groups)$/, page.getByRole('navigation', { name: 'Settings' })).click()
   await btn('Import memory', page.getByRole('dialog', { name: 'Bots' })).click()
   await expect(field('Paste notes')).toHaveValue('')
   await dialog.getByLabel('Source', { exact: true }).selectOption('ChatGPT')

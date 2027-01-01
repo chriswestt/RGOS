@@ -129,7 +129,7 @@ try {
   async function chart() {
     await expect(draft).toBeVisible()
     await page.keyboard.press('Control+,')
-    await button('Bots', dialog.getByRole('navigation')).click()
+    await button(/^(Bot|Bots and groups)$/, dialog.getByRole('navigation')).click()
     await expect(groups).toHaveAttribute('aria-pressed', 'true')
     await expect(reports).toHaveAttribute('aria-pressed', 'false')
     await reports.press('Enter')

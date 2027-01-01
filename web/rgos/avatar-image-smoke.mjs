@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createApp } from '../../rgos/server/http.mjs'
+import { showBotOptions, pickChatTool } from './check-ui.mjs'
 
 async function portraitFixture(page) {
   const source = await page.evaluate(() => {
@@ -160,6 +161,7 @@ export async function avatarImages(browser, dist) {
     png = await portraitFixture(page)
     await button('New bot').click()
     await page.getByLabel('Bot name').fill('Studio Keeper')
+    await showBotOptions(page)
     await button('Edit avatar').click()
     await button('More styles').click()
     await button('Icon').click()
@@ -182,7 +184,7 @@ export async function avatarImages(browser, dist) {
     await button('Edit avatar').click()
     await expect(button('Edit avatar')).toHaveAttribute('aria-expanded', 'true')
     await expect(button('Use image')).toBeFocused()
-    await button('Create bot').click()
+    await button('Create').click()
     await expect(button('Use image')).toBeFocused()
     assert.equal((await runtime.snapshot()).bots.length, 0)
     await shot('avatar-image-preview')
@@ -201,7 +203,7 @@ export async function avatarImages(browser, dist) {
     await prompt.fill('Wait')
     await generate.click()
     await expect.poll(() => calls.length).toBe(4)
-    await expect(button('Create bot')).toBeDisabled()
+    await expect(button('Create')).toBeDisabled()
     await button('Cancel generation').click()
     await expect.poll(() => cancelled).toBe(true)
     await expect(generate).toBeEnabled()
@@ -231,7 +233,7 @@ export async function avatarImages(browser, dist) {
     await expect(frame.locator('img')).toHaveAttribute('src', panned)
     await button('Reset crop').click()
     await expect(frame.locator('img')).toHaveAttribute('src', full)
-    await button('Create bot').click()
+    await button('Create').click()
     await expect(portrait).toHaveAttribute('src', full)
     await page.reload()
     await expect(portrait).toHaveAttribute('src', full)
@@ -243,7 +245,8 @@ export async function avatarImages(browser, dist) {
     )
     await page.setViewportSize({ width: 320, height: 640 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.locator('.who-toggle > span:visible').tap()
+    await pickChatTool(page, 'Bot settings', 'tap')
+    await showBotOptions(page, 'tap')
     await button('Edit avatar').tap()
     await button('More styles').tap()
     styles = []
@@ -281,7 +284,8 @@ export async function avatarImages(browser, dist) {
     assert.equal(state.bots[0].appearance.photo, true)
     assert.equal(state.bots[0].appearance.robot, undefined)
     assert.equal(state.runs.length, 0)
-    await page.locator('.who-toggle > span:visible').tap()
+    await pickChatTool(page, 'Bot settings', 'tap')
+    await showBotOptions(page, 'tap')
     await button('Edit avatar').tap()
     await button('More styles').tap()
     await sync.tap()
