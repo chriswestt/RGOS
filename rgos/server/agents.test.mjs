@@ -503,10 +503,11 @@ test('a bot writes to the owner while it works, apart from its steps and its ans
   f.play = async ({ prompt, run, tools }) => {
     if (/Private delegated task/.test(prompt)) {
       assert(!tools.mcp.tools.includes('update_owner'))
-      assert.doesNotMatch(prompt, /call update_owner before any other tool/)
+      assert.doesNotMatch(prompt, /call update_owner before any tool/)
       return 'Done.'
     }
-    assert.match(prompt, /call update_owner before any other tool/)
+    assert.match(prompt, /call update_owner before any tool, command or web search/)
+    assert.match(prompt, /under 600 characters/)
     return run(async (call) => {
       for (const text of ['On it, checking now.', 'On it, checking now.', 'STRIPE_SECRET_KEY=sk_' + 'live_51abcdefghijklmnopqrstuv'])
         heard.push((await call('update_owner', { text })).ok)
