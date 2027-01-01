@@ -846,6 +846,11 @@ test('a bot that calls the computer read-only without trying it is sent back to 
   assert.equal(machine.ran.length, 1)
   assert.match(f.calls.at(-1).prompt, /You had not tried it once/)
   assert.deepEqual([reply.updates, reply.text], [undefined, 'The file is there: a.txt.'])
+  // A question about read-only access is no excuse.
+  turn = 0
+  f.play = async () => (turn++, 'Viewer gives read-only access. Editor can change files.')
+  await f.ask('What is the difference?')
+  assert.equal(turn, 1)
   // After a real try it is the bot's finding, and one that insists is not asked for ever.
   turn = 0
   f.play = async ({ run }) => (turn++, run(async (call) => (await call('file_read', { path: 'a.txt' }), excuse)))

@@ -62,6 +62,8 @@ test('only a command in full view that touches nothing but files is surely local
     'echo "unfinished',
     `echo "Here's the report" | python3 send.py --subject "Today's report"`,
     `# don't wait\n./send.sh 'now'`,
+    `echo ready;# don't wait\npython3 send.py # it's time`,
+    `ls # don't\n# won't\n./send.sh 'x'`,
     `echo it\\'s; ./send.sh 'now'`,
     `echo "a \\" b"; ./send.sh "c"`,
     'mystery',

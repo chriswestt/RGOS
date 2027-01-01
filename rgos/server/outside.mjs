@@ -48,7 +48,7 @@ export function mayLeave(command, keys) {
   // quotes. Read from left to right, so an apostrophe in a text or note opens nothing.
   left = left
     .replace(/\\\n/g, ' ')
-    .replace(/'[^']*'|"((?:[^"\\]|\\[\s\S])*)"|\\[\s\S]|(^|\s)#[^\n]*/g, (all, text, gap) =>
+    .replace(/'[^']*'|"((?:[^"\\]|\\[\s\S])*)"|\\[\s\S]|(^|[\s;|&()])#[^\n]*/gm, (all, text, gap) =>
       text === undefined ? (gap === undefined ? 'x' : gap) : /\$\(|`/.test(text) ? ' $(' + text.split(/\$\(|`/).slice(1).join('; ') : 'x',
     )
   if (/['"]/.test(left)) return true

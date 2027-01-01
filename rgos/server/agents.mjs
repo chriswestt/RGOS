@@ -22,6 +22,7 @@ const promise =
   /(?:^|[.!\n,:]\s*)(?:i'll|i will|i'm (?:going to|gonna|about to|now|keeping|moving|sending|pulling|checking|updating|fixing|writing|removing|adding|switching|putting|rebuilding|working))\b(?! (?:assume|default|treat|remember|stop|be|wait|let you|avoid|never|not|skip|keep (?:it|that|this) in mind)\b)/i
 // The program a model runs in tells it that its own folder is read-only. A bot
 // that repeats that without one step has not looked at this computer at all.
+const unable = /\b(?:i|we) (?:can't|cannot|can not|couldn't|could not|wasn't able|was not able|am not able|am unable|was unable|don't have|do not have|have no)\b|\bi'm (?:not able|unable)\b/i
 const excuse =
   /\b(?:read-?only|sandbox(?:ed)?)\b|\b(?:no|don't have|do not have|without|lack|isn't|is not)\b[^.\n]{0,30}\b(?:shell|terminal|file ?system|file|command(?:-line)?|computer|workspace|write) (?:access|tools?|permissions?)\b/i
 // Something that would have left RGOS, told as done just now.
@@ -150,7 +151,10 @@ export function createAgents({
     if (reached.size > 1000) reached.delete(reached.values().next().value)
   }
   const stepped = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND tool<>'update'", job.messageId)
-  const excuses = (job, { text }) => !!computer && !stepped(job) && excuse.test((text ?? '').replace(/[’‘]/g, "'"))
+  const excuses = (job, { text, questions }) => {
+    const words = (text ?? '').replace(/[’‘]/g, "'")
+    return !!computer && !questions && words.length <= 700 && unable.test(words) && excuse.test(words) && !stepped(job)
+  }
   const claims = (job, { text, questions }) =>
     !job.parent &&
     !questions &&
