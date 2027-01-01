@@ -1,0 +1,202 @@
+// Which clicks in the bots' browser cost money that is not ad spend. Those wait
+// for the owner's tap; everything else runs at once. Decided from what is on the
+// real page, so a model cannot talk its way past it.
+//
+// What a label cannot tell, so this lets it through and the bots' own
+// instruction has to cover it:
+// - a button that is only an icon or a picture, outside a form that says "pay";
+// - other languages ("Pagar ahora", "Jetzt kaufen");
+// - one-click offers and saved cards that charge on a plain "Continue", "Yes" or
+//   "Add" on a page whose address says nothing of money and shows no total;
+// - words of its own a site made up ("Let's go", "Make it mine", "Unlock");
+// - a switch or tick box that turns a charge on by itself (auto top-up);
+// - a button drawn by script that says one thing and does another.
+import { ads } from './app-spend.mjs'
+
+// ---- Ads never wait ----
+
+// Social sites where "Boost" or "Promote" buys an ad.
+const social = /(?:^|\.)(?:facebook|instagram|tiktok|x|twitter|linkedin|youtube|pinterest|reddit|snapchat)\.com$/
+const boost = /^(?:boost|promote)(?: (?:this |your )?(?:post|reel|video|tweet|pin|story|page))?(?: again| now)?$/
+
+// An ad manager, told by the host and the path only, never by what follows "?".
+function adPlace(host, path) {
+  // ads.google.com, ads.tiktok.com, ads.x.com, ui.ads.microsoft.com, advertising.amazon.co.uk
+  const own = /^(?:ui\.)?(?:ads|adsmanager|advertising)\.([a-z]+)\.(?:com|co\.[a-z]{2}|de|fr|ca|es|it)$/.exec(host)
+  if (own && ads.test(own[1] + '_ads')) return true
+  const parts = path.split('/')
+  const has = (...names) => names.some((name) => parts.includes(name))
+  if (/(?:^|\.)(?:facebook|instagram)\.com$/.test(host)) return has('adsmanager', 'ads', 'ad_center', 'billing_hub')
+  if (/(?:^|\.)linkedin\.com$/.test(host)) return has('campaignmanager')
+  if (host === 'studio.youtube.com') return has('promotions')
+  if (/(?:^|\.)whop\.com$/.test(host)) return has('ads')
+  return false
+}
+
+// ---- Reading the words ----
+
+// Lower case, one space, no emoji, arrows or dots around the words.
+function plain(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '')
+    .replace(/&|\+(?=\s)/g, ' and ')
+    .replace(/(\p{L})-(?=\p{L})/gu, '$1 ')
+    .replace(/[^\p{L}\p{N}$€£¥₹.,']+/gu, ' ')
+    .replace(/(?<!\d)[.,]|[.,](?!\d)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const figure = String.raw`\d(?:[\d.,]*\d)?`
+const money = new RegExp(
+  String.raw`(?:(?:us|ca|au|nz|hk)?[$€£¥₹]\s?${figure})|(?:${figure}\s?(?:[€£¥₹$]|(?:usd|eur|gbp|cad|aud|chf)\b))|(?:\b(?:usd|eur|gbp|cad|aud|chf)\s?${figure})`,
+  'gi',
+)
+// The amount to name: the one after "total" or "due", else the last one shown.
+function amount(text) {
+  const all = String(text ?? '')
+  const after = all.search(/(?<!sub[- ]?)\b(?:total|due)\b/i)
+  const found = (after >= 0 && all.slice(after).match(money)?.[0]) || all.match(money)?.at(-1)
+  return found && /[1-9]/.test(found) ? found.trim() : ''
+}
+
+// Looking, leaving, signing in, and stopping a charge.
+const harmless = [
+  /^(?:view|see|show|track|download|print|export|search|find|filter|sort|browse|compare|learn|read|manage|edit|change|back|go back|return to|close|hide|how|where|why|what)\b/,
+  /^(?:cancel|remove|delete|unsubscribe|decline|reject|no thanks|not now|maybe later|skip|stop|end (?:my |your )?(?:trial|subscription|plan)|downgrade|turn off|disable|pause)\b/,
+  /^(?:log ?in|sign ?in|log ?out|sign ?out|continue (?:with (?:google|apple|email|github|microsoft|facebook|sso)|shopping|browsing|editing|reading|as guest)|keep shopping)\b/,
+  /^(?:add(?: item)? to (?:my |your )?(?:cart|bag|basket|wish ?list|list)|save for later|apply(?: (?:coupon|code|promo|filters?|discount))?$)/,
+  /^(?:request|ask for|start) (?:a |an |my )?(?:refund|return|receipt|invoice|quote|demo)\b/,
+  /^(?:accept|allow|agree to|reject)(?: all)?(?: the)? cookies?\b|^accept all$/,
+  /^(?:order|purchase|billing|payment|transaction|donation|transfer|withdrawal) (?:history|details|status|summary|settings|info|information|methods?|preferences)\b/,
+  /^(?:your |my |all )?(?:orders|purchases|payments|payouts|billing|invoices|receipts|pricing|plans|cart|bag|basket|upgrade options)(?: and \p{L}+)?(?: \d+)?$/u,
+  /^(?:pay (?:stubs?|history|settings|slips?)|check out (?:our|the|this|these|what|how|more|my|new)\b|check out date)/,
+]
+// "Review and pay" pays, however it starts.
+const andPays = /\b(?:and|then|to) (?:pay|buy|purchase|subscribe|place (?:the |your |my )?order)\b/
+
+// What the words would do, when they say it outright.
+const says = [
+  ['order', /\b(?:place|complete|submit|send|finalize|finalise|confirm)(?: (?:the|your|my|this))? order\b|^order(?: now| today| online)?$|^order (?:now |for )?[$€£]|^(?:order|buy) again\b|^(?:1|one) click (?:order|buy)\b/],
+  ['pay', /\bpay\b(?! (?:stubs?|history|settings|slips?|attention))|\b(?:confirm|complete|submit|make|authorize|authorise|approve|send)(?: (?:the|your|my|this|a))? payment\b/],
+  ['buy', /(?<!\bbest )\bbuy\b|\bpurchase\b(?! (?:history|orders?\b|details|order history))|\b(?:complete|confirm)(?: (?:the|your|my|this))? (?:booking|reservation)\b|^(?:place(?: (?:a|your|my))? )?bid(?: now| [$€£].*)?$|^rent(?: now| hd| uhd| 4k| movie| (?:a )?number)?(?: [$€£].*)?$|\bbook (?:(?:this|my|the|a) )?(?:flight|hotel|room|trip|tickets?)s?\b|\b(?:create|claim|provision) (?:a )?(?:new )?phone number\b|\bregister (?:(?:this|my|your|the) )?domain\b/],
+  ['checkout', /\bcheck ?out\b(?! (?:settings|date|time|our|the|this|what|how|more|my|new))/],
+  ['plan', /\bsubscribe\b(?! (?:to (?:our |the |my )?(?:news\p{L}*|updates|emails?|mailing list|blog|channel|calendar|thread|notifications|feed|podcast)|via (?:rss|email)))|\b(?:start|begin|claim|redeem|activate|get|try)\b.*\btrial\b|\b(?:start|activate|confirm|choose|select)(?: (?:my|your|the|this|a|paid|monthly|annual|yearly|pro|plus|premium|team|business))* (?:plan|subscription|membership)\b|\btry\b.*\bfree for \d+|\bbecome a (?:member|patron)\b|\b(?:reactivate|resume|restart) (?:(?:my|your|the) )?(?:plan|subscription|membership)\b/u],
+  ['upgrade', /\bupgrade\b(?! (?:your |my |the )?(?:browser|app\b))|^(?:go|get) (?:pro|plus|premium)$/],
+  ['funds', /\b(?:add|load|reload|deposit)(?: (?:more|my|your))? (?:funds|money|cash)\b|\badd (?:to )?(?:(?:your|my) )?(?:api )?(?:credits?\b(?! cards?)|balance)|\b(?:top ?up|reload balance)\b|^deposit(?: now| [$€£].*)?$|^fund\b|\bauto ?(?:reload|recharge) now\b/],
+  ['move', /\bsend (?:money|funds|[$€£] ?\d)|^transfer(?: (?:now|money|funds|domains?|[$€£].*))?$|\b(?:confirm|submit|complete|make)(?: (?:the|your|this|a))? (?:transfer|withdrawal)\b|\btransfer (?:money|funds)\b|\b(?:run|approve|submit) payroll\b|\b(?:send|create|approve|confirm) payout\b|^withdraw(?:al)?(?: (?:now|funds|money|cash|balance|[$€£].*))?$/],
+  ['refund', /^(?:(?:issue|create|confirm|process|send) (?:a )?)?refund\b(?! (?:policy|history|status|details|requests?))/],
+  ['give', /\bdonate\b|\bmake (?:a )?donation\b|^(?:send |leave |add )?(?:a )?tip(?: now| [$€£]? ?\d.*)?$|\b(?:send|leave) (?:a )?(?:tip|gift)\b|\bsuper (?:chat|thanks)\b/],
+  ['renew', /(?<!auto )\brenew\b(?! (?:session|token|certificate|password|key))/],
+]
+// A price on the button next to a verb: "Get Pro for $20/month".
+const priced = /^(?:get|unlock|join|start|claim|go|activate|enroll|enrol|book|reserve|continue|confirm|send|add|register|choose|select|enable|hire|boost)\b/
+
+// Buttons that only say "yes, carry on". What they carry on is on the page.
+const confirming =
+  /^(?:(?:yes|ok|okay)\b|(?:i )?(?:agree|accept)\b|(?:confirm|continue|submit|next|done|proceed|complete|finish|approve|authorize|authorise|book|reserve|request|join|start|activate|reorder|try)\b|(?:save|agree|review) and (?:continue|confirm|submit)\b)/
+// "Confirm subscription" is about money wherever it is pressed.
+const moneyNoun = /\b(?:payment|order|purchase|subscription|billing|transfer|withdrawal)\b/
+const emailOnly = /\b(?:email|newsletter|sort)\b/
+
+// A page about paying, told by its host and path.
+const paidHost = /^(?:checkout|pay|payment|payments|billing|buy|cart|secure checkout)\./
+const paidPart = /^(?:checkout|checkouts|payment|payments|pay|billing|cart|basket|bag|order|orders|subscribe|subscription|subscriptions|upgrade|purchase|buy|buyflow|donate)$/
+// Lists of what was already bought, where "Next" only turns the page.
+const pastPages = /(?:order|billing|payment|purchase|transaction)s?[-_/]?history|\/invoices?(?:\/|$)/
+function paidPage(host, path) {
+  if (pastPages.test(path)) return false
+  return paidHost.test(host) || path.split(/[^a-z]+/).some((part) => paidPart.test(part))
+}
+
+// Sites where an everyday word moves money.
+const moneySite = /(?:^|\.)(?:paypal|venmo|wise|revolut|mercury)\.com$|(?:^|\.)cash\.app$/
+const rides = /(?:^|\.)(?:uber|lyft)\.com$/
+// Where a new server or database starts a bill.
+const clouds = /(?:^|\.)(?:console\.hetzner\.(?:com|cloud)|digitalocean\.com|console\.aws\.amazon\.com|console\.cloud\.google\.com|portal\.azure\.com|render\.com|supabase\.com|linode\.com|vultr\.com|fly\.io|heroku\.com|railway\.(?:app|com))$/
+
+// What the label says it will do, or ''.
+function kind(text, host) {
+  if (!text) return ''
+  if (!andPays.test(text) && harmless.some((pattern) => pattern.test(text))) return ''
+  // On YouTube and for a newsletter, subscribing is free.
+  if (/(?:^|\.)youtube\.com$/.test(host) && /^subscribe(?:d)?(?: [\d.,]+ ?[kmb]?)?$/.test(text)) return ''
+  if (moneySite.test(host) && /^(?:send(?: now| money| payment)?|transfer|convert and send)$/.test(text)) return 'move'
+  if (rides.test(host) && /^(?:request|confirm|choose)\b(?! (?:a )?(?:receipt|help|data|pickup|pick up|destination|location))/.test(text)) return 'ride'
+  if (clouds.test(host) && /^(?:create|launch|deploy|provision)(?: (?:a|new|web))* (?:server|droplet|cluster|database|instance|project|service|vm|virtual machine)s?\b/.test(text)) return 'server'
+  const found = says.find(([, pattern]) => pattern.test(text))
+  if (found) return found[0]
+  return priced.test(text) && amount(text) ? 'buy' : ''
+}
+
+const doing = {
+  order: 'place an order',
+  pay: 'make a payment',
+  buy: 'buy something',
+  checkout: 'go to checkout to pay',
+  plan: 'start a paid plan or trial',
+  upgrade: 'pay for an upgrade',
+  funds: 'add money to an account',
+  move: 'move money',
+  give: 'give money away',
+  refund: 'send a refund',
+  server: 'start a server that is billed',
+  renew: 'pay for a renewal',
+  ride: 'order a ride',
+  confirm: 'confirm a payment or order',
+}
+
+// Typing places: their own name is not something that gets pressed. Enter there presses the form's button.
+const fields = /^(?:textbox|searchbox|combobox|spinbutton|input|textarea|textfield|text|email|password|tel|number|search)$/
+// Picking one of these buys nothing until a button is pressed.
+const choices = /^(?:checkbox|radio|switch|tab|option|menuitemcheckbox|menuitemradio)$/
+
+// label, role: the control. form: the submit label of its form. url: the page.
+// total: an order total shown near it. key: the key pressed, when it is not a click.
+export function holds({ label, role, form, url, total, key } = {}) {
+  let host = ''
+  let path = ''
+  try {
+    const page = new URL(String(url))
+    host = page.hostname.toLowerCase().replace(/\.$/, '')
+    path = (page.pathname + page.hash.split('?')[0]).toLowerCase()
+  } catch {}
+  const site = host.replace(/^www\./, '')
+  const no = { hold: false, why: '', site }
+  const text = plain(label)
+  const submit = plain(form)
+  if (adPlace(site, path) || (social.test(host) && (boost.test(text) || boost.test(submit)))) return no
+
+  const what = String(role ?? '').toLowerCase()
+  const typing = fields.test(what)
+  const enter = /^(?:enter|return|numpadenter)$/i.test(String(key ?? ''))
+  if (choices.test(what) && !enter) return no
+  // The control's own words count only when it is something you press.
+  const own = typing || choices.test(what) ? '' : text
+  // "Cancel" or "Edit" inside a payment form does not send it.
+  if (own && !andPays.test(own) && harmless.some((pattern) => pattern.test(own))) return no
+
+  const sum = amount(total)
+  const yes = (found) => {
+    const shown = sum || amount(label) || amount(form)
+    return { hold: true, why: `This would ${doing[found]}${site ? ` on ${site}` : ''}${shown ? ` for ${shown}` : ''}.`, site }
+  }
+  const direct = kind(own, host)
+  if (direct) return yes(direct)
+
+  // Whether pressing this sends the form, as far as the words can tell.
+  const vague = confirming.test(own)
+  const sends = typing || enter || !own || vague || /^send(?: now)?$/.test(own)
+  const behind = sends ? kind(submit, host) : ''
+  if (behind) return yes(behind)
+
+  // A field or an unnamed button is judged by the button its form would press.
+  const pressed = own || (sends ? submit : '')
+  if (!confirming.test(pressed)) return no
+  if (moneyNoun.test(pressed) && !emailOnly.test(pressed)) return yes('confirm')
+  if (paidPage(host, path) || (moneyNoun.test(submit) && !emailOnly.test(submit))) return yes('confirm')
+  // A total beside a field says nothing about what Enter does there.
+  return sum && own ? yes('confirm') : no
+}

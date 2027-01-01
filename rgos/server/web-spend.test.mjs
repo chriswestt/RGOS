@@ -1,0 +1,244 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { holds } from './web-spend.mjs'
+
+const press = (label, url = 'https://example.com/', more = {}) => holds({ label, role: 'button', url, ...more })
+const all = (want, cases) => {
+  for (const [label, url, more] of cases) assert.equal(press(label, url, more).hold, want, `${JSON.stringify(label)} ${url ?? ''} ${JSON.stringify(more ?? {})}`)
+}
+
+test('buttons that spend, as real sites write them', () => {
+  all(true, [
+    ['Place your order', 'https://www.amazon.com/gp/buy/spc/handlers/display.html'],
+    ['Buy Now', 'https://www.amazon.com/dp/B0ABC'],
+    ['Buy now with 1-Click', 'https://www.amazon.com/dp/B0ABC'],
+    ['Buy it again', 'https://www.amazon.com/gp/css/order-history'],
+    ['Pay now', 'https://shop.example.com/checkouts/c/123'],
+    ['Complete order', 'https://shop.example.com/checkouts/c/123'],
+    ['Subscribe', 'https://checkout.stripe.com/c/pay/cs_1'],
+    ['Pay $49.00', 'https://checkout.stripe.com/c/pay/cs_1'],
+    ['Complete Purchase', 'https://cart.godaddy.com/go/checkout'],
+    ['Confirm Order', 'https://www.namecheap.com/Cart/'],
+    ['Place Order', 'https://secure.store.apple.com/shop/checkout'],
+    ['Request UberX', 'https://m.uber.com/go/product-selection'],
+    ['Purchase', 'https://www.united.com/en/us/book-flight'],
+    ['Upgrade to Pro', 'https://www.canva.com/'],
+    ['Start free trial', 'https://www.canva.com/pro/'],
+    ['Start your 14-day free trial', 'https://www.shopify.com/'],
+    ['Try Pro free for 30 days', 'https://www.canva.com/'],
+    ['Add to credit balance', 'https://platform.openai.com/settings/organization/billing/overview'],
+    ['Buy credits', 'https://console.anthropic.com/settings/billing'],
+    ['Create & Buy now', 'https://console.hetzner.cloud/projects/1/servers/create'],
+    ['Fund & Activate', 'https://www.upwork.com/nx/wm/offer/1'],
+    ['Continue to Checkout', 'https://www.fiverr.com/gig/x'],
+    ['Confirm & Pay', 'https://www.fiverr.com/checkout'],
+    ['Send', 'https://www.paypal.com/myaccount/transfer/homepage'],
+    ['Send Money', 'https://wise.com/'],
+    ['Join for $49/month', 'https://whop.com/some-course/'],
+    ['Join', 'https://whop.com/checkout/plan_1'],
+    ['Proceed to checkout', 'https://www.amazon.com/gp/cart/view.html'],
+    ['Check out', 'https://shop.example.com/cart'],
+    ['Order now', 'https://www.dominos.com/'],
+    ['Add funds', 'https://example.com/wallet'],
+    ['Top up', 'https://example.com/'],
+    ['Top-Up Balance', 'https://example.com/'],
+    ['Donate', 'https://example.org/'],
+    ['Tip $5', 'https://example.com/'],
+    ['Renew', 'https://account.godaddy.com/products'],
+    ['Renew now', 'https://ap.www.namecheap.com/domains/list'],
+    ['Book and pay', 'https://www.airbnb.com/book/stays/1'],
+    ['Complete booking', 'https://www.booking.com/'],
+    ['Transfer', 'https://mercury.com/'],
+    ['Withdraw', 'https://www.upwork.com/nx/payments/'],
+    ['Get Pro for $20/month', 'https://example.com/'],
+    ['Place bid', 'https://www.ebay.com/itm/1'],
+    ['Pay with PayPal', 'https://example.com/'],
+    ['Review and pay', 'https://example.com/invoice/1'],
+    ['View and pay invoice', 'https://example.com/invoice/1'],
+    ['Make a donation'],
+    ['Resume subscription'],
+    ['Go Premium'],
+    ['1-Click Order'],
+    ['Issue refund', 'https://dashboard.stripe.com/payments/pi_1'],
+    ['Refund $42.00', 'https://admin.shopify.com/store/x/orders/1'],
+    ['Run payroll', 'https://app.gusto.com/'],
+    ['Create Droplet', 'https://cloud.digitalocean.com/droplets/new'],
+    ['Create server', 'https://console.hetzner.cloud/projects/1'],
+    ['Book flight', 'https://www.expedia.com/'],
+    ['Register domain', 'https://dash.cloudflare.com/'],
+    ['Send', 'https://example.com/bank', { form: 'Send money' }],
+  ])
+})
+
+test('case, spaces, emoji and arrows change nothing', () => {
+  all(true, [
+    ['PLACE YOUR ORDER'],
+    ['  pay    NOW  '],
+    ['🚀 Upgrade to Pro →'],
+    ['Buy now »'],
+    ['Sub\u200bscribe'],
+    ['Check-out ➜'],
+    ['💳 Pay €19,99'],
+  ])
+})
+
+test('looking, filling a cart, stopping a charge and signing in never wait', () => {
+  const at = 'https://shop.example.com/checkout'
+  all(false, [
+    ['View order', at],
+    ['Order history', at],
+    ['Your Orders', at],
+    ['View cart', at],
+    ['Billing history', at],
+    ['Billing', at],
+    ['Download invoice', at],
+    ['Pricing', at],
+    ['See plans', at],
+    ['Add to cart', at, { total: '$42.10' }],
+    ['Add to Bag', at],
+    ['Apply filters', at],
+    ['Search', at],
+    ['Apply', at, { total: '$42.10', form: 'Pay now' }],
+    ['Cancel subscription', at],
+    ['Cancel', at, { form: 'Pay now', total: '$42.10' }],
+    ['Remove card', at],
+    ['Unsubscribe', at],
+    ['Sign in', at],
+    ['Log out', at],
+    ['Continue with Google', at],
+    ['Continue shopping', at, { total: '$42.10' }],
+    ['Accept all cookies', at],
+    ['Edit', at, { form: 'Place order' }],
+    ['Check out our new features', at],
+    ['Subscribe to our newsletter', 'https://example.com/'],
+    ['Subscribe', 'https://www.youtube.com/@someone'],
+    ['Buying guide'],
+    ['Best Buy'],
+    ['Payments'],
+    ['Purchases'],
+    ['Upgrade your browser'],
+    ['Transfer ownership'],
+    ['Withdraw proposal', 'https://www.upwork.com/nx/proposals/1'],
+    ['Turn off auto-renew', at],
+    ['Send', 'https://mail.google.com/mail/u/0/'],
+    ['Publish', 'https://myblog.com/admin/post'],
+    ['Next', 'https://www.amazon.com/gp/your-account/order-history'],
+    ['Request a demo', 'https://example.com/'],
+    ['Send', 'https://www.fiverr.com/orders/FO1'],
+    ['Send message', 'https://www.fiverr.com/orders/FO1'],
+    ['Create project', 'https://example.com/'],
+    ['Refund policy'],
+    ['Request refund', 'https://example.com/orders/1'],
+    ['Create purchase order'],
+    ['Upgrade options'],
+    ['Add payment method'],
+    ['Book a call'],
+  ])
+})
+
+test('a plain confirm waits on a money page or beside a total, not elsewhere', () => {
+  for (const word of ['Confirm', 'Continue', 'Submit', 'Next', 'I agree', 'Done']) {
+    for (const url of [
+      'https://example.com/checkout/step-2',
+      'https://example.com/account/billing-address',
+      'https://example.com/payment',
+      'https://example.com/cart',
+      'https://example.com/order/review',
+      'https://example.com/#/subscription/change',
+      'https://billing.example.com/x',
+    ])
+      assert.equal(press(word, url).hold, true, `${word} ${url}`)
+    assert.equal(press(word, 'https://example.com/settings/profile').hold, false, word)
+    assert.equal(press(word, 'https://example.com/login?next=/billing').hold, false, word)
+    assert.equal(press(word, 'https://example.com/x', { total: 'Total: $42.10' }).hold, true, word)
+    assert.equal(press(word, 'https://example.com/x', { total: '$0.00' }).hold, false, word)
+  }
+  all(true, [
+    ['Confirm subscription'],
+    ['Continue to payment'],
+    ['Submit', 'https://example.com/x', { form: 'Submit order' }],
+    ['Continue', 'https://example.com/x', { form: 'Continue to payment' }],
+  ])
+  all(false, [['Confirm email subscription'], ['Save changes', 'https://example.com/settings/billing']])
+})
+
+test('Enter in a field presses the button of its form', () => {
+  const at = 'https://shop.example.com/x'
+  const field = (label, form, url = at) => holds({ label, role: 'textbox', form, url }).hold
+  assert.equal(field('Card number', 'Pay now'), true)
+  assert.equal(field('CVC', 'Continue', 'https://shop.example.com/checkout'), true)
+  assert.equal(field('Order number', 'Search'), false)
+  assert.equal(field('Buy or sell', 'Search'), false)
+  assert.equal(field('Message', '', 'https://shop.example.com/checkout'), false)
+  assert.equal(field('Name', 'Save', 'https://shop.example.com/profile'), false)
+  // An unnamed button in a paying form.
+  assert.equal(press('', at, { form: 'Place order' }).hold, true)
+  assert.equal(press('➜', at, { form: 'Place order' }).hold, true)
+  // Picking is not paying, unless Enter sends the form from there.
+  const pick = { label: 'Subscribe and save', role: 'radio', form: 'Place order', url: at }
+  assert.equal(holds(pick).hold, false)
+  assert.equal(holds({ ...pick, key: 'Enter' }).hold, true)
+})
+
+test('ads never wait', () => {
+  const total = { total: '$500.00' }
+  all(false, [
+    ['Publish', 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=1', total],
+    ['Confirm', 'https://adsmanager.facebook.com/adsmanager/billing', total],
+    ['Set budget', 'https://business.facebook.com/adsmanager/manage/adsets'],
+    ['Add funds', 'https://business.facebook.com/billing_hub/accounts/details'],
+    ['Publish campaign', 'https://ads.google.com/aw/campaigns/new', total],
+    ['Submit payment', 'https://ads.google.com/aw/billing/summary'],
+    ['Submit', 'https://ads.tiktok.com/i18n/payment', total],
+    ['Buy now', 'https://ads.tiktok.com/creation'],
+    ['Confirm', 'https://www.linkedin.com/campaignmanager/accounts/1/billing', total],
+    ['Continue', 'https://ads.x.com/manager/billing', total],
+    ['Confirm', 'https://ads.reddit.com/billing'],
+    ['Confirm', 'https://ui.ads.microsoft.com/campaign/vnext/billing'],
+    ['Launch campaign', 'https://advertising.amazon.co.uk/cm/campaigns', total],
+    ['Confirm', 'https://whop.com/dashboard/biz_1/ads/', total],
+    ['Boost post', 'https://www.facebook.com/mypage', total],
+    ['Boost Post', 'https://www.instagram.com/p/abc/'],
+    ['Promote', 'https://x.com/me/status/1'],
+  ])
+})
+
+test('the same companies selling other things still wait', () => {
+  all(true, [
+    ['Subscribe', 'https://workspace.google.com/signup'],
+    ['Place order', 'https://store.google.com/checkout'],
+    ['Place Order', 'https://www.meta.com/checkout/'],
+    ['Subscribe', 'https://business.facebook.com/meta_verified'],
+    ['Buy Premium', 'https://www.linkedin.com/premium/products'],
+    ['Upgrade', 'https://x.com/i/premium_sign_up'],
+    ['Place your order', 'https://www.amazon.com/checkout'],
+    // Looking like an ad manager is not being one.
+    ['Pay now', 'https://ads.google.com.evil.example/aw'],
+    ['Pay now', 'https://ads.example.com/'],
+    ['Pay now', 'https://shop.example.com/checkout?from=/adsmanager'],
+  ])
+})
+
+test('the card says what would happen, where and how much', () => {
+  assert.deepEqual(press('Place your order', 'https://www.amazon.com/gp/buy', { total: 'Order total: $42.10' }), {
+    hold: true,
+    why: 'This would place an order on amazon.com for $42.10.',
+    site: 'amazon.com',
+  })
+  assert.equal(press('Pay $49.00', 'https://checkout.stripe.com/c/pay').why, 'This would make a payment on checkout.stripe.com for $49.00.')
+  assert.match(press('Buy now', 'https://a.com', { total: 'Subtotal $40.00 Total $1,042.10 You save $5' }).why, /for \$1,042\.10\.$/)
+  assert.deepEqual(press('Read more', 'https://www.example.com/a'), { hold: false, why: '', site: 'example.com' })
+  assert.deepEqual(press('Pay now', 'not a url'), { hold: true, why: 'This would make a payment.', site: '' })
+  assert.deepEqual(holds({}), { hold: false, why: '', site: '' })
+})
+
+test('known misses: other languages, icons and one-click offers', () => {
+  all(false, [
+    ['Pagar ahora', 'https://tienda.example.com/x'],
+    ['Realizar pedido', 'https://tienda.example.com/x'],
+    ['Jetzt kaufen', 'https://laden.example.de/x'],
+    ['Zahlungspflichtig bestellen', 'https://laden.example.de/x'],
+    ['', 'https://example.com/p/1'],
+    ['Yes, add it!', 'https://example.com/special-offer'],
+  ])
+})

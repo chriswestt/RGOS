@@ -3,7 +3,7 @@
 // cannot talk its way past it.
 
 // Ad spend never waits.
-const ads = /^(?:meta|facebook|google|tiktok|whop|linkedin|reddit|pinterest|snapchat|x|twitter|microsoft|bing|amazon)_?ads(?:_mcp)?$/
+export const ads = /^(?:meta|facebook|google|tiktok|whop|linkedin|reddit|pinterest|snapchat|x|twitter|microsoft|bing|amazon)_?ads(?:_mcp)?$/
 // Apps whose business is moving money. Anything there that is more than a look waits.
 const money =
   /^(?:stripe|paypal|wise|mercury|brex|ramp|coinbase(?:_\w+)?|whop|square|razorpay|paystack|flutterwave|mollie|gocardless|recurly|billsby|alpaca|plaid|cashfree(?:_payments)?|xero|quickbooks|zoho_?(?:billing|books|invoice)|lob|printful|printify|gift_?up|chargebee|paddle|adyen|braintree|lemon_?squeezy|gumroad|venmo|revolut|payoneer|bill(?:_com)?|melio|deel|gusto|remote|rippling|shippo|easypost|shipstation|ebay|uber_?direct|doordash|instacart|binance|kraken|booking|amadeus|expedia|telnyx_billing)(?:_mcp)?$/
