@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createBotBrowser } from '../server/bot-browser.mjs'
-import { addressGate, createWeb, createWebServer, findKeys, parseKey, publicAddress } from './web.mjs'
+import * as spend from '../server/web-spend.mjs'
+import { addressGate, createWeb, createWebServer, findKeys, parseKey, publicAddress, readSum, readTotal } from './web.mjs'
 
 // The real browser, from the packages the web app already has. Without one, those tests are skipped.
 let chromium
@@ -80,6 +81,48 @@ test('long jumbles count as keys, ids and slugs do not', () => {
     assert.deepEqual(found(plain), [], plain)
 })
 
+// Total lines as shops write them, and what must be read: a figure, '?' for cannot be
+// told (never a smaller figure than is due), or null for none shown.
+const TOTALS = [
+  ['Total: $32.39', 32.39], ['Order total: $1,299.00', 1299], ['Total: US$ 1,299.00', 1299], ['Total: 1,299.00 USD', 1299],
+  ['Total: 32,39 €', 32.39], ['Total: 1.299,00 €', 1299], ['Total: 1 299,00 €', 1299], ['Total: €1.299,00', 1299],
+  ['Total: EUR 1.299,00', 1299], ['Total: £1,299.00', 1299], ['Total: GBP 45', 45], ["Total: CHF 1'299.00", 1299],
+  ['Total: CHF 1’299.–', 1299], ["Total: Fr. 1'299.00", '?'], ['Total: ₹1,23,456', '?'], ['Total: Rs. 1,23,456', '?'],
+  ['Total: ¥12,800', 12800], ['Total: 12,800円', '?'], ['Total: JPY 12800', 12800], ['Total: 1 299 zł', 1299],
+  ['Total: SEK 1 299', 1299], ['Total: 1.299 kr', 1299], ['Total: R$ 1.299,00', 1299], ['Total: from $10', 10],
+  ['Total: was $50 now $30', 30], ['Total: 3 x $10.00', '?'], ['Total: $32.39 (incl. $2.40 tax)', '?'], ['Total: $32.39/mo', 32.39],
+  // A minus sign is not read: too high is safe.
+  ['Total: -$5.00', 5], ['Total discount: -$5.00', null], ['Total: $10 – $50', '?'], ['Total: $1.2k', 1200],
+  ['Total: USD 1,299', 1299], ['Total: $1,299.00 USD', 1299], ['Total: 1.299,00 EUR', 1299], ['Order total\n$1,299.00', 1299],
+  ['Order total: $500.00\nTotal tax: $4.00', 500], ['Order total: $500.00\nTotal shipping: $5.99', 500],
+  ['Order total: 500,00 €\nTotal shipping: € 5,99', 500], ['Total tax: $4.00\nOrder total: 500,00 $', 500],
+  ['Total savings: $5.00\nOrder total: $500.00', 500], ['Order total: $500.00\nTotal items: 3', 500],
+  // The larger of the two, though only a dollar is due today.
+  ['Total: $500.00\nDue today: $1.00', 500],
+  ['Total (including estimated taxes, shipping and handling, import duties and any applicable environmental fees for your region): $1,299.00', 1299],
+  ['Amount: $1,299.00', 1299], ['Total: 1,299 dollars', '?'], ['Total: $ 1 299.00', 1299], ['Total: $1 . 299', '?'],
+]
+const readAs = (read) =>
+  read.total === undefined ? '?' : read.total === '' ? null : spend.shownSum({ total: read.total }).value
+
+test('the total of a block is its largest amount, or nothing certain', () => {
+  assert.equal(TOTALS.length, 48)
+  for (const [text, expected] of TOTALS) {
+    const lines = text.startsWith('Order total\n') ? [text.replace('\n', ' ')] : text.split('\n')
+    assert.equal(readAs(readTotal(lines)), expected, text)
+  }
+  assert.deepEqual(readTotal(['Total tax: $4.00']), { totalText: 'Total tax: $4.00' }, 'a part is not the whole')
+  assert.equal(readTotal(['Order total: $500.00', 'Total: 400,00 €']).total, undefined, 'two currencies')
+  assert.deepEqual(readTotal([]), { total: '' })
+})
+
+test('the page reader reads money exactly as the app does', () => {
+  for (const [text] of TOTALS)
+    for (const line of text.split('\n'))
+      for (const isTotal of [true, false])
+        assert.deepEqual(readSum(line, isTotal), spend.readSum(line, isTotal), line)
+})
+
 describe('in a real browser', { skip: missing }, () => {
   let site, base, third, thirdSite, other, otherUrl, folder, web, uploads, otherHits
   const html = (body, title = 'Test') => `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`
@@ -141,6 +184,15 @@ describe('in a real browser', { skip: missing }, () => {
     '/mail-button': () => html(`<button>Inside</button>`),
     '/focus': () => html(`<button autofocus onclick="o.textContent = 'FIRST'">First</button>
       <button id="two" onclick="o.textContent = 'SECOND'">Second</button><input aria-label="Box"><p id="o"></p>`),
+    '/totals': (url) => html(`<div>${TOTALS[url.searchParams.get('n')][0].split('\n').map((l) => `<p>${l}</p>`).join('')}
+      <button>Place order</button></div>`),
+    '/nested': () => html(`<main><p>Order total: $500.00</p><div><p>Total shipping: $5.99</p><button>Place order</button></div></main>`),
+    '/slow': () => html(`<form method="post" action="/charge"><button>Place order</button><input aria-label="Gift note"></form>
+      <form method="post" action="/charge" enctype="multipart/form-data">
+        <input type="file" aria-label="Receipt" onchange="this.form.submit()"></form>
+      <form method="post" action="/charge"><button>Get invoice</button></form>
+      <button disabled>Sold out</button>
+      <div style="position:relative"><button>Covered</button><div style="position:absolute;inset:0;background:#fff"></div></div>`),
     '/big': () => html(`<a href="/endless">Get it</a>`),
     '/popup': () => html(`<a href="/inner" target="_blank">Open card form</a>`),
     '/cookie': () => html(`<p id="o"></p><script>o.textContent = 'seen ' + document.cookie;
@@ -164,6 +216,11 @@ describe('in a real browser', { skip: missing }, () => {
     otherUrl = `http://127.0.0.1:${other.address().port}/`
     site = createServer((req, res) => {
       const url = new URL(req.url, 'http://x')
+      if (req.method === 'POST') {
+        charges++
+        const answer = setTimeout(() => res.end(html('paid')), 5000)
+        return res.once('close', () => clearTimeout(answer))
+      }
       if (url.pathname === '/endless') {
         res.writeHead(200, { 'Content-Disposition': 'attachment; filename="big.bin"' })
         const chunk = Buffer.alloc(64 * 1024)
@@ -220,6 +277,7 @@ describe('in a real browser', { skip: missing }, () => {
   }
   let profiles = 0
   let endlessStopped = 0
+  let charges = 0
   const make = (options) => {
     const dir = join(folder, 'p' + ++profiles)
     return createWeb({
@@ -305,7 +363,7 @@ describe('in a real browser', { skip: missing }, () => {
     const apply = await web.about('ana', { ref: refOf(page, 'Apply') })
     assert.deepEqual(apply, {
       label: 'Apply', role: 'button', tag: 'button', type: 'button', form: 'Confirm', url: base + '/billing',
-      total: 'Order total: $99.00',
+      total: 'Order total: $99.00', totalText: 'Order total: $99.00',
     })
     // Enter in the coupon box presses the form's button.
     const enter = await web.about('ana', { ref: refOf(page, 'Coupon'), key: 'Enter' })
@@ -626,6 +684,74 @@ describe('in a real browser', { skip: missing }, () => {
     assert.equal(await pressed(), 'SECOND')
     // One judgement, one press.
     await assert.rejects(web.act('sam', { do: 'press', key: 'Enter', token }), /The page changed/)
+  })
+
+  test('the total on the page is read from its own lines, largest first', async () => {
+    for (const n of [0, 4, 6, 25, 36, 38, 40, 41, 43, 47]) {
+      const page = await web.open('sam', base + '/totals?n=' + n)
+      const said = await web.about('sam', { ref: refOf(page, 'Place order') })
+      assert.equal(readAs(said), TOTALS[n][1], TOTALS[n][0] + ' ' + JSON.stringify(said))
+      assert.ok(said.totalText.includes(TOTALS[n][0].split('\n')[0].slice(0, 20)))
+    }
+    const nested = await web.open('sam', base + '/nested')
+    const said = await web.about('sam', { ref: refOf(nested, 'Place order') })
+    assert.deepEqual([said.total, said.totalText], ['Order total: $500.00', 'Order total: $500.00\nTotal shipping: $5.99'])
+  })
+
+  test('a failed press says for certain whether anything was pressed', async () => {
+    const own = make({ actionMs: 1500 })
+    const failure = async (bot, move) =>
+      own.act(bot, move).then(
+        () => assert.fail('it went through'),
+        (error) => [error.message, error.untouched === true],
+      )
+    const fresh = async () => {
+      charges = 0
+      return own.open('sam', base + '/slow')
+    }
+    const sent = /^The press was sent, but the page has not answered yet\. Look again before pressing anything\./
+    try {
+      let page = await fresh()
+      for (const part of ['Sold out', 'Covered']) {
+        const [message, untouched] = await failure('sam', { do: 'click', ref: refOf(page, part) })
+        assert.match(message, /could not be clicked/)
+        assert.equal(untouched, true, part)
+      }
+      for (const move of [{ do: 'click', ref: 'e999999' }, { do: 'press', key: 'Enter' }, { do: 'press', key: 'Control+a' }])
+        assert.equal((await failure('sam', move))[1], true, JSON.stringify(move))
+      assert.equal(charges, 0)
+
+      const moves = [
+        (page) => ({ do: 'click', ref: refOf(page, 'Place order') }),
+        (page) => ({ do: 'upload', ref: refOf(page, '"Receipt"'), name: 'a.txt', base64: 'aGk=' }),
+        (page) => ({ do: 'download', ref: refOf(page, 'Get invoice') }),
+      ]
+      for (const move of moves) {
+        page = await fresh()
+        const the = move(page)
+        const result = await own.act('sam', the).then(
+          () => undefined,
+          (error) => error,
+        )
+        assert.equal(charges, 1, the.do)
+        // An upload may return before the page it sent has answered: then there is no error at all.
+        if (result) {
+          assert.match(result.message, sent, the.do)
+          assert.ok(!('untouched' in result), the.do)
+        } else assert.equal(the.do, 'upload')
+      }
+
+      // Enter in the note box sends the same form.
+      page = await fresh()
+      await own.act('sam', { do: 'click', ref: refOf(page, 'Gift note') })
+      await own.about('sam', { key: 'Enter' })
+      // The key press itself does not wait: the old page comes back, saying so.
+      const after = await own.act('sam', { do: 'press', key: 'Enter' })
+      assert.match(after.text, /^The press was sent, but the page has not answered yet\./)
+      assert.equal(charges, 1)
+    } finally {
+      await own.close()
+    }
   })
 
   test('about names the frame, the written words, the tag and the type', async () => {

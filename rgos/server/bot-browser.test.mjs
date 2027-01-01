@@ -175,3 +175,30 @@ test('the token about gives goes back with the press', async () => {
   await browser.act('a', { do: 'press', key: 'Enter', token })
   assert.deepEqual(calls.at(-1)[1].move, { do: 'press', key: 'Enter', token: 'abc-1' })
 })
+
+test('a failure carries `untouched` only when nothing can have been pressed', async () => {
+  const failed = (call) => call.then(() => assert.fail('it went through'), (error) => error)
+  const browser = make({ secret: async () => VALUE, computer: { take: async () => { throw Error('No such file.') } } })
+  const click = { do: 'click', ref: 'e1' }
+  replies['/act'] = () => ({ error: 'That could not be clicked.', untouched: true })
+  assert.equal((await failed(browser.act('a', click))).untouched, true)
+  assert.equal((await failed(browser.act('a', { do: 'type', ref: 'e1', secret: 'S' }))).untouched, true)
+  replies['/act'] = () => ({ error: 'The press was sent, but the page has not answered yet.' })
+  for (const move of [click, { do: 'press', key: 'Enter' }, { do: 'type', ref: 'e1', secret: 'S' }])
+    assert.ok(!('untouched' in (await failed(browser.act('a', move)))), move.do)
+  // Failing before the page is asked to do anything.
+  for (const call of [
+    browser.act('a', { do: 'dance' }),
+    browser.act('a', { do: 'upload', ref: 'e1', path: '/workspace/x' }),
+    make().act('a', { do: 'type', ref: 'e1', secret: 'S' }),
+    createBotBrowser({ socketPath: join(folder, 'gone.sock'), veil }).act('a', click),
+  ])
+    assert.equal((await failed(call)).untouched, true)
+})
+
+test('an unreadable total stays absent, with its lines', async () => {
+  replies['/about'] = () => ({ label: 'Pay', role: 'button', tag: 'button', form: '', url: 'https://a.example/', totalText: 'Total: 3 x $10' })
+  const said = await make().about('a', { ref: 'e1' })
+  assert.ok(!('total' in said))
+  assert.equal(said.totalText, 'Total: 3 x $10')
+})

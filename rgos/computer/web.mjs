@@ -26,6 +26,7 @@ const CANCELLED = 'The request was cancelled.'
 const NOT_ITS_PAGE = 'A saved value can only be typed into a secure (https) page or frame of its own site, and this is not one.'
 const LOGIN_BOX = "A saved login's password can only go into a password box."
 const ENV_BOX = 'A saved value can only go into a text box or a password box.'
+const SENT = 'The press was sent, but the page has not answered yet. Look again before pressing anything.'
 const SECRET_BOX = 'That box holds a saved value, so nothing can be added to it or changed.'
 const NOT_A_KEY = 'That box holds a password or a saved value, not a new key. It cannot be saved.'
 
@@ -331,28 +332,32 @@ function inPage(first, second) {
     Array.from(form.getRootNode().querySelectorAll('button,input[type=submit],input[type=image]')).find(
       (button) => formOf(button) === form && !button.disabled && (button.tagName === 'INPUT' || button.type === 'submit'),
     )
-  const money = /(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP|CHF|CAD|AUD)\b|(?:USD|EUR|GBP|CHF|CAD|AUD)\s?\d[\d,.]*)/
-  const totalWords = /\b(total|amount due|due today|due now|you pay|you'll pay|to pay)\b/i
+  // The lines that name a total, as written. The figure may sit on the line below.
+  const totalWords = /\b(total|amount due|due today|due now|you pay|you'll pay|to pay)\b|^amount\b/i
+  const figure = /\d|[$€£¥]/
   const totals = new Map() // each element is read once, however many items sit inside it
-  const totalIn = (node) => {
+  const totalsIn = (node) => {
     if (totals.has(node)) return totals.get(node)
-    const found = totalLine(node)
+    const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
+    const found = []
+    for (let at = 0; at < lines.length && found.length < 12; at++) {
+      if (!totalWords.test(lines[at])) continue
+      if (figure.test(lines[at])) found.push(lines[at].slice(0, 500))
+      else if (figure.test(lines[at + 1] ?? '')) found.push((lines[at] + ' ' + lines[at + 1]).slice(0, 500))
+    }
     totals.set(node, found)
     return found
   }
-  const totalLine = (node) => {
-    const lines = String(node.innerText ?? '').split('\n').map(clean).filter(Boolean)
-    for (let at = lines.length - 1; at >= 0; at--) {
-      if (!totalWords.test(lines[at])) continue
-      if (money.test(lines[at])) return lines[at].slice(0, 120)
-      if (money.test(lines[at + 1] ?? '')) return (lines[at] + ' ' + lines[at + 1]).slice(0, 120)
-    }
-    return ''
-  }
+  // The nearest block with a total in it, going on up while it only has parts of one.
+  const part = /^\W*(?:sub[- ]?total|total (?:estimated )?(?:tax(?:es)?|vat|gst|shipping|delivery|fees?|savings?|discounts?|saved|items?|qty|quantity|units?))\b/i
   const totalNear = (node) => {
-    let total = ''
-    for (let at = node; at && !total; at = parentOf(at)) total = totalIn(at)
-    return total
+    let best = []
+    for (let at = node; at; at = parentOf(at)) {
+      const found = totalsIn(at)
+      if (found.length) best = found
+      if (found.some((line) => !part.test(line))) break
+    }
+    return best
   }
 
   // What is written on it, which a page may name differently.
@@ -500,6 +505,88 @@ function inPage(first, second) {
     formText: written(submit),
     total,
   }
+}
+
+// ---- Reading money ----
+
+// Copied from rgos/server/web-spend.mjs, as the service is installed as one file.
+// web.test.mjs holds the two to the same answers.
+const codes = 'usd eur gbp cad aud chf sek nok dkk pln czk huf jpy cny inr brl mxn nzd hkd sgd zar try kr zł'.split(' ')
+const sign = String.raw`(?:(?:us|ca|au|nz|hk|r|a|c|s)?\$|[€£¥₹₩₽₺₫₴₱₪฿]|(?<![a-z])(?:${codes.join('|')})(?![a-z]))`
+const gap = String.raw`[ \u00a0\u2009\u202f]`
+// 1,299.00, 1.299,00, 1 299 and 1'299 are all one number.
+const digits = String.raw`\d+(?:(?:${gap}|['’])\d{3}(?!\d))*(?:[.,]\d+)*`
+const many = String.raw`(?:(?:k|m|bn)(?![a-z])| ?(?:thousand|million|billion)(?![a-z]))?`
+const money = new RegExp(
+  String.raw`(?:(?<pre>${sign})${gap}?)?(?<![\d.,])(?<num>${digits})(?<times>${many})(?:${gap}?(?<post>${sign})(?!${gap}?\d))?`,
+  'giu',
+)
+const scale = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, bn: 1e9, billion: 1e9 }
+const alike = { '€': 'eur', '£': 'gbp', 'us$': 'usd' }
+// Comma or dot, by where it stands. NaN when it cannot be told.
+function number(raw) {
+  const text = raw.replace(/[ \u00a0\u2009\u202f'’]/g, '')
+  const marks = text.match(/[.,]/g)
+  if (!marks) return Number(text)
+  const last = marks.at(-1)
+  const at = text.lastIndexOf(last)
+  const head = text.slice(0, at)
+  const tail = text.slice(at + 1)
+  const other = last === '.' ? ',' : '.'
+  const grouped = (part, mark) => new RegExp(`^\\d{1,3}(?:\\${mark}\\d{3})*$`).test(part)
+  if (marks.includes(other))
+    return tail.length <= 2 && grouped(head, other) ? Number(head.split(other).join('') + '.' + tail) : NaN
+  if (tail.length === 3 && head !== '0') return grouped(text, last) ? Number(text.split(last).join('')) : NaN
+  return marks.length === 1 && (tail.length <= 2 || head === '0') ? Number(head + '.' + tail) : NaN
+}
+// What was there before, or is taken off, is not what is paid.
+const notPaid = /(?:sub[- ]?total|you save|saved?|savings?|discount|was)\W*$/i
+// The one sum a line shows: { money, value, unit }, { unreadable: true } when it
+// does not come to exactly one, or nothing. A total's line with a figure and no
+// currency is unreadable too.
+export function readSum(line, isTotal = false) {
+  const text = String(line ?? '')
+  const found = new Map()
+  for (const match of text.matchAll(money)) {
+    const { pre, num, times, post } = match.groups
+    if ((!pre && !post) || notPaid.test(text.slice(0, match.index))) continue
+    const value = number(num) * (scale[times.trim().toLowerCase()] ?? 1)
+    const raw = (post && (!pre || pre === '$') ? post : pre).toLowerCase()
+    const unit = alike[raw] ?? raw
+    found.set(`${value} ${unit}`, { money: match[0].trim(), value, unit })
+  }
+  if (!found.size) return isTotal && /[1-9]/.test(text) ? { unreadable: true } : undefined
+  const [one] = found.values()
+  if (found.size > 1 || !Number.isFinite(one.value)) return { unreadable: true }
+  return one.value > 0 ? one : undefined
+}
+
+// Lines that count things or say what was saved are not amounts to pay.
+const notAnAmount = /^\W*(?:total )?(?:savings?|discounts?|you save|saved|items?|qty|quantity|units?)\b/i
+// A part of the bill under the word "total", never the whole of it.
+const aPart = /^\W*(?:sub[- ]?total|total (?:estimated )?(?:tax(?:es)?|vat|gst|shipping|delivery|fees?))\b/i
+// Ways of writing that the app's reading would take for less than is meant.
+const unclear = [
+  /\d\s*[x×*]\s*\D{0,4}\d/i, // 3 x $10.00
+  /\d\s*[.,]\s+\d|\d\s+[.,]\s*\d/, // $1 . 299
+  /\d\s*(?:[–—]| - | to )\s*\D{0,4}\d/i, // a range
+  /\bincl(?:\.|udes?|uding)?\s+\D{0,4}\d[\d.,]*\s*\D{0,4}(?:tax|vat|gst|fees?)\b/i, // incl. $2.40 tax
+]
+
+// What the lines of a total block come to. `total` is the line with the largest amount,
+// '' when none is shown, and absent when they cannot be read for certain.
+export function readTotal(lines) {
+  if (!lines.length) return { total: '' }
+  const totalText = lines.join('\n')
+  const kept = lines.filter((line) => !notAnAmount.test(line))
+  if (!kept.length) return { total: '', totalText }
+  const sums = kept.map((line) => ({ line, sum: unclear.some((way) => way.test(line)) ? { unreadable: true } : readSum(line, true) }))
+  const read = sums.filter(({ sum }) => sum)
+  // Only the tax or the shipping is there: the whole is not known.
+  if (kept.every((line) => aPart.test(line)) || read.some(({ sum }) => sum.unreadable || sum.unit !== read[0].sum.unit))
+    return { totalText }
+  const largest = read.sort((a, b) => b.sum.value - a.sum.value)[0]
+  return { total: largest?.line ?? '', totalText }
 }
 
 // ---- Keys that may be pressed ----
@@ -954,7 +1041,8 @@ export function createWeb({
   }
 
   const seal = (element) => element.evaluate(inPage, { mode: 'signature', typed: [...typed] }).catch(() => null)
-  const pageTotal = async (page) => (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
+  const pageTotals = async (page) => (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
+  const pageTotal = async (page) => (await pageTotals(page)).join('\n')
 
   // The element with the focus, followed down through frames.
   async function focusOf(page) {
@@ -1005,6 +1093,7 @@ export function createWeb({
   function look(bot, { more } = {}, signal) {
     return call(bot, signal, async (tab) => {
       opened(tab)
+      if (tab.loading.size) await settle(tab)
       await refusedCheck(tab)
       if (!more) return snapshot(tab)
       const shot = tab.snapshot
@@ -1062,8 +1151,8 @@ export function createWeb({
       const found = target
         ? await target.evaluate(inPage, { mode: 'about', key: pressing })
         : await frame.evaluate(inPage, { mode: 'about' })
-      if (!found.total && frame !== page.mainFrame())
-        found.total = (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
+      if (!found.total.length && frame !== page.mainFrame()) found.total = await pageTotals(page)
+      const sum = readTotal(found.total.map((line) => maskKeys(hide(line), () => '[a key]')))
       const say = (text) => clip(maskKeys(hide(text), () => '[a key]'), 200)
       const label = say(found.label)
       const form = say(found.form)
@@ -1079,16 +1168,29 @@ export function createWeb({
         ...(formText && formText !== form && { formText }),
         url: address(page.url()),
         ...(frame !== page.mainFrame() && { frame: address(frame.url()).slice(0, 500) }),
-        total: say(found.total),
+        ...sum,
         ...(token && { token }),
       }
     })
   }
 
-  async function perform(tab, move, signal) {
+  // `press.sent` is set just before anything that could press: after it, nothing is certain.
+  async function perform(tab, move, signal, press) {
     const page = opened(tab)
     const stop = () => {
-      if (signal?.aborted) throw new Refuse(CANCELLED)
+      if (signal?.aborted || press.late) throw new Refuse(CANCELLED)
+    }
+    const send = () => {
+      stop()
+      press.sent = true
+    }
+    // Everything a click needs is tried first without clicking.
+    const click = async (target) => {
+      await target.click({ trial: true }).catch(unclickable)
+      // Hovering over it may have changed what it says.
+      await element(tab, move.ref)
+      send()
+      await target.click()
     }
     const kind = move?.do
     if (kind === 'press') {
@@ -1107,12 +1209,13 @@ export function createWeb({
           (frame === page.mainFrame() || (await pageTotal(page)) === judged.outer)
         if (!unchanged) throw new Refuse(STALE, 409)
       }
-      stop()
+      send()
       try {
         await page.keyboard.press(key.press)
       } catch (error) {
-        if (/Unknown key/i.test(error.message)) throw new Refuse(NO_KEY)
-        throw error
+        if (!/Unknown key/i.test(error.message)) throw error
+        press.sent = false
+        throw new Refuse(NO_KEY)
       }
       return
     }
@@ -1120,7 +1223,7 @@ export function createWeb({
     const { element: target, frame } = await element(tab, move.ref)
     stop()
     if (kind === 'click') {
-      await target.click().catch(unclickable)
+      await click(target)
     } else if (kind === 'type') {
       const value = String(move.value ?? '')
       if (!move.secret && ((await holdsSecret(tab, target)) || (await holdsSecret(tab, (await focusOf(page)).target))))
@@ -1137,11 +1240,15 @@ export function createWeb({
         typed.add(value)
         await target.evaluate(inPage, { mode: 'remember' })
       }
+      const cannot = 'That could not be typed into. Look again and pick a text box.'
+      if (!(await target.isEditable().catch(() => false))) throw new Refuse(cannot)
+      // A box can send its form by itself once filled, so typing counts as sent too.
+      send()
       try {
         await target.fill(value)
       } catch {
         // Never the error itself: it repeats what was being typed.
-        throw new Refuse('That could not be typed into. Look again and pick a text box.')
+        throw new Refuse(cannot)
       }
       if (move.submit) {
         stop()
@@ -1157,6 +1264,8 @@ export function createWeb({
         return (options.find((o) => fold(o.label) === fold(wanted)) ?? options.find((o) => o.value === wanted))?.value ?? null
       }, option)
       if (value === null) throw new Refuse('That list has no such choice. Look again for the choices.')
+      if (!(await target.isEnabled())) throw new Refuse('That list cannot be changed.')
+      send()
       await target.selectOption({ value })
     } else if (kind === 'upload') {
       const name = String(move.name || 'file').split('/').pop()
@@ -1166,15 +1275,17 @@ export function createWeb({
         buffer: Buffer.from(String(move.base64 ?? ''), 'base64'),
       }
       if (file.buffer.length > MAX_FILE) throw new Refuse('That file is over 25 MB.')
-      if (await target.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file')) await target.setInputFiles(file)
-      else {
+      if (await target.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file')) {
+        send()
+        await target.setInputFiles(file)
+      } else {
         const chooser = page.waitForEvent('filechooser', { timeout: actionMs }).catch(() => null)
-        await target.click().catch(unclickable)
+        await click(target)
         const found = await chooser
         if (!found) throw new Refuse('Clicking that did not ask for a file. Look again.')
         await found.setFiles(file)
       }
-    } else return download(tab, target)
+    } else return download(tab, target, click)
   }
 
   // A box a saved value went into, or one that now shows such a value.
@@ -1192,8 +1303,8 @@ export function createWeb({
     throw new Refuse('That could not be clicked. It may be disabled or covered by something. Look again.')
   }
 
-  function download(tab, target) {
-    const result = downloading.then(() => fetchFile(tab, target))
+  function download(tab, target, click) {
+    const result = downloading.then(() => fetchFile(tab, target, click))
     downloading = result.catch(() => {})
     return result
   }
@@ -1209,14 +1320,14 @@ export function createWeb({
     })
   }
 
-  async function fetchFile(tab, target) {
+  async function fetchFile(tab, target, click) {
     const { promise, resolve } = Promise.withResolvers()
     tab.wantsDownload = resolve
     const limit = `That download is over ${Math.round(maxDownload / MB)} MB.`
     let timer
     let watch
     try {
-      await target.click().catch(unclickable)
+      await click(target)
       const file = await Promise.race([
         promise,
         new Promise((done) => (timer = setTimeout(done, loadMs))),
@@ -1244,15 +1355,29 @@ export function createWeb({
     }
   }
 
-  function act(bot, move, signal) {
-    return queued(bot, signal, move?.do === 'download' ? downloadMs : callMs, async (tab) => {
-      await refusedCheck(tab)
-      const file = await perform(tab, move, signal)
-      await settle(tab)
-      await refusedCheck(tab)
-      const page = await snapshot(tab)
-      return file ? { ...page, file } : page
-    })
+  // Every failure says for certain either that nothing was pressed (`untouched`), or that
+  // the press went out and may have done its work.
+  async function act(bot, move, signal) {
+    const press = { sent: false, late: false }
+    try {
+      return await queued(bot, signal, move?.do === 'download' ? downloadMs : callMs, async (tab) => {
+        await refusedCheck(tab)
+        const file = await perform(tab, move, signal, press)
+        await settle(tab)
+        await refusedCheck(tab)
+        // A slow shop: the old page is all there is to show, and pressing again would pay twice.
+        if (press.sent && tab.loading.size) tab.notices.push(SENT)
+        const page = await snapshot(tab)
+        return file ? { ...page, file } : page
+      })
+    } catch (error) {
+      // A call given up on must not press afterwards.
+      press.late = true
+      if (!press.sent) throw Object.assign(error, { untouched: true })
+      const own = error instanceof Refuse && error.status !== 504 ? ' ' + error.message : ''
+      if (!own) console.error('A press was sent and then failed.', error?.name)
+      throw new Refuse(SENT + own, error.status ?? 500)
+    }
   }
 
   // Run in every frame. A frame that cannot be checked stops the picture.
@@ -1392,6 +1517,7 @@ export function createWebServer(web) {
         status = 500
         reply = { error: 'The browser could not do that. Look again.' }
       }
+      if (error?.untouched === true) reply.untouched = true
     }
     if (res.destroyed) return
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
