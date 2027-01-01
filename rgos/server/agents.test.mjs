@@ -1256,8 +1256,9 @@ test('work that already happened is never retried, and the next turn is told abo
   assert.doesNotMatch(f.calls[0].prompt, /broke off/)
   for (const { prompt } of f.calls.slice(1)) {
     assert.match(prompt, /This turn broke off partway and is starting again in a new session/)
-    assert.match(prompt, /Steps that changed something and finished: \["Ran a script in the workspace"/)
-    assert.match(prompt, /must not happen a second time/)
+    // The new session is told which command that was, not only that one ran.
+    assert.match(prompt, /Steps that changed something and finished, each with what it was asked to do where that is known: \["Ran a script in the workspace \{\\"command\\":\\"send-emails\\"\}"/)
+    assert.match(prompt, /Do not do any of them a second time/)
     assert.doesNotMatch(prompt, /call update_owner before any tool/)
   }
   const reply = (await f.messages(runId)).find((m) => m.botId)
@@ -3904,8 +3905,8 @@ test('the next try is told which steps are done and which failed', async (t) => 
   }
   await f.ask('Mail the list and post it.')
   const { prompt } = f.calls[1]
-  assert.match(prompt, /Steps that changed something and finished: \["Ran a script in mail"\]\. Whatever among them sent, posted, paid, booked or created something outside must not happen a second time/)
-  assert.match(prompt, /Reported a failure: \["computer_run did not work"\]\. Look before you repeat one of those too\./)
+  assert.match(prompt, /Steps that changed something and finished, each with what it was asked to do where that is known: \["Ran a script in mail \{\\"command\\":\\"mail\\",\\"cwd\\":\\"mail\\"\}"\]\. They are done\. Do not do any of them a second time/)
+  assert.match(prompt, /Reported a failure: \["computer_run did not work \{\\"command\\":\\"post\\",\\"cwd\\":\\"posts\\"\}"\]\. Look before you repeat one of those too\./)
   assert.doesNotMatch(prompt, /Cut off with no word on how it ended/)
 })
 
@@ -3926,7 +3927,7 @@ test('a step cut off with the turn is not called failed: the next try is told to
   }
   const runId = await f.ask('Email the list.')
   const { prompt } = f.calls[1]
-  assert.match(prompt, /Cut off with no word on how it ended: \["Stopped during computer_run"\]\. Each may have happened, in part or in full\. Find out before you do it again\./)
+  assert.match(prompt, /Cut off with no word on how it ended: \["Stopped during computer_run \{\\"command\\":\\"send-emails\\"\}"\]\. Each may have happened, in part or in full\. Find out before you do it again\./)
   assert.doesNotMatch(prompt, /Reported a failure/)
   assert.doesNotMatch(prompt, /and finished:/)
   const reply = (await f.messages(runId)).find((m) => m.botId)
@@ -3955,6 +3956,21 @@ test('an approved follow-up that breaks off before it changed anything keeps the
   assert.match(prompt, /The owner approved this request of yours/)
   assert.equal(paid.ok, true)
   assert.equal(machine.ran.length, 1)
+})
+
+test('a step whose request holds a key is told without it', async (t) => {
+  const key = 'sk_' + 'live_' + 'abcdefghijklmnopqrstuvwx0123456789'
+  const f = await team(t, { botComputer: computer() })
+  f.play = async ({ run }) => {
+    if (f.calls.length > 1) return 'Done.'
+    await run((call) => call('computer_run', { command: 'curl -H "Authorization: Bearer ' + key + '" https://example.com/send' }))
+    cut()
+  }
+  await f.ask('Send it.')
+  const { prompt } = f.calls[1]
+  assert.match(prompt, broke)
+  assert.doesNotMatch(prompt, new RegExp(key))
+  assert.match(prompt, /finished, each with what it was asked to do where that is known: \["Ran a script in the workspace"\]/)
 })
 
 test('an approval that did not come along is named to the next try', async (t) => {

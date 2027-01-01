@@ -241,6 +241,24 @@ export function createAgents({
     )
   }
   const stoodDown = new Set()
+  // What each step that changes something was asked to do, for a later try of the same reply.
+  // The list the owner sees says "Ran a script": a new session needs to know which one.
+  // Kept in memory only. After a restart the short summaries are what is left.
+  const askedOf = new Map()
+  function remember(messageId, seq, args) {
+    let text
+    try {
+      text = veil(JSON.stringify(args ?? {}))
+    } catch {
+      return
+    }
+    if (secretLike(text)) return
+    const steps = askedOf.get(messageId) ?? new Map()
+    askedOf.delete(messageId)
+    askedOf.set(messageId, steps)
+    if (steps.size < 200) steps.set(seq, clip(text, 300))
+    while (askedOf.size > 200) askedOf.delete(askedOf.keys().next().value)
+  }
   // An approval is for one turn in which the key may be used. A second try is still that turn.
   const unused = new Map()
   function sendBack(job, reply) {
@@ -265,6 +283,7 @@ export function createAgents({
   function footnote(job, reply) {
     try {
       unused.delete(job.messageId)
+      askedOf.delete(job.messageId)
       stoodDown.delete(job.messageId)
       write('DELETE FROM agent_settings WHERE name=?', secondKey(job.messageId))
       // What a tap allowed in the browser does not outlast its turn.
@@ -1646,6 +1665,7 @@ export function createAgents({
         summary: 'Stopped: too many steps',
         kind: 'read',
       }
+    remember(ctx.job.messageId, seq, args)
     ctx.acted()
     let result
     try {
@@ -2178,8 +2198,8 @@ export function createAgents({
           )
         // A step that changed something finished, reported a failure, or was cut off with no word on how it ended.
         const acts = (ok) => {
-          const all = many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' AND ok=? ORDER BY seq", job.messageId, ok)
-            .map((row) => row.summary)
+          const all = many("SELECT seq,summary FROM agent_actions WHERE messageId=? AND kind='act' AND ok=? ORDER BY seq", job.messageId, ok)
+            .map((row) => row.summary + (askedOf.get(job.messageId)?.has(row.seq) ? ' ' + askedOf.get(job.messageId).get(row.seq) : ''))
           const most = ok === 1 ? 40 : 10
           return all.length > most ? 'the last ' + most + ' of ' + all.length + ': ' + JSON.stringify(all.slice(-most)) : JSON.stringify(all)
         }
@@ -2308,9 +2328,9 @@ export function createAgents({
                   ? ' Your updates to the owner so far, which he has read: ' + JSON.stringify(told.slice(-12)) + '. Do not repeat them, and do not send another opening line.'
                   : '') +
                 (any(1)
-                  ? ' Steps that changed something and finished: ' +
+                  ? ' Steps that changed something and finished, each with what it was asked to do where that is known: ' +
                     acts(1) +
-                    '. Whatever among them sent, posted, paid, booked or created something outside must not happen a second time, so look at what is in place first. Rebuilding your own files is fine.'
+                    '. They are done. Do not do any of them a second time: what was sent, posted, paid, booked, created or written stays as it is. If you cannot tell what a step did, look at what is in place before you act.'
                   : '') +
                 (any(-1)
                   ? ' Cut off with no word on how it ended: ' + acts(-1) + '. Each may have happened, in part or in full. Find out before you do it again.'
