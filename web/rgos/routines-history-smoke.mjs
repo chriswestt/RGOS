@@ -69,7 +69,8 @@ async function seed() {
     await setImmediate()
   }
   await dispatch(1, '08:20')
-  await dispatch(2, '10:00')
+  // More than six hours late is the only run that is still missed.
+  await dispatch(2, '16:00')
   await dispatch(3, '08:00', 'denied')
   await dispatch(4, '08:00', 'unavailable')
   await dispatch(5, '08:00')

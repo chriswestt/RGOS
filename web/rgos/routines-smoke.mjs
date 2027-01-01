@@ -190,7 +190,8 @@ try {
   await expect(toggle).not.toBeChecked()
   await toggle.tap()
   await expect(toggle).toBeChecked()
-  await tick('2027-04-06T09:03:00Z')
+  // More than six hours late is the only run that is still missed.
+  await tick('2027-04-06T15:03:00Z')
   await expect(dialog).toContainText('Last · Missed')
   assert.equal(runs.length, 1)
   await page.setViewportSize({ width: 1280, height: 800 })
