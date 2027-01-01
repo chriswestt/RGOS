@@ -107,11 +107,11 @@ try {
       await press(button(page.locator('#chat-details'), 'Edit group profile'))
       await expect(panel).toBeVisible()
       await expect(
-        panel.getByRole('group', { name: 'Bot shape', exact: true }).getByRole('button'),
+        panel.getByRole('group', { name: 'Character', exact: true }).getByRole('button'),
       ).toHaveCount(14)
       await expect(
-        panel.getByRole('group', { name: 'Bot palette', exact: true }).getByRole('button'),
-      ).toHaveCount(11)
+        panel.getByRole('group', { name: 'Bot color', exact: true }).getByRole('button'),
+      ).toHaveCount(12)
       await expect(save).toBeDisabled()
       await expect(panel.getByText(/Syncs to your RGOS devices/)).toBeInViewport()
     }
@@ -149,7 +149,9 @@ try {
   await desktop.name.fill(renamed)
   await desktop.select('Square')
   await desktop.select('Purple')
-  await expect(desktop.panel.locator('.rp-identity [data-glyph="BotSquare"]')).toHaveCount(1)
+  // A character says which one it is by its outline.
+  const squareOutline = await button(desktop.panel, 'Square').locator('svg > path').getAttribute('d')
+  await expect(desktop.panel.locator('.rp-identity .bot-character svg > path')).toHaveAttribute('d', squareOutline)
   await desktop.layout('desktop')
   await phone.open()
   await phone.select('Hex')
@@ -181,7 +183,7 @@ try {
   await phone.select('Close')
   await expect(phone.panel).toHaveCount(0)
   for (const screen of [desktop, phone]) {
-    await expect(screen.header.locator('.avatar.bot-glyph')).toHaveAttribute('data-glyph', square.icon)
+    await expect(screen.header.locator('.bot-character svg > path')).toHaveAttribute('d', squareOutline)
     await screen.checkColor()
   }
   await phone.open()
