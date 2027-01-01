@@ -17,6 +17,7 @@ import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { localNotifications } from './notifications-smoke.mjs'
 import { pairedAlerts } from './paired-alerts-smoke.mjs'
 import { openSettings, showSettingsPart } from './check-ui.mjs'
+import { openAccountPage } from './check-ui-b.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'rgos-https-'))
 const dist = process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url))
@@ -247,8 +248,8 @@ try {
   assert.notEqual(other.tag, named.tag)
   assert.equal(sent.length, 3)
   // Remount the controls to verify that the saved choices came from the device.
-  await button('Account').tap()
-  await button('General').tap()
+  await openAccountPage(page, 'Account', 'tap')
+  await openAccountPage(page, 'Notifications', 'tap')
   await expect(names).toBeChecked()
   await chats.tap()
   await expect(mute).toBeChecked()
@@ -281,6 +282,7 @@ try {
   }, endpoint)
   await stale.goto(origin)
   await openSettings(stale)
+  await showSettingsPart(stale, 'Notifications')
   const staleNames = stale.getByRole('switch', { name: 'Show chat names' })
   await expect(staleNames).toBeChecked()
   await stale.getByRole('button', { name: 'Mute chats' }).click()
@@ -325,7 +327,7 @@ try {
   await expect(names).toBeEnabled()
   await expect(names).not.toBeChecked()
   assert.equal(sent.at(-1).title, 'RGOS')
-  await button('Account').click()
+  await openAccountPage(page)
   await button('Sign out').click()
   const confirmation = page.getByRole('dialog', { name: 'Sign out of RGOS?' })
   await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused()

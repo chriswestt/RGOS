@@ -2,7 +2,7 @@
 // payload emitted by the disposable paired fixture. No OS alerts are shown.
 import { expect } from '@playwright/test'
 import assert from 'node:assert/strict'
-import { pickChatTool, openSettings } from './check-ui.mjs'
+import { pickChatTool, openSettings, showSettingsPart } from './check-ui.mjs'
 
 export async function pairedClick({ page, button, push, sent }) {
   const origin = new URL(page.url()).origin
@@ -113,8 +113,8 @@ export async function pairedClick({ page, button, push, sent }) {
   await verifyPage()
   await start.dispose()
   await draft.fill('')
-  await button('Conversations').tap()
   await openSettings(page, 'tap')
+  await showSettingsPart(page, 'Notifications', 'tap')
   await expect(page.getByRole('switch', { name: 'Task alerts' })).toBeChecked()
   console.log(
     'PASS paired task alert click, test and invalid targets, unsent file and text, no reload, editor preserved.',

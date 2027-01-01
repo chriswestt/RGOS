@@ -9,7 +9,8 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createPairing } from '../../rgos/server/phone-host.mjs'
 import { createPush } from '../../rgos/server/push.mjs'
 import { pairedClick } from './paired-click-smoke.mjs'
-import { openSettings } from './check-ui.mjs'
+import { openSettings, showSettingsPart } from './check-ui.mjs'
+import { closeSettings } from './check-ui-b.mjs'
 
 function simulatePhone(base) {
   Object.defineProperty(navigator, 'standalone', { value: true })
@@ -103,6 +104,7 @@ export async function pairedAlerts(browser, dist, tls, data) {
     await expect(button('Fixture')).toBeVisible()
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
     await openSettings(page, 'tap')
+    await showSettingsPart(page, 'Notifications', 'tap')
     await expect(alerts).toBeEnabled()
     await expect(alerts).not.toBeChecked()
     await alerts.tap()
@@ -124,8 +126,9 @@ export async function pairedAlerts(browser, dist, tls, data) {
     await expect(names).toHaveCount(0)
     await expect(page.getByText(/Turn on Task alerts again/)).toBeVisible()
     assert.equal(push.hasDevices(), false)
-    await button('Close').tap()
+    await closeSettings(page, 'tap')
     await openSettings(page, 'tap')
+    await showSettingsPart(page, 'Notifications', 'tap')
     await expect(alerts).toBeEnabled()
     await expect(alerts).not.toBeChecked()
     assert.equal(await page.evaluate(() => window.registrations), 1)

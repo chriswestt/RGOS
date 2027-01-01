@@ -18,3 +18,12 @@ export async function openAccountPage(page, part = 'Account', press = 'click') {
   if (await list.isVisible()) await list.locator('[data-tab="' + part + '"]')[press]()
   else await rail[press]()
 }
+
+// A phone closes Settings from its list, so step back from an open page first.
+export async function closeSettings(page, press = 'click') {
+  const back = page.getByRole('button', { name: 'All settings', exact: true })
+  const close = page.getByRole('button', { name: 'Close', exact: true })
+  await back.or(close).filter({ visible: true }).first().waitFor()
+  if (await back.isVisible()) await back[press]()
+  await close[press]()
+}
