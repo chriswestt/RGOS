@@ -14,6 +14,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
+import { openChatTools, pickChatTool, showChatTool } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-gallery-'))
 const storage = { status: () => ({ state: 'ok', freeBytes: 10 * 1024 ** 3 }) }
@@ -228,12 +229,11 @@ try {
     const filter = dialog.getByRole('combobox', { name: 'Filter by date' })
     const draft = page.getByLabel('Message', { exact: true })
     const open = async () => {
-      const share = btn('Chat tools', page)
-      if (mobile) await click(share)
-      else await share.press('Enter')
-      const menu = page.getByRole('menuitem', { name: 'Chat files', exact: true })
-      if (mobile) await click(menu)
-      else await menu.press('Enter')
+      if (mobile) await pickChatTool(page, 'Chat files', 'tap')
+      else {
+        await openChatTools(page)
+        await (await showChatTool(page, 'Chat files')).press('Enter')
+      }
       await expect(dialog).toBeVisible()
     }
     const shot = async (tag, root = dialog) => {
