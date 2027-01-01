@@ -64,6 +64,17 @@ Known not to be covered:
 - A long turn that Claude Code compacts loses the exact wording of its first briefing. The rules RGOS enforces in code still hold, the wording rules may not.
 - **Send again** on an answer that failed before it changed anything still posts the message as a new one.
 
+### Added with build 78
+
+The owner dictates with Wispr Flow: he holds a key or taps one, speaks, and the words are pasted when he stops. Until then nothing is typed.
+
+1. The window never reloads under him. A cursor in a box of the window he is using, or a modifier key held down, counts as writing (`active()` in `web/rgos/brand/auto-update.ts`). The update waits until he leaves the window, presses the update button, or has left it alone for half an hour.
+2. After an update the cursor goes back into the message box, also while a dictation key is down.
+3. A bot's questions do not open over the box while he is speaking (`dictating()` in `web/rgos/dictation.ts`: a modifier key held alone, or the time after a short press of one). The card keeps its Answer button.
+4. Checks: `web/rgos/dictation-update-smoke.mjs`, `web/rgos/dictation-question-smoke.mjs`.
+
+Known not to be covered: a dictation app whose key never reaches the page. Then the cursor in the box still holds an update back, but questions can open.
+
 ### How a tool turn works
 
 1. A queued job checks whether it qualifies. Its model list must hold Claude or ChatGPT.
