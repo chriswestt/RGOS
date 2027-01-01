@@ -300,11 +300,13 @@ test('a bot whose model has no tools still answers a voice note', async (t) => {
   assert.equal(f.calls.length, 1)
 })
 
-test('spoken orders reach the other readers of his words: delete a bot, switch a routine', async (t) => {
-  const f = await team(t)
+const bothTeams = [['claude', 'chatgpt'], ['chatgpt'], ['chatgpt', 'claude']]
+for (const order of bothTeams)
+test(`spoken orders reach the other readers of his words: delete a bot, switch a routine, models ${order}`, async (t) => {
+  const f = await team(t, { orders: order })
   const rachel = await f.bot('Rachel')
   const saved = await f.runtime.action({
-    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: rachel.threadId, models: ['claude', 'chatgpt'],
+    type: 'saveRoutine', confirmed: true, requestId: randomUUID(), threadId: rachel.threadId, models: order,
     title: 'Outreach', prompt: 'Send the outreach emails.', frequency: 'daily', time: '09:00', timezone: 'UTC',
   })
   const routine = (await f.runtime.snapshot()).routines.find((r) => r.id === saved.id)
@@ -323,13 +325,14 @@ test('spoken orders reach the other readers of his words: delete a bot, switch a
   assert.equal(did.at(-1).ok, true, did.at(-1).text)
 })
 
-test('a spoken order replaces a saved key, and a forwarded one does not', async (t) => {
+for (const order of bothTeams)
+test(`a spoken order replaces a saved key, and a forwarded one does not, models ${order}`, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-vault-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const vault = createVault({ directory, key: randomBytes(32) })
   const [first, second] = ['k7Q2', 'm4R8'].map((part) => part.repeat(10))
   await vault.add('TWENTY_API_KEY', first)
-  const f = await team(t, { vault })
+  const f = await team(t, { vault, orders: order })
   let result
   f.play = async ({ run }) =>
     run(async (call) => ((result = await call('secret_save', { name: 'TWENTY_API_KEY', value: second })), 'Done.'))
@@ -660,4 +663,45 @@ test('Stop on the note itself lets the running turn go on', async (t) => {
   await f.finished(f.first)
   assert.deepEqual(f.ran, ['send-invoice'])
   assert.equal(f.runtime.taskDetails(second).status, 'stopped')
+})
+
+for (const order of [['chatgpt'], ['chatgpt', 'claude'], ['claude']])
+  test(`the server’s case: a spoken order to message reaches the teammate, models ${order}`, async (t) => {
+    const f = await team(t, {
+      orders: order,
+      hear: async () => (await settle(60), { ok: true, text: 'Tell Helper the call, move to three.', duration: 3, next: null }),
+    })
+    await f.bot('Helper')
+    let asked
+    f.play = async ({ prompt, run }) =>
+      /Private delegated task/.test(prompt)
+        ? 'Noted.'
+        : run(async (call) => ((asked = await call('ask_teammate', { teammate: 'Helper', request: 'The call moved to three.' })), 'Told.'))
+    await f.note('x')
+    assert.ok(f.calls[0].tools.mcp.tools.includes('ask_teammate'))
+    assert.equal(asked.ok, true, asked.text)
+    assert.ok(f.calls.some((call) => /Private delegated task/.test(call.prompt)))
+  })
+
+test('a note heard only on Resume still opens what it says: nothing was settled without its words', async (t) => {
+  const real = Date.now
+  let later = 0
+  t.mock.method(Date, 'now', () => real() + later)
+  let tries = 0
+  const f = await team(t, {
+    orders: ['chatgpt'],
+    hear: (text) => (tries++ ? { ok: true, text, duration: 3, next: null } : { ok: false, reason: 'The computer did not answer.' }),
+  })
+  await f.bot('Rachel')
+  f.play = async () => {
+    throw Object.assign(Error(), { code: 'quota' })
+  }
+  const runId = await f.send('', { attachmentIds: [await f.file('Voice note.m4a', words)] })
+  await f.finished(runId, 'paused')
+  assert.deepEqual(may(f.calls[0]), { tool: false, rachel: false })
+  f.play = async () => 'Told her.'
+  later = 61000
+  await f.runtime.action({ type: 'resume', runId })
+  await f.finished(runId)
+  assert.deepEqual(may(f.calls[1]), { tool: true, rachel: true })
 })

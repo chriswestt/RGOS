@@ -7,7 +7,7 @@ import { deletes, switchesOn, when } from './bot-orders.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { askedIn, findSecrets } from './secret-text.mjs'
 import { veiler } from './veil.mjs'
-import { shownText, spokenWords } from './voice.mjs'
+import { loneVoiceNote, shownText, spokenWords } from './voice.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createToolbox, siteOf } from './toolbox.mjs'
@@ -319,6 +319,10 @@ export function createAgents({
     const requestId = requestOf(job.runId)
     const saved = savedHandover(requestId, job.botId)
     if (saved) return new Set(parsed(saved, []))
+    // A voice note that has not been heard has no words yet, so nothing is settled for the
+    // request: it may be heard on Resume, and what it says must count then.
+    const note = one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
+    if (note && loneVoiceNote(db, note.id) && !spokenWords(db, note.id)) return new Set()
     // A schedule answers nothing the bot said, and RGOS itself writes the line after a tap.
     // An edited message is sent again later than what it once answered.
     const alone =
