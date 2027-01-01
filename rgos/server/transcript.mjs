@@ -107,6 +107,22 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
         prev.botId === job.sender && prev.text.startsWith('@') && prev.text.endsWith(' ' + job.task)
       ) prev.handoffTo = reply.botId
     }
+    // A reply has its own row before the provider starts. If another message
+    // arrived in the meantime, use the actual finish time for presentation.
+    // Keep the stored order and creation time for recall and task history.
+    const finished = new Map(
+      many(
+        `SELECT j.messageId,MAX(a.ended) AS at FROM jobs j
+         JOIN task_attempts a ON a.jobId=j.id AND a.outcome='ok'
+         WHERE j.state='done' ${ids ? 'AND j.runId IN (SELECT value FROM json_each(?))' : ''}
+         GROUP BY j.messageId`,
+        ...params,
+      ).map(({ messageId, at }) => [messageId, at]),
+    )
+    for (const message of messages) {
+      const at = finished.get(message.id)
+      if (message.status === 'done' && at > message.createdAt) message.answeredAt = at
+    }
     const messageIds = ids && messages.map((m) => m.id)
     const files = attachments?.byMessage(messageIds)
     const reactions = readReactions(db, messageIds)

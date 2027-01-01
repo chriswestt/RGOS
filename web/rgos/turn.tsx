@@ -70,14 +70,16 @@ function Day({ label, at }: { label: string; at: number }) {
   )
 }
 // Where a message sits against the one above it.
-export function spacing(message: { createdAt: number; botId: string | null }, before?: Message) {
+export function spacing(message: { createdAt: number; answeredAt?: number; botId: string | null }, before?: Message) {
+  const at = message.answeredAt ?? message.createdAt
+  const prior = before?.answeredAt ?? before?.createdAt
   const separate =
-    !before ||
-    labelDate(before.createdAt) !== labelDate(message.createdAt) ||
-    message.createdAt - before.createdAt > 60 * 60 * 1000
+    prior === undefined ||
+    labelDate(prior) !== labelDate(at) ||
+    at - prior > 60 * 60 * 1000
   return {
-    day: separate ? labelDate(message.createdAt) : undefined,
-    cont: before?.botId === message.botId && !separate && message.createdAt - before.createdAt < 180000,
+    day: separate ? labelDate(at) : undefined,
+    cont: !separate && before?.botId === message.botId && at - prior < 180000,
   }
 }
 export function repliable(message?: Message, run?: Run) {
@@ -324,7 +326,7 @@ export const Turn = memo(function Turn({
     )
   return (
     <div className={'turn' + (cont && !showRoute ? ' continuation' : '')} key={m.id}>
-      {day && <Day label={day} at={m.createdAt} />}
+      {day && <Day label={day} at={m.answeredAt ?? m.createdAt} />}
       {showRoute && (
         <div className="message-route">
           Message from
@@ -353,7 +355,7 @@ export const Turn = memo(function Turn({
         className={
           own ? 'mine' : typing ? 'theirs is-typing' : compact ? 'theirs is-page' : 'theirs'
         }
-        title={typing ? undefined : clock(m.createdAt)}
+        title={typing ? undefined : clock(m.answeredAt ?? m.createdAt)}
         ref={anchor}
         aria-current={selected ? 'location' : undefined}
         tabIndex={selected ? -1 : undefined}
@@ -488,7 +490,7 @@ export const Turn = memo(function Turn({
               resume={() => on.action({ type: 'continueComputer', runId: m.runId })}
             />
           ) : typing ? (
-            <Working queued={m.queued} bot={bot} />
+            <Working bot={bot} />
           ) : compact ? null : (
             <div className="msg">
               {pause && run.retiredSource ? (

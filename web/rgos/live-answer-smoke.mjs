@@ -194,23 +194,57 @@ try {
   assert.equal(plain.task, 'stop')
   plain.send('{"text":"first job')
   await expect(live).toHaveCount(0)
-  await send(desk, 'One more')
-  await expect(desk.locator('.live-task[aria-label=Queued]')).toBeVisible()
+  // Hold a follow-up before RGOS even receives it. The optimistic row,
+  // acknowledged messages and eventual answers must all precede one pulse.
+  const delivery = Promise.withResolvers()
+  await desk.route('**/api/action', async (route) => {
+    await delivery.promise
+    await route.continue()
+  }, { times: 1 })
+  const checkTail = async (page, expected) => {
+    await expect(page.locator('.live-task')).toHaveCount(1)
+    await expect(page.locator('.transcript > .turn:last-child .avatar + .task-pulse i')).toHaveCount(3)
+    await expect.poll(() => page.locator('.transcript article').evaluateAll((nodes, n) =>
+      nodes.slice(-n).map((el) => el.matches('.is-typing') ? 'typing' : el.querySelector('.msg')?.textContent),
+      expected.length + 1,
+    )).toEqual([...expected, 'typing'])
+  }
+  const burst = ['stop', 'One more', 'And another']
+  await send(desk, burst[1])
+  await send(desk, burst[2])
+  await checkTail(desk, burst)
+  await expect(desk.locator('article.mine[aria-busy=true]')).toHaveCount(2)
+  delivery.resolve()
+  await expect(desk.locator('article.mine[aria-busy=true]')).toHaveCount(0)
+  for (const page of [desk, phone]) await checkTail(page, burst)
+  await snap(desk, 'follow-ups')
+  await snap(phone, 'follow-ups-phone')
   await type(desk, 'Cancel')
   await button(desk, 'Choose task to stop').click()
   await expect(desk.getByRole('dialog', { name: 'Current tasks' })).toBeVisible()
   assert.equal(plain.signal.aborted, false)
   await desk.keyboard.press('Escape')
   plain.resolve('First reply')
-  const last = await until(5)
+  const middle = await until(5)
+  await checkTail(desk, [...burst, 'First reply'])
+  middle.resolve('Second reply')
+  const last = await until(6)
+  await checkTail(phone, [...burst, 'First reply', 'Second reply'])
   last.resolve('Final reply')
+  const complete = [...burst, 'First reply', 'Second reply', 'Final reply']
+  await expect(desk.locator('.live-task')).toHaveCount(0)
   await expect(desk.locator('article.theirs').last()).toContainText('Final reply')
+  await phone.reload()
+  for (const page of [desk, phone]) {
+    await expect.poll(() => page.locator('.transcript article .msg').allTextContents()
+      .then((texts) => texts.slice(-complete.length))).toEqual(complete)
+  }
   await expect(desk.locator('body')).not.toContainText('stale')
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 6)
   // A sequential plan reuses a single bubble. Stop must still explain that
   // all of the remaining steps would be cancelled.
   await send(desk, 'Polish the announcement in three steps')
-  const prep = await until(6)
+  const prep = await until(7)
   prep.resolve(
     JSON.stringify({
       text: 'First draft',
@@ -220,7 +254,7 @@ try {
       ],
     }),
   )
-  const hidden = await until(7)
+  const hidden = await until(8)
   await expect(desk.locator('.working')).toHaveAccessibleName('Aster is typing')
   assert.equal(hidden.send, undefined)
   await type(desk, 'STOP')
@@ -229,7 +263,7 @@ try {
   await desk.keyboard.press('Escape')
   assert.equal(hidden.signal.aborted, false)
   hidden.resolve('Internal edit only')
-  const end = await until(8)
+  const end = await until(9)
   end.send('{"text":"Last pass')
   await inspect(phone)
   await expect(narrow).toHaveText('Last pass')
@@ -247,7 +281,7 @@ try {
   })
   const room = await view(group.threadId, 375, 745)
   await send(room, 'Which account?')
-  const question = await until(9)
+  const question = await until(10)
   await expect(room.locator('.live-task .task-pulse i')).toHaveCount(3)
   await expect(room.locator('.live-task .avatar + .task-pulse')).toBeVisible()
   await expect(room.locator('.live-task > *')).toHaveCount(2)
@@ -261,7 +295,7 @@ try {
   )
   await button(room, 'Later').click()
   await send(room, 'Draft a second announcement')
-  const active = await until(10)
+  const active = await until(11)
   await expect(room.locator('.is-typing .task-pulse i')).toHaveCount(3)
   await expect(button(room, 'Stop task')).toHaveCount(0)
   await expect(button(room, 'Current tasks')).toHaveCount(0)
@@ -273,7 +307,7 @@ try {
   active.resolve('Late reply')
   await room.reload()
   await expect(room.locator('article.theirs').last()).toContainText('Stopped.')
-  assert.equal(calls.length, 10)
+  assert.equal(calls.length, 11)
   assert.deepEqual(errors, [])
   console.log(
     'PASS live drafts on two devices, reload, no cross-chat rendering, no token-triggered state reads, inert content, fallback, typed Stop, ambiguous cancellation and authoritative finish · ' +

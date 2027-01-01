@@ -151,7 +151,7 @@ function download(thread: Thread, rows: Message[], bots: Bot[]) {
     .filter((m) => m.status !== 'working')
     .map(
       (m) =>
-        new Date(m.createdAt).toLocaleString() +
+        new Date(m.answeredAt ?? m.createdAt).toLocaleString() +
         ' · ' +
         (bots.find((b) => b.id === m.botId)?.name || m.formerBotName || (m.botId ? 'Bot' : 'You')) +
         '\n' +
@@ -423,11 +423,23 @@ export function Chat({
     if (text || files.length || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
   }, [files, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
-  const { rows, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
+  const { rows, typing, byId, related, lastInRun, failedTurn, runs, requests } = useMemo(() => {
     const requests = new Map(state.messages.filter((m) => !m.botId && m.text).map((m) => [m.runId, m]))
-    const rows = state.messages.filter((m) => m.threadId === thread.id)
-    const byId = new Map(rows.map((m) => [m.id, m]))
-    const runIds = new Set(rows.map((m) => m.runId))
+    const messages = state.messages.filter((m) => m.threadId === thread.id)
+    // A pending reply is a presence indicator, not a slot between messages.
+    // The task picker still lists every request, including queued follow-ups.
+    const indicators = new Map<string, Message>()
+    const rows: Message[] = []
+    for (const m of messages) {
+      if (m.botId && m.status === 'working' && m.progress?.phase !== 'computer') {
+        const current = indicators.get(m.botId)
+        if (!current || (current.queued && !m.queued)) indicators.set(m.botId, m)
+      } else rows.push(m)
+    }
+    rows.sort((a, b) => (a.answeredAt ?? a.createdAt) - (b.answeredAt ?? b.createdAt))
+    const typing = [...indicators.values()]
+    const byId = new Map(messages.map((m) => [m.id, m]))
+    const runIds = new Set(messages.map((m) => m.runId))
     const related = new Map<string, Set<string>>()
     for (const m of state.messages) {
       // Work a teammate did for this bot stays in the teammate's chat.
@@ -435,7 +447,7 @@ export function Chat({
       if (!related.has(m.runId)) related.set(m.runId, new Set())
       related.get(m.runId)!.add(m.threadId)
     }
-    const lastInRun = new Map(rows.map((m) => [m.runId, m.id]))
+    const lastInRun = new Map(messages.map((m) => [m.runId, m.id]))
     // A task offers Send again once, on its last failed or stopped answer here.
     const failedTurn = new Map(
       rows
@@ -443,7 +455,7 @@ export function Chat({
         .map((m) => [m.runId, m.id]),
     )
     const runs = new Map(state.runs.map((r) => [r.id, r]))
-    return { rows, byId, related, lastInRun, failedTurn, runs, requests }
+    return { rows, typing, byId, related, lastInRun, failedTurn, runs, requests }
   }, [state.messages, state.runs, thread.id])
   // Mount a small window around the selected message. Search and export still
   // have the complete transcript. Keep the reader's place when prepending.
@@ -459,7 +471,7 @@ export function Chat({
   const today = new Date().toDateString()
   // Day labels follow the calendar, so work them out again after midnight.
   const turns = useMemo(
-    () => visibleRows.map((m, i) => ({ m, before: visibleRows[i - 1], ...spacing(m, visibleRows[i - 1]) })),
+    () => visibleRows.map((m, i) => ({ m, before: i ? visibleRows[i - 1] : undefined, ...spacing(m, visibleRows[i - 1]) })),
     [visibleRows, today],
   )
   // An alert may arrive before the snapshot that contains its message.
@@ -846,7 +858,7 @@ export function Chat({
       observer.disconnect()
     }
   }, [])
-  const hasMessages = !!rows.length || !!leaving.length
+  const hasMessages = !!rows.length || !!leaving.length || !!typing.length
   useLayoutEffect(() => {
     const stream = list.current
     const transcript = stream?.querySelector('.transcript')
@@ -1353,6 +1365,59 @@ export function Chat({
     sendAgain: (id) => void sendAgain(id),
     reply: (id) => changeReply(id),
   })
+
+  function renderTurn({ m, before, day, cont }: (typeof turns)[number]) {
+    const run = runs.get(m.runId)
+    const last = lastInRun.get(m.runId) === m.id
+    const selected = focus?.id === m.id
+    const again = !!m.botId && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId)
+    const source = !m.botId && m.context?.length === 1 ? byId.get(m.context[0]) : undefined
+    return (
+      <Turn
+        key={m.id}
+        message={m}
+        before={before}
+        day={day}
+        cont={cont}
+        run={run}
+        bots={state.bots}
+        providers={state.providers}
+        group={thread.group}
+        threadId={thread.id}
+        outsider={!!m.botId && !thread.botIds.includes(m.botId)}
+        connected={connected}
+        request={requests.get(m.runId)}
+        excludedSource={run?.blockedBy ? requests.get(run.blockedBy) : undefined}
+        original={!m.botId && run?.revisionOf ? requests.get(run.revisionOf) : undefined}
+        quotedSource={canReply(source) ? source : undefined}
+        evidence={m.context?.map((id) => byId.get(id)).filter((row) => !!row)}
+        answer={
+          m.clarification?.answeredBy ? requests.get(m.clarification.answeredBy)?.text : undefined
+        }
+        related={
+          last
+            ? [...(related.get(m.runId) ?? [])]
+                .map((id) => state.threads.find((t) => t.id === id))
+                .filter((t) => !!t)
+            : undefined
+        }
+        last={last}
+        again={again}
+        resendBusy={again && resendBusy}
+        focus={selected ? focus : undefined}
+        anchor={selected ? focusedMessage : undefined}
+        expanded={inlinePages.has(m.id)}
+        reacting={reactionId === m.id}
+        copied={copyId === m.id}
+        pending={pending}
+        quiet={!listening && !voicePrompt}
+        appsBusy={!!m.appRequest && appsBusy}
+        quickMenu={quickMenu}
+        messageMenu={messageMenu}
+        on={turnHandlers}
+      />
+    )
+  }
 
   return (
     <MentionLinks bots={state.bots} threads={state.threads} select={turnHandlers.select}>
@@ -2152,7 +2217,7 @@ export function Chat({
             promptJump((old) => (follow.current ? '' : old || 'Jump to latest'))
           }}
         >
-          {!rows.length && !leaving.length ? (
+          {!hasMessages ? (
             <div className="intro">
               <Portrait thread={thread} bots={members} size={60} />
               <h1>{thread.title}</h1>
@@ -2181,58 +2246,7 @@ export function Chat({
                   Earlier messages
                 </button>
               )}
-              {turns.map(({ m, before, day, cont }) => {
-                const run = runs.get(m.runId)
-                const last = lastInRun.get(m.runId) === m.id
-                const selected = focus?.id === m.id
-                const again = !!m.botId && failedTurn.get(m.runId) === m.id && canSendAgain(m.runId)
-                const source = !m.botId && m.context?.length === 1 ? byId.get(m.context[0]) : undefined
-                return (
-                  <Turn
-                    key={m.id}
-                    message={m}
-                    before={before}
-                    day={day}
-                    cont={cont}
-                    run={run}
-                    bots={state.bots}
-                    providers={state.providers}
-                    group={thread.group}
-                    threadId={thread.id}
-                    outsider={!!m.botId && !thread.botIds.includes(m.botId)}
-                    connected={connected}
-                    request={requests.get(m.runId)}
-                    excludedSource={run?.blockedBy ? requests.get(run.blockedBy) : undefined}
-                    original={!m.botId && run?.revisionOf ? requests.get(run.revisionOf) : undefined}
-                    quotedSource={canReply(source) ? source : undefined}
-                    evidence={m.context?.map((id) => byId.get(id)).filter((row) => !!row)}
-                    answer={
-                      m.clarification?.answeredBy ? requests.get(m.clarification.answeredBy)?.text : undefined
-                    }
-                    related={
-                      last
-                        ? [...(related.get(m.runId) ?? [])]
-                            .map((id) => state.threads.find((t) => t.id === id))
-                            .filter((t) => !!t)
-                        : undefined
-                    }
-                    last={last}
-                    again={again}
-                    resendBusy={again && resendBusy}
-                    focus={selected ? focus : undefined}
-                    anchor={selected ? focusedMessage : undefined}
-                    expanded={inlinePages.has(m.id)}
-                    reacting={reactionId === m.id}
-                    copied={copyId === m.id}
-                    pending={pending}
-                    quiet={!listening && !voicePrompt}
-                    appsBusy={!!m.appRequest && appsBusy}
-                    quickMenu={quickMenu}
-                    messageMenu={messageMenu}
-                    on={turnHandlers}
-                  />
-                )
-              })}
+              {turns.map(renderTurn)}
               {end < rows.length && (
                 <button
                   className="pill history-page"
@@ -2261,6 +2275,8 @@ export function Chat({
                     edit={() => editUnsent(row.key)}
                   />
                 ))}
+              {end === rows.length &&
+                typing.map((m) => renderTurn({ m, before: latest, day: undefined, cont: false }))}
             </div>
           )}
         </div>

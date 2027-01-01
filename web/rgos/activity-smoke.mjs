@@ -322,9 +322,9 @@ try {
   const secondGate = Promise.withResolvers()
   gates.set(repeated, secondGate)
   const followUp = await send(repeated)
-  const queuedIndicator = page.locator('.live-task[aria-label=Queued]')
-  await expect(queuedIndicator).toHaveAccessibleName('Queued')
-  await expect(queuedIndicator).toHaveText('')
+  // The queue stays in task activity. A single indicator follows both sends.
+  await expect(page.locator('.live-task')).toHaveCount(1)
+  await expect(page.locator('.transcript > .turn:last-child .avatar + .task-pulse')).toBeVisible()
   await openTasks()
   await expect(btn('Task activity for ' + repeated + ' · #1', running)).toBeVisible()
   await expect(btn('Task activity for ' + repeated + ' · #2', queued)).toBeVisible()
