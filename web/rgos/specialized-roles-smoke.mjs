@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { showBotOptions, pickChatTool } from './check-ui.mjs'
+import { openBotForm, showMoreOptions } from './check-ui-a.mjs'
 
 const listeners = new Set()
 const errors = []
@@ -114,10 +114,24 @@ try {
     const page = await context.newPage()
     const activate = (locator) => (mobile ? locator.tap() : locator.press('Enter'))
     const open = async () => {
-      await pickChatTool(page, 'Bot settings', mobile ? 'tap' : 'click')
-      await showBotOptions(page, mobile ? 'tap' : 'click')
+      await openBotForm(page, mobile ? 'tap' : 'click')
+      await showMoreOptions(page, mobile ? 'tap' : 'click')
     }
-    const panel = dialog(page, 'Bot settings')
+    // A phone titles the form Edit Bot and closes it with Done.
+    const settings = mobile ? 'Edit Bot' : 'Bot settings'
+    const submit = mobile ? 'Done' : 'Save changes'
+    const panel = dialog(page, settings)
+    // A phone keeps the colors on the avatar's own page.
+    const onAvatar = async (root, work) => {
+      if (!mobile) return work(root)
+      const host = root.page()
+      await activate(button(root, 'Change avatar'))
+      const avatar = dialog(host, 'Avatar')
+      await work(avatar)
+      await activate(button(avatar, 'Back'))
+      await expect(avatar).toHaveCount(0)
+    }
+    const teal = () => onAvatar(panel, (root) => activate(button(root, 'Teal')))
     const presets = dialog(page, 'Role presets')
     const picker = async (parent = panel) => {
       await activate(button(parent, 'Choose a role'))
@@ -125,7 +139,7 @@ try {
     }
     const select = (title) => activate(button(presets, title))
     const save = async () => {
-      await activate(button(panel, 'Save changes'))
+      await activate(button(panel, submit))
       await expect(panel).toHaveCount(0)
     }
     const brief = (root) => root.getByRole('textbox', { name: /Instructions/ })
@@ -221,18 +235,18 @@ try {
     // An avatar-only save in the first tab used to silently undo the model
     // restriction and instructions saved in the second tab during editing.
     await open()
-    await activate(button(panel, 'Teal'))
+    await teal()
     const second = await context.newPage()
     await second.goto(origin + '/n/' + seed.threadId)
-    await pickChatTool(second, 'Bot settings', mobile ? 'tap' : 'click')
-    await showBotOptions(second, mobile ? 'tap' : 'click')
-    const fresh = dialog(second, 'Bot settings')
+    await openBotForm(second, mobile ? 'tap' : 'click')
+    await showMoreOptions(second, mobile ? 'tap' : 'click')
+    const fresh = dialog(second, settings)
     await activate(fresh.getByRole('switch', { name: 'Disable Gemini' }))
     await brief(fresh).fill('Use only the reviewed source.')
     await field(fresh, 'Bot name').fill(name + ' II')
     await title(fresh).fill('Research lead')
     await expect(share(fresh)).toBeChecked()
-    await activate(button(fresh, 'Save changes'))
+    await activate(button(fresh, submit))
     await expect(fresh).toHaveCount(0)
     const latest = await bot(seed.botId)
     assert.deepEqual(latest.order, ['claude'])
@@ -243,27 +257,27 @@ try {
     await second.close()
     await page.bringToFront()
     await expect(page.locator('#details-toggle')).toHaveAttribute('title', name + ' II')
-    await activate(button(panel, 'Save changes'))
+    await activate(button(panel, submit))
     await expect(panel.getByRole('alert')).toContainText('profile changed')
-    await expect(button(panel, 'Teal')).toHaveAttribute('aria-pressed', 'true')
+    await onAvatar(panel, (root) => expect(button(root, 'Teal')).toHaveAttribute('aria-pressed', 'true'))
     await expect(brief(panel)).toHaveValue(cto)
     assert.deepEqual(writes.at(-1).expectedProfile.order, order)
     assert.equal(writes.at(-1).expectedProfile.roleShared, false)
     assert.deepEqual(await bot(seed.botId), latest)
-    await activate(button(panel, 'Close'))
+    await activate(button(panel, mobile ? 'Back' : 'Close'))
     await expect(panel).toHaveCount(0)
     await open()
     await expect(share(panel)).toBeChecked()
     await expect(brief(panel)).toHaveValue(latest.instructions)
     await expect(panel.getByRole('switch', { name: 'Enable Gemini' })).not.toBeChecked()
-    await activate(button(panel, 'Teal'))
+    await teal()
     await save()
     const recovered = await bot(seed.botId)
-    assert.equal(recovered.appearance.color, '#096e66')
+    assert.equal(recovered.appearance.color, '#14baa5')
     assert.deepEqual(recovered.order, ['claude'])
     await page.keyboard.press('Control+n')
     const create = dialog(page, 'Create new Bot')
-    await showBotOptions(page, mobile ? 'tap' : 'click')
+    await showMoreOptions(page, mobile ? 'tap' : 'click')
     await picker(create)
     await select('Custom')
     await expect(title(create)).toBeFocused()
@@ -281,7 +295,7 @@ try {
     const added = (await runtime.snapshot()).bots.find((b) => b.name === 'Creator ' + suffix)
     assert.equal(added.roleShared, true)
     assert.equal(added.roleTitle, 'Content strategist')
-    assert.equal(added.appearance.color, '#096e66')
+    assert.equal(added.appearance.color, '#14baa5')
     assert.equal(Object.hasOwn(writes.at(-1), 'expectedRoleTitle'), false)
     assert.equal(Object.hasOwn(writes.at(-1), 'expectedProfile'), false)
     await context.close()
