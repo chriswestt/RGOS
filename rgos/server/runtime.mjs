@@ -731,7 +731,8 @@ export function createRuntime({
 
   function complete(job, result) {
     // "Got it, I'll send them now" and nothing sent: the owner sees the line, and the bot goes back to do it.
-    if (job.agent && agents.promised(job, response(result.text))) {
+    // And "I messaged all three" when nothing left this turn is never the last word.
+    if (job.agent && (agents.promised(job, response(result.text)) || agents.unproven(job, response(result.text)))) {
       write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
       return
     }
@@ -799,7 +800,7 @@ export function createRuntime({
       write("UPDATE jobs SET state='queued' WHERE id=?", job.id)
       return
     }
-    let output = reply.text + memoryReceipt(job.saveStatus)
+    let output = reply.text + ((job.agent && agents.footnote(job, reply)) || '') + memoryReceipt(job.saveStatus)
     if (job.sequence) {
       const route = [...job.sequence.results.map((step) => step.provider), result.provider]
       write('INSERT INTO message_routes VALUES(?,?)', job.messageId, JSON.stringify(route))

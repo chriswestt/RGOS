@@ -20,6 +20,10 @@ const unsaid = 'Had not told the owner yet'
 // An answer that only says what the bot is about to do, and waits for nothing from the owner.
 const promise =
   /(?:^|[.!\n,:]\s*)(?:i'll|i will|i'm (?:going to|gonna|about to|now|keeping|moving|sending|pulling|checking|updating|fixing|writing|removing|adding|switching|putting|rebuilding|working))\b(?! (?:assume|default|treat|remember|stop|be|wait|let you|avoid|never|not|skip|keep (?:it|that|this) in mind)\b)/i
+// Something that would have left RGOS, told as done just now.
+const sending =
+  /\b(?:i|i've|i have|i just|just)(?: (?:just|already|now|also|have|went ahead and))* (?:sent|messaged|answered|replied|responded|emailed|texted|dm(?:'?d|ed)|posted|published|uploaded|scheduled|queued|booked|invited|told|notified|reached out|followed up|submitted|approved|paid|launched)\b|\b(?:messages?|repl(?:y|ies)|emails?|dms?|posts?|reels?|invites?|follow-?ups?) (?:is|are|went|have gone|has gone|have been|has been) (?:out|sent|live|posted|scheduled|queued)\b/i
+const earlier = /\b(?:yesterday|earlier|previously|last (?:week|night|month|time)|ago|this morning|(?:on |since )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}|haven't|have not|didn't|did not|not|never|nothing|once|when|if|you)\b/i
 const waiting_on_owner =
   /\b(?:once|when|after|as soon as|if|until) (?:you|it|that|they|the|i (?:get|have)|we)\b|\b(?:send|paste|share|drop|give|connect|upload|tell|pick|choose) (?:me|it|the|your|that|this|one|a|over)\b|\b[A-Z][A-Z0-9_]{5,}=|\?\s*$/i
 const expose = (message) => Object.assign(Error(message), { expose: true, status: 400, statusCode: 400 })
@@ -140,6 +144,24 @@ export function createAgents({
     write("INSERT INTO agent_actions VALUES (?,?,'update','read',?,1)", job.messageId, seq, text.trim())
     return true
   }
+
+  // "I answered all three creators", when no step of this turn reached anyone.
+  // Scripts without a key and notes in its own files reach no one.
+  const reached = new Set()
+  const doubted = new Map()
+  const claims = (job, { text, questions }) => {
+    const words = text?.replace(/[’‘]/g, "'") ?? ''
+    if (job.parent || questions || reached.has(job.messageId)) return false
+    return words.split(/(?<=[.!?\n])\s*/).some((sentence) => sending.test(sentence) && !earlier.test(sentence))
+  }
+  function unproven(job, reply) {
+    if (doubted.has(job.messageId) || !claims(job, reply)) return false
+    doubted.set(job.messageId, reply.text.trim().slice(0, 1500))
+    if (doubted.size > 500) doubted.delete(doubted.keys().next().value)
+    return true
+  }
+  const footnote = (job, reply) =>
+    doubted.has(job.messageId) && claims(job, reply) ? '\n\nRGOS: nothing was sent or posted from here during this reply.' : ''
 
   // A short message while the bot is still working. It shows above the answer,
   // belongs to the same reply, and is kept beside its steps.
@@ -444,6 +466,11 @@ export function createAgents({
       throw error
     }
     confirm(ctx.job, seq, result)
+    // A key, an app, a teammate or a schedule is how anything leaves this turn.
+    if (result.ok && result.outcome !== 'failed' && (name !== 'computer_run' ? !['file_write', 'task_create', 'task_update'].includes(name) : args?.keys?.length)) {
+      reached.add(ctx.job.messageId)
+      if (reached.size > 500) reached.delete(reached.values().next().value)
+    }
     return result
   }
   async function hold(ctx, name, args) {
@@ -588,6 +615,8 @@ export function createAgents({
     // A message RGOS wrote for the owner after an approval. It is not their
     // typing, so nothing in it is saved as a key.
     promised,
+    unproven,
+    footnote,
     internal: (requestId) => !!one('SELECT 1 FROM agent_grants WHERE requestId=?', requestId),
     async begin({ job, bot, thread, controller, files, asked, progress, allowed = () => true }) {
       await acquire(controller.signal)
@@ -752,12 +781,13 @@ export function createAgents({
             playbook
               ? 'How the owner likes to work with you, learned from his real chats with this team. Copy the manner of the examples, never their facts, which are from December. His newer words win:\n' + playbook
               : '',
-            own.length
-              ? 'Your routines, as they are right now. On: ' +
+            live && !thread.group
+              ? 'True right now, whatever a file says. Your routines that are on: ' +
                 (own.filter((r) => !r.paused).map((r) => r.title).slice(0, 20).join('; ') || 'none') +
                 '. Paused, so not running: ' +
                 (own.filter((r) => r.paused).map((r) => r.title).slice(0, 20).join('; ') || 'none') +
-                '. Nothing else runs on its own, whatever a file says about how often you check something.'
+                '. You check nothing on a schedule except those that are on.' +
+                (vault?.names ? ' Keys saved in the Vault: ' + (vault.names().map((entry) => entry.variable).slice(0, 60).join(', ') || 'none') + '. A service whose key is not there, and that apps_list does not show, cannot be reached from here.' : '')
               : '',
             mine
               ? 'The owner approved this request of yours: ' +
@@ -794,10 +824,14 @@ export function createAgents({
             live
               ? 'When this reply is sent you stop, and nothing you promise in it happens later. So do it in this turn, or set it up with routine_create, and then say that it is done. Never finish with what you will do.'
               : '',
-            sentBack.has(job.messageId)
+            doubted.has(job.messageId)
+              ? 'You were about to tell the owner this: ' +
+                JSON.stringify(doubted.get(job.messageId)) +
+                '. But no step of this turn sent, posted or booked anything: nothing used a key or a connected app. If you can do it now, do it and then say so. If you cannot, say first and plainly that it has not gone out and what is missing. If you meant something done on an earlier day, give the date. Telling the owner something was done when it was not is the one thing you may never do.'
+              : sentBack.has(job.messageId)
               ? 'You already sent the owner this: ' +
                 JSON.stringify(sentBack.get(job.messageId)) +
-                '. They have read it. Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what is missing.'
+                '. They have read it. Do that work now with your tools, then report the result without repeating the promise. If part of it cannot be done from here, do the rest and say exactly what has not happened and what is missing. Writing it in a file is not sending it.'
               : live
               ? 'Your first action in this turn: unless you can answer right now from what is in front of you, without any tool and without searching the web, call update_owner before any tool, command or web search. One line that says what you are starting, in your own words, like "On it, checking Postiz now." The owner is looking at the chat and sees nothing until you do.'
               : '',

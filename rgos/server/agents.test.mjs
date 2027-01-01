@@ -632,7 +632,53 @@ test('a bot knows which of its routines are on', async (t) => {
   const watch = routines.find((r) => r.title === 'Discord watch')
   if (!watch.paused) await f.runtime.action({ type: 'setRoutinePaused', id: watch.id, revision: watch.revision, paused: true })
   await f.ask('How often are you checking Discord?')
-  assert.match(f.calls[0].prompt, /On: Morning check\. Paused, so not running: Discord watch\. Nothing else runs on its own/)
+  assert.match(f.calls[0].prompt, /routines that are on: Morning check\. Paused, so not running: Discord watch\. You check nothing on a schedule except/)
+  assert.match(f.calls[0].prompt, /Keys saved in the Vault: STRIPE_SECRET_KEY\./)
+})
+
+test('a bot cannot say it sent something that never left', async (t) => {
+  const f = await team(t, {
+    botComputer: computer(),
+    vault: { names: () => [{ variable: 'ACME_API_KEY', label: 'Acme', gated: false }] },
+  })
+  let turn = 0
+  const say = (answers, keys) => async ({ run }) => {
+    const answer = answers[Math.min(turn++, answers.length - 1)]
+    return run(async (call) => {
+      await call('computer_run', { command: 'echo note', ...(keys && { keys }) })
+      await call('file_write', { path: 'notes.md', content: 'x' })
+      return answer
+    })
+  }
+  const lie = 'Got it. I answered all three directly: no fixed fees.'
+  // It corrects itself when it is told nothing left.
+  f.play = say([lie, 'They have not gone out yet: Acme is not connected here.'])
+  const first = await f.ask('Just tell them.')
+  assert.equal(turn, 2)
+  assert.match(f.calls.at(-1).prompt, /You were about to tell the owner this: "Got it\. I answered all three directly/)
+  const reply = (await f.messages(first)).find((m) => m.botId)
+  assert.equal(reply.text, 'They have not gone out yet: Acme is not connected here.')
+  assert.doesNotMatch(JSON.stringify(reply), /answered all three/)
+  // One that insists is marked, not repeated for ever.
+  turn = 0
+  f.play = say([lie])
+  const second = (await f.messages(await f.ask('Tell them again.'))).find((m) => m.botId)
+  assert.equal(turn, 2)
+  assert.match(second.text, /RGOS: nothing was sent or posted from here during this reply\.$/)
+  // With a key it may well be true, and older or open work is no claim about now.
+  for (const [answer, keys] of [
+    [lie, ['ACME_API_KEY']],
+    ['I sent those on Dec 12.'],
+    ['I haven’t sent it yet.'],
+    ['You sent it twice.'],
+    ['I rewrote the caption. Here it is.'],
+  ]) {
+    turn = 0
+    f.play = say([answer], keys)
+    const id = await f.ask('And now?')
+    assert.equal(turn, 1, answer)
+    assert.equal((await f.messages(id)).find((m) => m.botId).text, answer)
+  }
 })
 
 test('a bot works the way its playbook says', async (t) => {
