@@ -73,6 +73,8 @@ export function createAgents({
   vault,
   browse,
   attachments,
+  // The line to the owner's Mac.
+  mac,
   // True for text that carries a key or a setting the Vault would save.
   secretLike = () => false,
   // Ends a teammate's unfinished turn when the bot that asked is gone.
@@ -616,6 +618,7 @@ export function createAgents({
     browse,
     team,
     approvals: { request: async (ctx, request) => ask(ctx, request) },
+    mac,
     attachments: attachments && { open: (id) => attachments.source(id) },
   })
 
@@ -1185,6 +1188,29 @@ export function createAgents({
       if (!bot || !thread || !thread.botIds.includes(bot.id)) throw expose('This bot or chat is no longer available.')
       // Claimed before anything runs, so a second tap or device does nothing.
       mark('running')
+      const onMac = row.exec ? parsed(row.exec, {}) : {}
+      if (onMac.tool === 'mac') {
+        // The tap sends the words that start the Mac. The grant only marks them as written by RGOS.
+        const requestId = randomUUID()
+        write('INSERT INTO agent_grants VALUES (?,?,?,?)', requestId, row.botId, '[]', row.summary)
+        saveHandover(requestId, row.botId, savedHandover(requestOf(row.runId), row.botId) ?? '[]')
+        const forget = () => {
+          if (!isClosed()) write('DELETE FROM agent_grants WHERE requestId=?', requestId)
+        }
+        return act({ type: 'send', threadId: row.threadId, text: 'Use Noka to ' + onMac.task, requestId, botId: row.botId }).then(
+          () => {
+            forget()
+            mark('done')
+            return changed
+          },
+          (error) => {
+            // Nothing started, so the card can be tapped again.
+            forget()
+            mark('ready')
+            throw error
+          },
+        )
+      }
       if (!row.exec) {
         // The bot gets one new turn in which the approved keys may be used.
         // The owner's line is fixed wording: the bot's summary is data for the bot only.

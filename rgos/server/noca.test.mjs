@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer as secureServer } from 'node:https'
@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { createApp } from './http.mjs'
 import { createComputerLink } from './noca.mjs'
+import { createVault } from './vault.mjs'
 import { computerRequest, operate, parsePlan } from './noca-task.mjs'
 import { createRuntime } from './runtime.mjs'
 import { claudeVisionInspector, validateVisionPng } from './vision.mjs'
@@ -241,9 +242,9 @@ test('the owner’s hand on the mouse wins, and repeated nonsense stops the run'
   // Even in a long task, a bot still knows what it has to close.
   await script([{ ...click, opened: ['Calculator', 7, ''] }, ...Array(40).fill(click), { done: 'Done' }])
   assert.match(calls.findLast((c) => c.length > 100), /You opened so far: \["Calculator"\]/)
-  const long = await script(Array(80).fill(click))
+  const long = await script(Array(220).fill(click))
   assert.match(long, /limit/)
-  assert.equal(calls.filter((c) => c === 'act').length, 60)
+  assert.equal(calls.filter((c) => c === 'act').length, 200)
 })
 
 // Real worker HTTP, real helper and a TLS stand-in that follows the published
@@ -605,4 +606,78 @@ test('the installer refuses a changed download and escapes service settings', (t
   const text = plist({ label: 'a', directory: '/x', args: ['/A & <B>'], env: { K: '"v"' } })
   assert.match(text, /\/A &#38; &#60;B&#62;/)
   assert.doesNotMatch(text, /"v"/)
+})
+
+// One run of the Mac task against a scripted model, keeping all it said and remembered.
+async function scripted(replies, extra) {
+  const prompts = []
+  const shown = []
+  const acted = []
+  const text = await operate({
+    task: 'Use Noka to create an API key',
+    bot: { name: 'Ava', instructions: '' },
+    history: [],
+    signal: new AbortController().signal,
+    show: (item) => shown.push(item),
+    think: async (prompt) => {
+      prompts.push(prompt)
+      return JSON.stringify(replies.shift())
+    },
+    session: {
+      async call({ type, actions }) {
+        if (type === 'capture') return { image: Buffer.alloc(1), width: 100, height: 100, display: 1, displays: 1 }
+        if (actions) acted.push(...actions)
+        return { quiet: true }
+      },
+      ask: async () => {},
+    },
+    ...extra,
+  })
+  return { text, prompts, shown, acted }
+}
+
+test('the Mac asks first only before spending, or for something the owner must type', async () => {
+  const { prompts } = await scripted([{ done: 'ok' }])
+  assert.match(prompts[0], /Use "confirm" only right before spending money that is not ad spend, or when the owner must type a password or a code/)
+  assert.doesNotMatch(prompts[0], /deleting permanently|accepting legal terms|before sending or publishing/)
+  assert.match(prompts[0], /Never type a password, one-time code or card number/)
+  assert.match(prompts[0], /"save_key"/)
+})
+
+test('a key read off the screen goes to the Vault and stays out of the notes and the answer', async (t) => {
+  const vault = createVault({ directory: folder(t), key: randomBytes(32) })
+  const made = 'made' + randomBytes(24).toString('hex')
+  const save = { save_key: { name: 'ACME_API_KEY', value: made } }
+  const { text, prompts, shown, acted } = await scripted(
+    [
+      { note: 'Copying ' + made, actions: [{ do: 'key', key: 'tab' }] },
+      { actions: [{ do: 'save_key', name: 'ACME_API_KEY', value: made }] },
+      save,
+      save,
+      { note: 'Typing it', actions: [{ do: 'type', text: made }] },
+      { note: 'Saw ' + made, actions: [{ do: 'key', key: 'tab' }] },
+      { confirm: 'Pay for ' + made + '?' },
+      { done: 'The key is ' + made },
+    ],
+    { vault },
+  )
+  assert.equal(vault.secret('ACME_API_KEY').value, made)
+  assert.equal(vault.names().length, 1)
+  assert.equal(text, 'The key is [ACME_API_KEY saved in Vault]')
+  assert.match(prompts.at(-1), /\[ACME_API_KEY saved in Vault\]/)
+  // Only the first move, before the bot saved it, ever showed the value.
+  for (const prompt of prompts.slice(2)) assert.ok(!prompt.includes(made))
+  assert.ok(!JSON.stringify(shown.slice(2)).includes(made))
+  assert.ok(acted.every((action) => action.do !== 'type'))
+
+  // A taken name keeps the saved key and says so.
+  const other = 'made' + randomBytes(24).toString('hex')
+  const taken = await scripted([{ save_key: { name: 'ACME_API_KEY', value: other } }, { done: 'ok ' + other }], { vault })
+  assert.match(taken.prompts[1], /Not saved\..*already in the Vault/)
+  assert.ok(!taken.prompts[1].includes(other) && !taken.text.includes(other))
+  assert.equal(vault.secret('ACME_API_KEY').value, made)
+
+  const none = await scripted([save, { done: 'Could not' }])
+  assert.match(none.prompts[1], /Keys cannot be saved here/)
+  assert.ok(!none.prompts[1].includes(made))
 })

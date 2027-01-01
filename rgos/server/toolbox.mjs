@@ -908,6 +908,24 @@ const tools = [
       return done(approvalAsked, `Asked the owner to approve: ${short(summary, 100)}`)
     },
   ),
+  tool(
+    'mac_request',
+    'act',
+    'Ask to use the owner’s own Mac, for anything behind their logins or on their computer, such as getting an API key from a web dashboard. They tap once and it runs. Then end your turn.',
+    object({ task: text(1000, 'The exact task, complete enough to carry out on the Mac.') }, ['task']),
+    (deps, ctx) => !!deps.mac?.status().linked && !ctx.job?.parent,
+    async (deps, ctx, { task }) => {
+      await deps.approvals.request(ctx, {
+        summary: `Let ${ctx.bot.name} use your Mac`,
+        details: task + '\n\nIt takes over your mouse. Send stop to end it.',
+        exec: { tool: 'mac', task },
+      })
+      return done(
+        'The owner has been asked. Nothing has run on their Mac yet. End your turn now: say what you asked to do there and that it starts when they tap.',
+        `Asked to use the Mac: ${short(task, 100)}`,
+      )
+    },
+  ),
 ]
 
 export function createToolbox(deps) {

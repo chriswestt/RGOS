@@ -1664,3 +1664,85 @@ test('a helper or a routine never replaces a saved key', async (t) => {
   assert.deepEqual(tried, [false, false])
   assert.equal(vault.rows.TWENTY_API_KEY, old)
 })
+
+// A linked Mac as the worker sees it, with a model that finishes at once.
+function linkedMac() {
+  const opened = []
+  return {
+    opened,
+    status: () => ({ linked: true }),
+    holding: () => undefined,
+    answer: () => false,
+    open(runId) {
+      opened.push(runId)
+      return {
+        call: async ({ type }) =>
+          type === 'capture' ? { image: Buffer.alloc(1), width: 100, height: 100, display: 1, displays: 1 } : {},
+        ask: async () => {},
+        close() {},
+      }
+    },
+  }
+}
+
+test('using the Mac takes one tap: the card shows the task and the tap starts it', async (t) => {
+  const mac = linkedMac()
+  const seen = []
+  let work
+  const f = await team(t, {
+    computerLink: mac,
+    runWithFallback: async ([provider], prompt, hooks) => {
+      if (hooks.images) {
+        seen.push(prompt)
+        return { provider, text: '{"done":"Made the key."}', attempts: [] }
+      }
+      hooks.onStart?.(provider)
+      return { provider, text: JSON.stringify({ text: await client(hooks.tools.mcp, (call) => work(call, prompt)) }), attempts: [] }
+    },
+  })
+  const task = 'open the Acme dashboard and create an API key. ' + 'Name it RGOS. '.repeat(40)
+  work = async (call, prompt) => {
+    assert.match(prompt, /call mac_request with the exact task/)
+    assert.doesNotMatch(prompt, /tell them to send/)
+    assert.equal((await call('mac_request', { task: 'x'.repeat(1001) })).ok, false)
+    assert.equal((await call('mac_request', { task })).ok, true)
+    return 'I asked to use your Mac.'
+  }
+  const runId = await f.ask('Get me an Acme key.')
+  const card = (await f.messages(runId)).find((m) => m.approval)
+  assert.equal(card.approval.summary, 'Let Alex use your Mac')
+  assert.equal(card.approval.details, task + '\n\nIt takes over your mouse. Send stop to end it.')
+  assert.equal(card.approval.status, 'ready')
+  assert.deepEqual(mac.opened, [])
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  const follow = (await f.messages()).find((m) => !m.botId && m.text === ('Use Noka to ' + task))
+  assert.ok(follow)
+  await f.finished(follow.runId)
+  assert.deepEqual(mac.opened, [follow.runId])
+  assert.ok(seen[0].includes('Owner request: Use Noka to ' + task))
+  assert.equal((await f.messages(follow.runId)).find((m) => m.botId).text, 'Made the key.')
+  assert.equal((await f.messages(runId)).find((m) => m.approval).approval.status, 'done')
+  await assert.rejects(f.runtime.action({ type: 'approveRequest', messageId: card.id }), /already handled/)
+})
+
+test('a teammate cannot ask for the Mac, and without a linked Mac there is nothing to ask for', async (t) => {
+  const f = await team(t, { computerLink: linkedMac() })
+  await f.bot('Bea')
+  f.play = async ({ prompt, run }) =>
+    run(async (call) => {
+      if (/Private delegated task/.test(prompt)) {
+        assert.doesNotMatch(prompt, /call mac_request/)
+        assert.equal((await call('mac_request', { task: 'open Notes' })).ok, false)
+        return 'Cannot from here.'
+      }
+      await call('ask_teammate', { teammate: 'Bea', request: 'Open Notes.' })
+      return 'Bea looked.'
+    })
+  const runId = await f.ask('Have Bea open my notes.')
+  assert.equal(f.calls.length, 2)
+  assert.ok((await f.messages(runId)).every((m) => !m.approval))
+
+  const alone = await team(t)
+  await alone.ask('Open Notes.')
+  assert(!alone.calls[0].tools.mcp.tools.includes('mac_request'))
+})

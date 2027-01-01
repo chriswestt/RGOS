@@ -394,6 +394,7 @@ export function createRuntime({
     vault,
     browse,
     attachments,
+    mac: computerLink,
     secretLike: (value) => hasSecret(value) || !!containsSecret?.(value),
     // A teammate asked in the middle of a turn stops when that turn is gone.
     cancel(jobId) {
@@ -694,7 +695,12 @@ export function createRuntime({
       'A short or unfinished sentence is not evidence of a delivery problem. Use the preceding request for context. Only report lost or cut-off text when you have evidence.',
       'RGOS can change bot profile pictures in chat. For a new preview, tell the owner to send “Set all bot profile pictures to initials”, “Set [bot name]’s avatar to AB”, “Make [bot name]’s profile picture a circle” or attach an image and send “Use this as [bot name]’s profile picture”. Never claim a change before the owner applies it.',
       computerLink?.status().linked
-        ? 'RGOS can use the owner’s own Mac through NVIDIA NOCA, which the owner may call Noka or Skydive. You cannot start it from this answer. If the task needs their computer, tell them to send “Use Noka to” followed by the task. Never claim you used it here.'
+        ? 'RGOS can use the owner’s own Mac through NVIDIA NOCA, which the owner may call Noka or Skydive. ' +
+          (!job.agent
+            ? 'You cannot start it from this answer. If the task needs their computer, tell them to send “Use Noka to” followed by the task. Never claim you used it here.'
+            : job.parent
+              ? 'If the task needs it, report the exact task back. Never claim you used it here.'
+              : 'For anything behind his logins or on his Mac, call mac_request with the exact task: he taps once and it runs. Never ask him to type a command. Never say you used his Mac before it ran.')
         : '',
       'Roster: ' +
         JSON.stringify(
@@ -958,6 +964,7 @@ export function createRuntime({
         session,
         signal,
         secret: containsSecret,
+        vault,
         show(computer) {
           if (computer.note) job.lastMove = computer.note
           progress('computer', provider, computer)
