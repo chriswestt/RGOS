@@ -1316,67 +1316,6 @@
   background: var(--hover);
 }
 
-/* Reactions sit on the bubble's outer top corner. */
-:root .turn.reacted {
-  margin-top: 26px;
-}
-:root .turn.reacted > :is(.sent-quote, .message-route) {
-  margin-bottom: 14px;
-}
-:root .turn.reacted .bubble {
-  position: relative;
-}
-:root .turn article .bubble > .rx-strip {
-  position: absolute;
-  z-index: 1;
-  top: -22px;
-  right: -16px;
-  flex-wrap: nowrap;
-  gap: 0;
-  margin: 0;
-  border: 1px solid var(--reaction-edge);
-  border-radius: 15px;
-  background: var(--reaction);
-}
-:root .turn article.mine .bubble > .rx-strip {
-  right: auto;
-  left: -17px;
-}
-/* Many reactions wrap below the bubble, or they would run off a phone. */
-:root .turn article .bubble > .rx-strip:has(> button:nth-of-type(7)) {
-  position: static;
-  flex-wrap: wrap;
-  margin-top: 8px;
-}
-:root {
-  --reaction: #262626;
-  --reaction-edge: #383838;
-  --reaction-text: #ececec;
-}
-:root[data-theme='light'] {
-  --reaction: #fafafa;
-  --reaction-edge: #d4d4d4;
-  --reaction-text: #2b2b2b;
-}
-:root .turn article .rx-strip button {
-  position: relative;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 14px;
-  background: none;
-  font-size: 15px;
-  line-height: 1;
-  color: var(--reaction-text);
-}
-:root .turn article .rx-strip button:hover {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
-:root .turn article .rx-strip button > svg {
-  display: none;
-}
-
 /* Rows far outside the screen (brand/rows.tsx). */
 @media screen {
   :root .turn[data-resting] {
@@ -1385,12 +1324,6 @@
   }
 }
 @media (pointer: coarse) {
-  :root .turn article .rx-strip button::after {
-    content: '';
-    position: absolute;
-    inset: -8px 0;
-  }
-  :root .turn article .rx-strip button:only-child::after,
   :root .sent-quote .reply-quote::after {
     inset: -8px;
   }

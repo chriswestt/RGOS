@@ -1903,10 +1903,10 @@
     width: 278px;
     padding: 8px;
     border-radius: 28px;
-    background: color-mix(in srgb, #3a3a3c 84%, transparent);
+    background: #303032;
   }
   :root[data-theme='light'] .menu.model-menu {
-    background: rgb(255 255 255/0.96);
+    background: #fff;
     border-color: rgb(0 0 0/0.1);
   }
   :root .menu.model-menu [role='menuitem'] {

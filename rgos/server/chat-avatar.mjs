@@ -49,9 +49,8 @@ export function createChatAvatar(db, message, appearance, check) {
       return false
     const author = bots.find((b) => b.id === speaker)
     if (!author) return false
-    const s = word(input).startsWith('@' + word(author.name) + ' ')
-      ? input.slice(author.name.length + 2).trim()
-      : input
+    const addressed = word(input).startsWith('@' + word(author.name) + ' ')
+    const s = addressed ? input.slice(author.name.length + 2).trim() : input
     const command = /^\/avatar\s+/i.test(s)
     if (
       !command &&
@@ -78,8 +77,12 @@ export function createChatAvatar(db, message, appearance, check) {
       literal && !files.length && !/^(?:it|me|one|you|all|pic|the|my)$/i.test(literal)
         ? chars(literal)
         : undefined
-    const batch = all.test(text)
-    const targetText = explicit ? text.slice(0, text.lastIndexOf(literal)) : text
+    // A comparison describes the desired look, not additional recipients.
+    const targetText = (explicit ? text.slice(0, text.lastIndexOf(literal)) : text).replace(
+      /\b(?:like|as)\s+(?:everyone|everybody)\s+else(?:['’]s)?\b/gi,
+      '',
+    )
+    const batch = all.test(targetText)
     const named = bots.filter((b) => mentions(targetText, b.name))
     const exact = named.filter((a) => !named.some((b) => a !== b && mentions(b.name, a.name)))
     const self =
@@ -91,6 +94,17 @@ export function createChatAvatar(db, message, appearance, check) {
         ))
     const targets = batch ? bots : exact.length ? exact : self ? [author] : []
     const showLabels = initials.test(text) || !!explicit
+    const shapeOnly = /\b(?:circles?|circular|round)\b/i.test(text)
+    if (
+      shapeOnly &&
+      (batch ||
+        targets.length !== 1 ||
+        showLabels ||
+        files.length ||
+        (self && (targets[0].id !== speaker || (thread.group && !p.botId && !addressed))) ||
+        /\b(?:not|from|never|except|without)\s+(?:a\s+)?(?:circle|circular|round)\b/i.test(text))
+    )
+      return say('I can make one existing picture circular at a time. Name one bot and ask for just that change.')
     if (!targets.length || (!batch && targets.length !== 1) || (batch && !showLabels) || (batch && explicit))
       return say(
         'I can change bot pictures here. Try “Set all bot avatars to initials”, “Set Sales’s avatar to S” or attach one picture and say “Use this as Sales’s profile picture”.',
@@ -106,6 +120,12 @@ export function createChatAvatar(db, message, appearance, check) {
       return say('Attach one JPG, PNG or WebP up to 10 MB and ask again.')
     const roster = appearance.decorate(bots)
     const byId = new Map(roster.map((b) => [b.id, b]))
+    if (shapeOnly) {
+      const look = byId.get(targets[0].id).appearance
+      if (!look?.photo && !look?.letters)
+        return say('I can make saved initials or a photo circular. Change bot icons in bot settings.')
+      if (look.shape === 'Circle') return say('The synced picture for ' + targets[0].name + ' is already a circle.')
+    }
     const used = new Set()
     const items = targets.map(({ id, name }) => {
       const look = byId.get(id).appearance
@@ -116,18 +136,20 @@ export function createChatAvatar(db, message, appearance, check) {
         name,
         version: look?.version ?? null,
         color: look?.color ?? '#455366',
-        shape: look?.shape ?? 'Circle',
+        shape: shapeOnly ? 'Circle' : look?.shape ?? 'Circle',
         letters,
       }
     })
-    const plan = { items, batch, attachment: files[0]?.id }
+    const plan = { items, batch, attachment: files[0]?.id, shapeOnly: shapeOnly || undefined }
     const id = message(
       thread.id,
       runId,
       speaker,
-      showLabels
-        ? 'Review the initials below. You can edit each one before applying.'
-        : 'Choose the crop for ' + items[0].name + ' and apply it here.',
+      shapeOnly
+        ? 'Make the profile picture for ' + items[0].name + ' a circle?'
+        : showLabels
+          ? 'Review the initials below. You can edit each one before applying.'
+          : 'Choose the crop for ' + items[0].name + ' and apply it here.',
     )
     db.prepare('INSERT INTO avatar_reviews VALUES(?,?)').run(id, JSON.stringify(plan))
     return true
@@ -140,7 +162,7 @@ export function createChatAvatar(db, message, appearance, check) {
       )
       .get(p.messageId)
     check(row, 'This review has already closed.')
-    const { items, batch } = JSON.parse(row.plan)
+    const { items, batch, shapeOnly } = JSON.parse(row.plan)
     let receipt = 'No profile pictures changed.'
     if (p.type === 'confirmBotAvatar') {
       check(
@@ -159,9 +181,11 @@ export function createChatAvatar(db, message, appearance, check) {
       )
       const labels = !!items[0].letters
       check(
-        labels
-          ? Array.isArray(p.letters) && p.letters.length === items.length && p.pixels === undefined
-          : items.length === 1 && typeof p.pixels === 'string' && !p.letters,
+        shapeOnly
+          ? items.length === 1 && p.letters === undefined && p.pixels === undefined
+          : labels
+            ? Array.isArray(p.letters) && p.letters.length === items.length && p.pixels === undefined
+            : items.length === 1 && typeof p.pixels === 'string' && !p.letters,
         'Check the selected pictures.',
       )
       for (const [i, t] of items.entries()) {
@@ -169,12 +193,17 @@ export function createChatAvatar(db, message, appearance, check) {
           !labels || (typeof p.letters[i] === 'string' && /^[\p{L}\p{N}]{1,3}$/u.test(p.letters[i])),
           'Use one to three letters or digits per bot.',
         )
+        let content = labels ? { letters: p.letters[i] } : { pixels: p.pixels }
+        if (shapeOnly) {
+          const saved = roster.get(t.id).appearance
+          content = saved.photo ? { keepPhoto: true } : { letters: saved.letters }
+        }
         appearance.save(t.id, {
           version: t.version,
           confirmed: true,
           color: t.color,
           shape: t.shape,
-          ...(labels ? { letters: p.letters[i] } : { pixels: p.pixels }),
+          ...content,
         })
       }
       receipt =

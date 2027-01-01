@@ -252,7 +252,10 @@ export function Avatar({
   state?: CharacterState
 }) {
   const { shape, photo, icon, letters } = appearance ?? getAvatar(bot.id, bot.appearance)
-  const round = !appearance && size <= 38
+  // Initials from older profiles were saved as rounded squares. Keep their
+  // chat, pinned tile and header portraits consistent at every size. Explicit
+  // previews still show the exact shape the owner is editing.
+  const round = !appearance && (size <= 38 || (__BRANDED__ && !!letters && shape === 'Rounded'))
   const chars = letters || initials(bot.name)
   if (__BRANDED__ && !photo && (isGlyph(icon) || (!icon && !letters && shape === 'Circle')))
     return (
@@ -371,6 +374,7 @@ export function Portrait({
 }
 export function Popup({
   label,
+  description,
   button,
   className = '',
   side = 'top',
@@ -380,6 +384,7 @@ export function Popup({
   from,
 }: {
   label: string
+  description?: string
   button: ReactNode
   className?: string
   // Another menu opens this one, so its own button stays out of the way.
@@ -393,8 +398,9 @@ export function Popup({
     <Menu.Root modal={false}>
       <Menu.Trigger
         type="button"
-        title={label}
+        title={description ? label + ' · ' + description : label}
         aria-label={label}
+        aria-description={description}
         className={className}
         tabIndex={from ? -1 : undefined}
         aria-hidden={from ? true : undefined}

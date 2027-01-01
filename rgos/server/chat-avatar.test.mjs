@@ -20,7 +20,7 @@ function setup(t) {
     rmSync(directory, { recursive: true, force: true })
   })
   const action = (p) => app.action(p)
-  const create = (name) => action({ type: 'createBot', name, order: ['claude'] })
+  const create = (name, appearance) => action({ type: 'createBot', name, order: ['claude'], appearance })
   async function ask(threadId, text) {
     const { runId, status } = await action({ type: 'send', threadId, text, requestId: randomUUID() })
     assert.equal(status, 'done')
@@ -30,6 +30,7 @@ function setup(t) {
     action,
     create,
     ask,
+    photo: (version) => app.avatarPhoto(version),
     snapshot: (since) => app.snapshot(since),
     reopen() {
       app.close()
@@ -38,6 +39,67 @@ function setup(t) {
   }
 }
 const confirm = (m, letters) => ({ type: 'confirmBotAvatar', messageId: m.id, confirmed: true, letters })
+const tile = { version: null, confirmed: true, shape: 'Tile', color: '#763ded' }
+
+test('a comparison with the team makes a circle preview for only the named bot', async (t) => {
+  const f = setup(t)
+  const lead = await f.create('Lead')
+  const studio = await f.create('Studio', { ...tile, letters: 'FX' })
+  const before = (await f.snapshot()).bots
+  const review = await f.ask(lead.threadId, 'Make Studio a circle like everybody else, not a square. Profile pic.')
+  assert.equal(review.avatarReview.shapeOnly, true)
+  assert.equal(review.avatarReview.batch, false)
+  assert.deepEqual(review.avatarReview.items.map((item) => item.id), [studio.botId])
+  assert.equal(review.avatarReview.items[0].shape, 'Circle')
+  await assert.rejects(f.action({ ...confirm(review), confirmed: false }))
+  await assert.rejects(f.action(confirm(review, ['NEW'])))
+  await assert.rejects(f.action({ ...confirm(review), pixels: Buffer.alloc(96 * 96 * 3).toString('base64') }))
+  assert.deepEqual((await f.snapshot()).bots, before)
+  f.reopen()
+  await f.action(confirm(review))
+  const [unchanged, updated] = (await f.snapshot()).bots
+  assert.deepEqual(unchanged, before[0])
+  assert.equal(updated.appearance.letters, 'FX')
+  assert.equal(updated.appearance.color, tile.color)
+  assert.equal(updated.appearance.shape, 'Circle')
+  await assert.rejects(f.action(confirm(review)), /closed/)
+})
+
+test('rounding a saved photo keeps its pixels, rejects stale reviews and respects cancellation', async (t) => {
+  const f = setup(t)
+  const bot = await f.create('Design', { ...tile, pixels: Buffer.alloc(96 * 96 * 3, 123).toString('base64') })
+  const before = (await f.snapshot()).bots[0].appearance
+  const image = f.photo(before.version)
+  const ask = () => f.ask(bot.threadId, 'Make your avatar round.')
+  const cancel = await ask()
+  await f.action({ type: 'cancelBotAvatar', messageId: cancel.id })
+  assert.deepEqual((await f.snapshot()).bots[0].appearance, before)
+  const stale = await ask()
+  await f.action(confirm(await ask()))
+  await assert.rejects(f.action(confirm(stale)), /changed/)
+  const saved = (await f.snapshot()).bots[0].appearance
+  assert.equal(saved.shape, 'Circle')
+  assert.equal(saved.color, tile.color)
+  assert.equal(saved.photo, true)
+  assert.deepEqual(f.photo(saved.version), image)
+})
+
+test('circle requests cannot target a team, an ambiguous recipient or a built-in icon', async (t) => {
+  const f = setup(t)
+  const lead = await f.create('Lead', { ...tile, letters: 'L' })
+  const studio = await f.create('Studio', { ...tile, letters: 'FX' })
+  await f.create('Art', { ...tile, icon: 'BotSquare' })
+  const group = await f.action({ type: 'createGroup', title: 'Team', botIds: [lead.botId, studio.botId] })
+  const before = (await f.snapshot()).bots
+  for (const phrase of [
+    'Set all avatars to circles',
+    'Make your avatar and Studio’s avatar circular',
+    'Change Studio’s profile picture from a circle to a square',
+    'Make Art’s avatar a circle',
+  ]) assert.equal((await f.ask(lead.threadId, phrase)).avatarReview, undefined)
+  assert.equal((await f.ask(group.threadId, 'Make your avatar round')).avatarReview, undefined)
+  assert.deepEqual((await f.snapshot()).bots, before)
+})
 
 test('a roster-wide preview survives restart and saves unique editable initials in one transaction', async (t) => {
   const f = setup(t)

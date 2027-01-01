@@ -35,10 +35,10 @@ const server = createApp({
 })
 let browser
 try {
-  const make = (name) => runtime.action({ type: 'createBot', name, order: ['claude'] })
+  const make = (name, appearance) => runtime.action({ type: 'createBot', name, order: ['claude'], appearance })
   const lead = await make('Coordinator')
   await make('Creative Studio')
-  await make('Content Strategist')
+  await make('Content Strategist', { confirmed: true, version: null, color: '#763ded', shape: 'Tile', letters: 'CS' })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const origin = 'http://127.0.0.1:' + server.address().port
@@ -67,6 +67,15 @@ try {
   await expect(page.getByRole('log', { name: 'Messages' }).getByText('Updated 3 bot profile pictures to initials.')).toBeVisible()
   const get = async (name) => (await runtime.snapshot()).bots.find((b) => b.name === name).appearance
   assert.equal((await get('Content Strategist')).letters, 'CT')
+  await ask('Make Content Strategist’s profile pic a circle like everyone else.')
+  await expect(review.locator('.avatar')).toHaveText('CT')
+  await expect(review.locator('.avatar')).toHaveCSS('border-radius', '50%')
+  await expect(review.locator('input')).toHaveCount(0)
+  assert.equal((await get('Content Strategist')).shape, 'Tile')
+  await review.getByRole('button', { name: 'Apply circle' }).click()
+  await expect(review).toHaveCount(0)
+  assert.equal((await get('Content Strategist')).shape, 'Circle')
+  assert.equal((await get('Content Strategist')).letters, 'CT')
   await ask('Set your avatar to ABC')
   await review.getByText('Cancel').click()
   await expect(page.getByRole('log', { name: 'Messages' }).getByText('No profile pictures changed.')).toBeVisible()
@@ -85,7 +94,7 @@ try {
   await review.getByText('Apply picture').click()
   await expect(page.getByRole('log', { name: 'Messages' }).getByText('Updated the profile picture for Creative Studio.')).toBeVisible()
   assert.ok((await get('Creative Studio')).photo)
-  console.log('PASS chat pictures · desktop, phone, initials, edit, reload, cancel, attachment and chooser')
+  console.log('PASS chat pictures · desktop, phone, initials, circle, edit, reload, cancel, attachment and chooser')
 } finally {
   await browser?.close()
   server.closeAllConnections()

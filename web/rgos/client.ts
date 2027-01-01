@@ -109,6 +109,7 @@ export type Message = {
       letters?: string
     }[]
     batch: boolean
+    shapeOnly?: true
     attachment?: string
   }
   botRemoval?: { id: string; name: string }

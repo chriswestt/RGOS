@@ -135,6 +135,7 @@ import { aside, BotExchange, BotLine, botTalk, otherSide, useExchangeDoor } from
 import { Avatar, botColor, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
+import './composer-model.css'
 import './recall.css'
 import { canOpenPage, pageTitle, showsAsPage, type PageSession } from './page-model'
 import './page-card.css'
@@ -317,9 +318,11 @@ type Dictation = {
   abort: () => void
   stop: () => void
   lang: string
+  continuous: boolean
+  interimResults: boolean
   onend: () => void
   onerror: () => void
-  onresult: (e: { results: { 0: { 0: { transcript: string } } } }) => void
+  onresult: (e: { results: ArrayLike<{ 0?: { transcript: string }; isFinal?: boolean }> }) => void
 }
 const speech = window as unknown as {
   SpeechRecognition?: new () => Dictation
@@ -785,7 +788,13 @@ function ChatView({
     anchor.current = undefined
   }, [first])
   const connected = (target ? [agent] : members).some((b) => b.order.some((p) => state.providers[p].ready))
-  const activeModel = model || agent.order[0]
+  const activeModel = comparison || (groupAuto && !model) ? undefined : model || agent.order[0]
+  const modelLabel = comparison ? comparison.models.length + ' models' : activeModel ? names[activeModel] : 'Auto'
+  function modelStatus(id: Model) {
+    const provider = state.providers[id]
+    const status = provider?.quotaHold ? 'Usage limit · skipped' : provider?.ready ? 'Connected' : 'Not connected'
+    return !groupAuto && agent.order[0] === id ? 'Preferred · ' + status : status
+  }
   const latest = rows.at(-1)
   const prefs = usePreferences()
   // Redraw when a phone turns or a window crosses the phone width.
@@ -822,6 +831,7 @@ function ChatView({
   const workerSecret = useMemo(() => hasSecret(text, asked), [text, asked])
   const crowded = !!typedSecret?.several
   const canSend =
+    text.length <= 16000 &&
     !scheduled &&
     !crowded &&
     !pending &&
@@ -894,6 +904,7 @@ function ChatView({
   const [copyId, copied] = useState('')
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
   const [listening, listen] = useState(false)
+  const [heard, hear] = useState('')
   const [voicePrompt, askVoice] = useState(false)
   const unconfirmedSend =
     !waiting && !!draft?.outgoing && draft.outgoing.payload ===
@@ -1537,8 +1548,23 @@ function ChatView({
     if (!speech) return setError(failure)
     recognizer.current = speech
     speech.lang = navigator.language
+    speech.continuous = true
+    speech.interimResults = true
+    let committed = 0
+    let interim = ''
+    const append = (words: string) => {
+      if (!words) return
+      setText((current) => current + (current && !/\s$/.test(current) ? ' ' : '') + words)
+    }
     speech.onend = () => {
       if (recognizer.current !== speech) return
+      // Some speech services stop with a provisional last phrase. Keep it
+      // editable and never submit it on stop, cancellation or an error.
+      if (interim && !document.hidden) {
+        append(interim)
+        setError('Check the last words before sending. Dictation ended before they were confirmed.')
+      }
+      hear('')
       listen(false)
       recognizer.current = null
     }
@@ -1554,15 +1580,19 @@ function ChatView({
     }
     speech.onresult = (e) => {
       if (recognizer.current !== speech || document.hidden) return
-      const words = e.results[0]?.[0]?.transcript
-      if (typeof words === 'string' && words.trim()) {
-        if (__BRANDED__ && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-          field.current?.animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 350, easing: 'ease-out' })
-        setText((current) => (current + (current ? ' ' : '') + words).slice(0, 16000))
-      }
+      // Web Speech repeats the final prefix on every update. Consume each
+      // new final once, and replace the still-changing suffix in the preview.
+      const results = Array.from(e.results)
+      const phrase = (part: (typeof results)[number]) => part[0]?.transcript.trim() ?? ''
+      const start = committed
+      while (committed < results.length && results[committed].isFinal !== false) committed++
+      append(results.slice(start, committed).map(phrase).filter(Boolean).join(' '))
+      interim = results.slice(committed).map(phrase).filter(Boolean).join(' ')
+      hear(interim)
     }
     try {
       setError('')
+      hear('')
       listen(true)
       speech.start()
     } catch {
@@ -1585,6 +1615,7 @@ function ChatView({
     function leave() {
       if (!recognizer.current) return
       release()
+      hear('')
       listen(false)
     }
     const hidden = () => {
@@ -1673,10 +1704,10 @@ function ChatView({
     !openQuestion &&
     !reminder &&
     (thread.group || !rows.some((m) => m.clarification && !m.clarification.answeredBy && canReply(m)))
-  // The group pickers rest out of sight and open from the plus menu.
+  // The recipient picker rests at the plus button until a member is chosen.
   const plusButton = () => field.current?.form?.querySelector<HTMLElement>('[aria-label="More actions"]') ?? null
-  function openPicker(name: 'recipient' | 'select-model') {
-    const trigger = field.current?.form?.querySelector<HTMLElement>('.chip.' + name)
+  function openRecipientPicker() {
+    const trigger = field.current?.form?.querySelector<HTMLElement>('.chip.recipient')
     clearTimeout(pickerTimer.current)
     pickerTimer.current = window.setTimeout(() => {
       if (trigger?.isConnected) trigger.click()
@@ -1692,6 +1723,7 @@ function ChatView({
     input.click()
   }
   async function send(image?: ImageQuestion) {
+    if (listening || recognizer.current) return
     if (stuck && !image) {
       if (text.trim()) setError('Your last message was not sent. Send it again or delete it first.')
       return
@@ -3700,6 +3732,7 @@ function ChatView({
                                 <Menu.Item
                                   key={emoji}
                                   aria-label={'React ' + emoji}
+                                  data-selected={m.reactions?.some((r) => !r.botId && r.emoji === emoji) || undefined}
                                   disabled={pending}
                                   onClick={() => void quickReact(m, emoji)}
                                 >
@@ -4122,6 +4155,17 @@ function ChatView({
               }}
             />
             {player}
+            {text.length > 16000 && (
+              <p className="compose-error" role="alert">
+                Shorten this message to 16,000 characters before sending or saving the draft.
+              </p>
+            )}
+            {listening && (
+              <div className="voice-notice listening-now" role="status">
+                <Mic size={16} />
+                <span>{heard ? '“' + heard.slice(-120) + '”' : 'Listening… speak now'}</span>
+              </div>
+            )}
             {voicePrompt && (
               <div className="voice-notice">
                 <Mic size={17} />
@@ -4445,7 +4489,7 @@ function ChatView({
                 </PlusIcon>
                 Teach a task
               </Menu.Item>
-              {__BRANDED__ && !phoneSize.matches && <Menu.Separator />}
+              {__BRANDED__ && !phoneSize.matches && (state.vaultEnabled || thread.group) && <Menu.Separator />}
               {__BRANDED__ && state.vaultEnabled && (
                 <Menu.Item
                   disabled={pending || listening || voicePrompt}
@@ -4460,28 +4504,13 @@ function ChatView({
                   Add to Vault
                 </Menu.Item>
               )}
-              {__BRANDED__ && (
-                <>
-                  {thread.group && (
-                    <Menu.Item onClick={() => openPicker('recipient')}>
-                      <PlusIcon name="people">
-                        <Users />
-                      </PlusIcon>
-                      Reply to · {wrongRecipient ? 'Choose' : target ? agent.name : 'Group'}
-                    </Menu.Item>
-                  )}
-                  <Menu.Item onClick={() => openPicker('select-model')}>
-                    <PlusIcon name="model">
-                      <Cpu />
-                    </PlusIcon>
-                    Model ·{' '}
-                    {comparison
-                      ? comparison.models.length + ' models'
-                      : !model
-                        ? 'Auto'
-                        : names[model]}
-                  </Menu.Item>
-                </>
+              {__BRANDED__ && thread.group && (
+                <Menu.Item onClick={openRecipientPicker}>
+                  <PlusIcon name="people">
+                    <Users />
+                  </PlusIcon>
+                  Reply to · {wrongRecipient ? 'Choose' : target ? agent.name : 'Group'}
+                </Menu.Item>
               )}
             </Popup>
             <textarea
@@ -4615,38 +4644,38 @@ function ChatView({
             )}
             <Popup
               label="Model for this message"
+              description={activeModel ? modelLabel + ' · ' + modelStatus(activeModel) : modelLabel}
               variant="model-menu"
-              align={__BRANDED__ && !comparison && !model ? 'start' : 'end'}
-              from={__BRANDED__ && !comparison && !model ? plusButton : undefined}
               className={
-                'chip select-model' +
-                (comparison || model ? ' override' : __BRANDED__ ? ' resting' : '')
+                'chip select-model' + (__BRANDED__ ? ' compact' : '') + (comparison || model ? ' override' : '')
               }
               button={
                 <>
                   {comparison ? (
-                    <>
-                      <Columns2 size={17} />
-                      <span>{comparison.models.length} models</span>
-                    </>
-                  ) : groupAuto && !model ? (
-                    <>
-                      {__BRANDED__ && <Cpu size={16} />}
-                      <span className="auto-mark">Auto</span>
-                    </>
+                    <Columns2 size={17} />
+                  ) : activeModel ? (
+                    <ProviderLogo id={activeModel} size={17} />
                   ) : (
-                    <>
-                      <ProviderLogo id={activeModel} size={17} />
-                      <span>{names[activeModel]}</span>
-                    </>
+                    __BRANDED__ && <Cpu size={16} />
                   )}
+                  <span className={groupAuto && !model ? 'auto-mark' : undefined}>{modelLabel}</span>
                   <ChevronDown size={13} />
                 </>
               }
             >
               <div className="caption">For this message</div>
               {groupAuto && (
-                <Menu.Item disabled={pending} aria-label="Auto" onClick={() => setModel('')}>
+                <Menu.Item
+                  disabled={pending}
+                  aria-label="Auto"
+                  aria-current={!model || undefined}
+                  onClick={() => {
+                    setComparison(undefined)
+                    setModel('')
+                    setReviewModel(undefined)
+                    field.current?.focus()
+                  }}
+                >
                   <Users />
                   Bot defaults{!model && <Check className="trailing" />}
                 </Menu.Item>
@@ -4655,7 +4684,9 @@ function ChatView({
                 <Menu.Item
                   key={id}
                   aria-label={names[id]}
-                  disabled={pending}
+                  aria-description={modelStatus(id)}
+                  aria-current={activeModel === id || undefined}
+                  disabled={pending || wrongRecipient}
                   onClick={() => {
                     setComparison(undefined)
                     setModel(!groupAuto && id === agent.order[0] ? '' : id)
@@ -4666,24 +4697,16 @@ function ChatView({
                   <ProviderLogo id={id} size={21} />
                   <div>
                     <b>{names[id]}</b>
-                    <small>
-                      {!groupAuto && agent.order[0] === id ? 'Preferred · ' : ''}
-                      {state.providers[id].quotaHold
-                        ? 'Usage limit · skipped'
-                        : state.providers[id].ready
-                          ? 'Connected'
-                          : 'Not connected'}
-                    </small>
+                    <small>{modelStatus(id)}</small>
                   </div>
-                  {!comparison && ((!groupAuto && activeModel === id) || model === id) && (
-                    <Check size={16} className="trailing" />
-                  )}
+                  {activeModel === id && <Check size={16} className="trailing" />}
                 </Menu.Item>
               ))}
               {!groupAuto && allowed.length > 1 && (
                 <Menu.Item
                   disabled={pending || wrongRecipient}
                   aria-label="Compare models"
+                  aria-current={comparison ? true : undefined}
                   onClick={() => configure(true)}
                 >
                   <Columns2 size={21} />
@@ -4697,7 +4720,7 @@ function ChatView({
               {!allowed.length && <div className="menu-note">Choose a group member to select a model.</div>}
               <Menu.Separator />
               {!groupAuto && (
-                <Menu.Item onClick={() => edit(agent)}>
+                <Menu.Item disabled={wrongRecipient} onClick={() => edit(agent)}>
                   <Settings2 />
                   Default and fallback order
                 </Menu.Item>

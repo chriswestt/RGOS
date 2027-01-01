@@ -91,12 +91,15 @@ async function profile(mobile) {
 async function capture(page, label) {
   await page.evaluate(() => document.fonts.ready)
   const bad = await page
-    .locator('.rp-popup,.rp-body,.rx-strip,.rx-grid,.rx-custom,.rx-list,.bubble')
+    .locator('.rp-popup,.rp-body,.rx-strip,.rx-strip button,.rx-grid,.rx-custom,.rx-list,.bubble,.transcript')
     .evaluateAll((nodes) =>
       nodes
         .filter((el) => {
           const box = el.getBoundingClientRect()
-          return el.scrollWidth > el.clientWidth + 1 || box.left < -1 || box.right > innerWidth + 1
+          // A floating badge extends beyond its own bubble, but must fit
+          // within the transcript and never cause horizontal scrolling.
+          const floating = el.matches('.bubble:has(.rx-anchor),.rx-anchor .rx-strip,.rx-strip button')
+          return (!floating && el.scrollWidth > el.clientWidth + 1) || box.left < -1 || box.right > innerWidth + 1
         })
         .map((el) => el.className),
     )
