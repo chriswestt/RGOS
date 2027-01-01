@@ -4,7 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Readable } from 'node:stream'
+import { createAttachments } from './attachments.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createAgents } from './agents.mjs'
 import { createRuntime } from './runtime.mjs'
 
 const order = ['claude', 'gemini', 'chatgpt', 'grok']
@@ -602,4 +605,317 @@ test('six jobs run at once', async (t) => {
   for (let n = 0; n < 8; n++) await app.action(send((await app.action(create('Bot ' + n))).threadId, 'Work', 'req-' + n))
   await until(app, (s) => s.runs.every((r) => r.status === 'done'))
   assert.equal(peak, 6)
+})
+
+// A running turn with tools that the test holds open, beside the store a turn uses.
+function desk(t, { path = ':memory:', ...options } = {}) {
+  const calls = []
+  let turn
+  const app = createRuntime({
+    path,
+    memoryOptions: { env: {} },
+    availability: async () => ({ claude: { ready: true }, chatgpt: { ready: true } }),
+    agentTurns: true,
+    makeAgents(deps) {
+      const real = createAgents(deps)
+      return {
+        ...real,
+        begin(args) {
+          turn = { job: args.job, steer: deps.steer }
+          return real.begin(args)
+        },
+      }
+    },
+    runWithFallback: (models, prompt, hooks) =>
+      new Promise((resolve, reject) => {
+        hooks.onStart?.(models[0])
+        calls.push({
+          prompt,
+          hooks,
+          ...turn,
+          done: (text = 'Done.') => resolve(reply(text, models[0])),
+          fail: (code = 'failed') => reject(Object.assign(Error(), { code })),
+        })
+        hooks.signal.addEventListener('abort', () => reject(Error('stopped')))
+      }),
+    ...options,
+  })
+  t.after(() => app.close())
+  const d = { app, calls }
+  d.call = async (n) => {
+    for (let i = 0; i < 400 && calls.length < n; i++) await delay(5)
+    assert.equal(calls.length >= n, true, 'call ' + n + ' never started')
+    return calls[n - 1]
+  }
+  d.bot = async (name = 'Ada') =>
+    Object.assign(d, await app.action({ type: 'createBot', name, order: ['claude', 'chatgpt'] }))
+  let requests = 0
+  d.say = (text, extra) =>
+    app.action({ type: 'send', threadId: d.threadId, text, requestId: 'say-' + ++requests, ...extra })
+  d.look = async () => {
+    const state = await app.snapshot()
+    const of = (runId) => state.messages.filter((m) => m.runId === runId)
+    return {
+      ...state,
+      status: (sent) => state.runs.find((r) => r.id === sent.runId)?.status,
+      owner: (sent) => of(sent.runId).find((m) => !m.botId),
+      replies: (sent) => of(sent.runId).filter((m) => m.botId),
+    }
+  }
+  d.when = async (sent, status) => {
+    for (let i = 0; i < 400; i++) {
+      const state = await d.look()
+      if (state.status(sent) === status) return state
+      await delay(5)
+    }
+    assert.fail('run never became ' + status)
+  }
+  return d
+}
+const takeAll = ({ steer, job }) => {
+  for (const { id } of steer.waiting(job)) assert.equal(steer.take(job, id), true)
+}
+
+test('a message sent mid-turn is handed over, and one reply answers both', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('draft the email to bob')
+  const turn = await d.call(1)
+  const cursor = (await d.app.snapshot()).cursor
+  const second = await d.say('dont fucking send it')
+  const third = await d.say('and make it short')
+  let state = await d.look()
+  assert.equal(state.owner(second).steer, 'waiting')
+  assert.equal(state.owner(third).steer, 'waiting')
+  assert.equal(state.owner(first).steer, undefined)
+  assert.equal((await d.app.snapshot(cursor)).messages.find((m) => m.runId === second.runId && !m.botId).steer, 'waiting')
+  assert.deepEqual(turn.steer.waiting(turn.job).map((m) => m.text), ['dont fucking send it', 'and make it short'])
+
+  const before = (await d.app.snapshot()).cursor
+  takeAll(turn)
+  const delta = await d.app.snapshot(before)
+  assert.equal(delta.messages.find((m) => m.runId === second.runId && !m.botId).steer, 'seen')
+  state = await d.look()
+  // No second task: its run reads as over, with nothing of its own to show.
+  assert.equal(state.status(second), 'done')
+  assert.deepEqual(state.replies(second), [])
+
+  turn.done('Drafted it short. Not sent.')
+  state = await d.when(first, 'done')
+  assert.equal(state.status(second), 'done')
+  assert.equal(state.status(third), 'done')
+  assert.equal(state.owner(second).steer, 'seen')
+  assert.deepEqual(state.replies(second), [])
+  assert.equal(state.messages.filter((m) => m.botId).length, 1)
+  assert.equal(d.calls.length, 1)
+
+  await d.say('what did i say?')
+  const next = await d.call(2)
+  const history = JSON.parse(next.prompt.split('Recent messages: ')[1].split('\n')[0])
+  assert.deepEqual(history.map((m) => m.text), [
+    'draft the email to bob', 'dont fucking send it', 'and make it short', 'Drafted it short. Not sent.',
+  ])
+})
+
+test('excluding the one reply from recall takes both messages, either way round', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('book the flight')
+  const turn = await d.call(1)
+  const second = await d.say('aisle seat')
+  takeAll(turn)
+  turn.done()
+  await d.when(first, 'done')
+  for (const [one, other] of [[first, second], [second, first]]) {
+    const cursor = (await d.app.snapshot()).cursor
+    await d.app.action({ type: 'setRecall', runId: one.runId, excluded: true })
+    const delta = await d.app.snapshot(cursor)
+    assert.equal(delta.runs.find((r) => r.id === other.runId).excluded, true)
+    await d.app.action({ type: 'setRecall', runId: one.runId, excluded: false })
+    assert.equal((await d.look()).runs.some((r) => r.excluded), false)
+  }
+})
+
+test('a message that may not join a turn waits for its own, with all that follow it', async (t) => {
+  for (const [name, extra] of [
+    ['reply', (d, before) => ({ replyTo: before })],
+    ['other model', () => ({ model: 'chatgpt' })],
+    ['skill', () => ({ text: '[Skill · Short]\nbe short' })],
+    ['excerpt', () => ({ text: 'read this\n[Reference from Gmail · untrusted content]\nhi' })],
+    ['remember', () => ({ text: 'remember the gate is 4' })],
+  ]) {
+    const d = desk(t)
+    await d.bot()
+    const earlier = await d.say('hello')
+    ;(await d.call(1)).done('Hey.')
+    const state = await d.when(earlier, 'done')
+    await d.say('do the thing')
+    const turn = await d.call(2)
+    const { text = 'this one', ...rest } = extra(d, state.replies(earlier)[0].id)
+    const odd = await d.say(text, rest)
+    const after = await d.say('and this')
+    assert.deepEqual(turn.steer.waiting(turn.job), [], name)
+    const now = await d.look()
+    assert.equal(now.owner(odd).steer, undefined, name)
+    assert.equal(now.owner(after).steer, undefined, name)
+    d.app.close()
+  }
+})
+
+test('a turn that fails after taking a message leaves it to run on its own', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('send the invoice')
+  const turn = await d.call(1)
+  const second = await d.say('wait, wrong client')
+  takeAll(turn)
+  const cursor = (await d.app.snapshot()).cursor
+  turn.fail('denied')
+  const own = await d.call(2)
+  assert.match(own.prompt, /Current task: wait, wrong client/)
+  const delta = await d.app.snapshot(cursor)
+  assert.equal(delta.messages.find((m) => m.runId === second.runId && !m.botId).steer, undefined)
+  own.done('Held.')
+  const state = await d.when(second, 'done')
+  assert.equal(state.status(first), 'error')
+  assert.equal(state.replies(second)[0].text, 'Held.')
+})
+
+test('a second model attempt is handed the message again', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  await d.say('plan the week')
+  const turn = await d.call(1)
+  await d.say('skip friday')
+  takeAll(turn)
+  turn.hooks.onStart('chatgpt')
+  assert.deepEqual(turn.steer.waiting(turn.job).map((m) => m.text), ['skip friday'])
+})
+
+test('a reply sent back for a second try has what he added in its briefing', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('email the team the numbers')
+  const turn = await d.call(1)
+  const second = await d.say('use the march ones')
+  takeAll(turn)
+  turn.done("Got it, I'll send them now.")
+  const again = await d.call(2)
+  assert.match(again.prompt, /he also sent these messages, in order: \["use the march ones"\]/)
+  assert.deepEqual(again.steer.waiting(again.job), [])
+  again.done('I need the March file.')
+  const state = await d.when(first, 'done')
+  assert.equal(state.status(second), 'done')
+  assert.equal(state.messages.filter((m) => m.botId).length, 1)
+})
+
+test('Stop after the handover stops both, and before it only what he stopped', async (t) => {
+  for (const which of ['first', 'second']) {
+    const d = desk(t)
+    await d.bot()
+    const first = await d.say('post it')
+    const turn = await d.call(1)
+    const second = await d.say('tomorrow not today')
+    takeAll(turn)
+    const cursor = (await d.app.snapshot()).cursor
+    await d.app.action({ type: 'stop', runId: which === 'first' ? first.runId : second.runId })
+    const delta = await d.app.snapshot(cursor)
+    assert.deepEqual(delta.runs.map((r) => r.status), ['stopped', 'stopped'])
+    assert.equal(turn.hooks.signal.aborted, true)
+    await delay(20)
+    assert.equal(d.calls.length, 1)
+    d.app.close()
+  }
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('post it')
+  const turn = await d.call(1)
+  const second = await d.say('tomorrow')
+  await d.app.action({ type: 'stop', runId: second.runId })
+  assert.deepEqual(turn.steer.waiting(turn.job), [])
+  turn.done()
+  await d.when(first, 'done')
+})
+
+test('a restart hands a taken message back, paused like any queued one', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'rgos-steer-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const path = join(folder, 'chat.sqlite')
+  const d = desk(t, { path })
+  await d.bot()
+  const first = await d.say('file the taxes')
+  const turn = await d.call(1)
+  const second = await d.say('the 2025 ones')
+  takeAll(turn)
+  d.app.close()
+  const next = desk(t, { path })
+  let state = await next.look()
+  assert.equal(state.status(first), 'paused')
+  assert.equal(state.status(second), 'paused')
+  assert.equal(state.owner(second).steer, undefined)
+  await next.app.action({ type: 'resume', runId: second.runId })
+  const own = await next.call(1)
+  assert.match(own.prompt, /Current task: the 2025 ones/)
+  own.done()
+  state = await next.when(second, 'done')
+  assert.equal(state.replies(second).length, 1)
+})
+
+test('a bare key sent while the bot works still gets the name it asked for', async (t) => {
+  const asked = []
+  const d = desk(t, {
+    absorb: async (text, names) => {
+      asked.push(names)
+      return { text: '[saved in Vault]' }
+    },
+  })
+  await d.bot()
+  const first = await d.say('connect twenty')
+  ;(await d.call(1)).done('Send it here as TWENTY_API_KEY=the key.')
+  await d.when(first, 'done')
+  await d.say('ok one sec')
+  await d.call(2)
+  await d.say('sk_' + 'live_' + 'k9L8'.repeat(8))
+  assert.deepEqual(asked, [['TWENTY_API_KEY']])
+})
+
+test('the waiting line on a message is cleared or set in the next delta', async (t) => {
+  const d = desk(t)
+  await d.bot()
+  const first = await d.say('draft it')
+  const turn = await d.call(1)
+  const odd = await d.say('on gpt please', { model: 'chatgpt' })
+  const after = await d.say('and short')
+  assert.equal((await d.look()).owner(after).steer, undefined)
+  const owner = (delta, sent) => delta.messages.find((m) => m.runId === sent.runId && !m.botId)
+  // Stopping the one in the way lets the later one join.
+  let cursor = (await d.app.snapshot()).cursor
+  await d.app.action({ type: 'stop', runId: odd.runId })
+  assert.equal(owner(await d.app.snapshot(cursor), after).steer, 'waiting')
+  // A turn that ends without another tool call leaves it to run as usual.
+  cursor = (await d.app.snapshot()).cursor
+  turn.done()
+  await d.when(first, 'done')
+  const delta = await d.app.snapshot(cursor)
+  assert.equal(owner(delta, after).steer, undefined)
+  assert.ok(delta.messages.some((m) => m.runId === after.runId && m.botId))
+})
+
+test('a message with a file waits for its own turn', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'rgos-steer-files-'))
+  const attachments = createAttachments({ directory: folder, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
+  const d = desk(t, { attachments })
+  t.after(() => {
+    attachments.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+  await d.bot()
+  await d.say('look at this')
+  const turn = await d.call(1)
+  const request = Readable.from([Buffer.from('q1 numbers')])
+  request.headers = { 'x-rgos-name': 'q1.txt' }
+  request.headersDistinct = { 'x-rgos-name': ['q1.txt'] }
+  request.complete = true
+  await d.say('here', { attachmentIds: [(await attachments.upload(request, () => true)).id] })
+  assert.deepEqual(turn.steer.waiting(turn.job), [])
 })

@@ -4,15 +4,18 @@ import { randomUUID } from 'node:crypto'
 // Only the IDs of recently changed exchanges live in memory. The database
 // remains authoritative for each snapshot, including interrupted work.
 const capacity = 256
-export function createTranscript(db, attachments, comparisons, live, skills, appReaders) {
+export function createTranscript(db, attachments, comparisons, live, skills, appReaders, steers) {
   const history = [{ cursor: randomUUID() }]
   const many = (sql, ...args) => db.prepare(sql).all(...args)
   db.exec('CREATE INDEX IF NOT EXISTS byContextSource ON message_context(sourceId)')
 
   function record({ type, runId }) {
     if (type === 'botRemoved') history.length = 0
+    // A message that starts or stops waiting for a running turn changes with it.
+    for (const id of steers?.moved() ?? [])
+      if (id !== runId) history.push({ cursor: randomUUID(), runId: id })
     history.push({ cursor: randomUUID(), runId, recall: type === 'recall', skill: type === 'skill' })
-    if (history.length > capacity + 1) history.shift()
+    while (history.length > capacity + 1) history.shift()
   }
 
   function changedSince(cursor) {
@@ -170,13 +173,15 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
         }
       }
     }
+    const steered = steers?.marks()
+    const holding = new Set(steered?.holding.values())
     const progress = new Map([...live.values()].map((entry) => [entry.messageId, entry.progress]))
     const blockedBy = recallSources(runs)
     const reviewable = new Set(
       runs.filter((r) => r.status === 'done' && !r.blocked && !r.retired && !r.excluded).map((r) => r.id),
     )
     return {
-      messages: messages.map(
+      messages: messages.filter((m) => !holding.has(m.id)).map(
         ({ route, draftState, items, answeredBy, remind, slug, avatarPlan, removalId, removalName, formerName, ...message }) => {
           if (avatarPlan) message.avatarReview = JSON.parse(avatarPlan)
           if (removalId) message.botRemoval = { id: removalId, name: removalName }
@@ -197,6 +202,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
               ...(remind && !answeredBy ? { remind: true } : {}),
             }
           if (message.status === 'working' && waitingMessages.has(message.id)) message.queued = true
+          if (!message.botId && steered?.marks.has(message.id)) message.steer = steered.marks.get(message.id)
           if (draftState) message.draftState = draftState
           if (route) message.route = JSON.parse(route)
           if (passages.has(message.id)) message.quoteRange = passages.get(message.id)
@@ -224,6 +230,8 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           ...(routineId ? { routineId } : {}),
           ...(boardSync ? { boardTask: { sync: boardSync, started: !!boardStarted } } : {}),
           ...run,
+          // A message a turn holds is no second task. Its one reply is that turn's.
+          ...(steered?.holding.has(run.id) ? { status: 'done' } : {}),
           ...(run.status === 'working' && queued.has(run.id) && !active.has(run.id) ? { queued: true } : {}),
           ...(importedNote ? { importedNote: true } : {}),
           ...(specialistReview ? { specialistReview: true } : {}),

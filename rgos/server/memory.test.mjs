@@ -571,3 +571,21 @@ test('the latest exchange is in view whole even when the chat is busy', (t) => {
   assert.ok(rows.length > 20 && rows.length < 62)
   assert.ok(rows.slice(0, -2).every((row) => !row.clipped))
 })
+
+test('a message answered in the same reply reads before that reply, and says so', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, isGroup INTEGER);
+    CREATE TABLE runs (id TEXT PRIMARY KEY, threadId TEXT, status TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, threadId TEXT, runId TEXT, botId TEXT, text TEXT, status TEXT, createdAt INTEGER);
+    CREATE TABLE steers (messageId TEXT PRIMARY KEY, replyId TEXT, state TEXT);
+    INSERT INTO runs VALUES ('r1','t','done'),('r2','t','done'),('r3','t','done'),('now','t','working');
+    INSERT INTO messages VALUES
+      ('m1','t','r1',NULL,'draft it','done',1), ('a1','t','r1','b','Drafted, not sent.','done',2),
+      ('m2','t','r2',NULL,'dont send it','done',3), ('m3','t','r3',NULL,'or cc anyone','done',4);
+    INSERT INTO steers VALUES ('m2','a1','answered'), ('m3','a1','answered');`)
+  const recent = createMemory(db, { env: {} }).recent({ runId: 'now', threadId: 't' }, () => true)
+  assert.deepEqual(recent.map((m) => m.text), ['draft it', 'dont send it', 'or cc anyone', 'Drafted, not sent.'])
+  assert.deepEqual(recent.map((m) => !!m.note), [false, true, true, false])
+  assert.match(recent[1].note, /reply right after it answers it too/)
+  db.close()
+})

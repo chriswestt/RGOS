@@ -1,0 +1,230 @@
+// A message the owner sends while a bot is working. It may join the running turn
+// at its next tool call, so "dont send it" arrives before the send. Until the
+// turn takes it, it is an ordinary queued message with its own run. One row here
+// says where a taken message is now:
+//   taken    handed to this attempt of the turn, its own run will not start
+//   briefed  written into a later try's briefing, so it stays with the turn
+//   answered one reply answered both
+//   stopped  he pressed Stop after it was handed over
+// Nothing he typed is ever lost: anything short of "answered" or "stopped" goes
+// back to the queue and runs as its own turn.
+
+const held = "state IN ('taken','briefed')"
+const skill = /\[Skill · [^\r\n]+\]/i
+const reference = /\[Reference from [^\n]{1,96} · untrusted content\]/i
+const remember = /^\s*\/?remember\b/i
+const command = /^\s*\/(?:brief|browse)\b/i
+
+export function createSteers(db, {
+  // The jobs of the tool turns that are running right now.
+  jobs = () => [],
+  // Whatever else makes a message more than plain words: files, a reply, a card.
+  plain = () => true,
+  // A message was taken or handed back outside any other change.
+  changed = () => {},
+} = {}) {
+  // A restart hands every taken message back, before unfinished work is paused.
+  db.exec(`CREATE TABLE IF NOT EXISTS steers (
+      messageId TEXT PRIMARY KEY REFERENCES messages ON DELETE CASCADE,
+      runId TEXT NOT NULL REFERENCES runs ON DELETE CASCADE,
+      jobId TEXT NOT NULL REFERENCES jobs ON DELETE CASCADE,
+      placeholderId TEXT NOT NULL, replyId TEXT, state TEXT NOT NULL) WITHOUT ROWID;
+    BEGIN IMMEDIATE;
+    UPDATE jobs SET state='queued' WHERE state='steered';
+    DELETE FROM steers WHERE ${held};
+    COMMIT;`)
+  const one = (sql, ...args) => db.prepare(sql).get(...args)
+  const many = (sql, ...args) => db.prepare(sql).all(...args)
+  const write = (sql, ...args) => db.prepare(sql).run(...args)
+  // Runs whose message a client may still show as waiting.
+  let reported = new Set()
+
+  function transaction(fn) {
+    if (db.isTransaction) return fn()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      db.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  const running = (job) => jobs().some((live) => live.id === job?.id)
+  // Only a root tool turn answering in a chat may be steered.
+  const steerable = (job) =>
+    running(job) && !job.parent && !job.review && !job.boardTask && !job.webhook && !job.comparison &&
+    !job.specialists && !job.sequence && !job.visual && !job.computer
+
+  // The messages that may join, in order. The first one that may not ends the
+  // list, so nothing he sent ever jumps ahead of what he sent before it.
+  function queue(job) {
+    if (!steerable(job)) return []
+    const current = one(
+      `SELECT r.rowid AS turn FROM jobs j JOIN runs r ON r.id=j.runId
+        WHERE j.id=? AND j.state='active' AND r.status='working'`,
+      job.id,
+    )
+    if (!current) return []
+    const found = []
+    const later = many(
+      `SELECT id,requestId,model FROM runs WHERE threadId=? AND rowid>? AND status='working' ORDER BY rowid`,
+      job.threadId,
+      current.turn,
+    )
+    for (const run of later) {
+      if (one(`SELECT 1 FROM steers WHERE runId=? AND jobId=? AND ${held}`, run.id, job.id)) continue
+      const theirs = many(
+        `SELECT j.id,j.state,j.parent,j.task,j.messageId,m.botId,m.threadId FROM jobs j
+          JOIN messages m ON m.id=j.messageId WHERE j.runId=?`,
+        run.id,
+      )
+      const owner = many('SELECT id,text FROM messages WHERE runId=? AND botId IS NULL', run.id)
+      const [next] = theirs
+      const [message] = owner
+      if (
+        theirs.length !== 1 || owner.length !== 1 || next.state !== 'queued' || next.parent ||
+        next.botId !== job.botId || next.threadId !== job.threadId ||
+        !message.text.trim() || message.text !== next.task ||
+        skill.test(message.text) || reference.test(message.text) || remember.test(message.text) ||
+        command.test(message.text) ||
+        (run.model && run.model !== (job.requested ?? job.preferred)) ||
+        !plain(run, message)
+      )
+        break
+      found.push({ id: message.id, text: message.text, runId: run.id, jobId: next.id, placeholderId: next.messageId })
+    }
+    return found
+  }
+
+  const waiting = (job) => queue(job).map(({ id, text }) => ({ id, text }))
+  const waitingRuns = () => jobs().flatMap((job) => queue(job).map((item) => item.runId))
+  const rowsOf = (job) =>
+    many(
+      `SELECT s.*,r.threadId FROM steers s JOIN runs r ON r.id=s.runId
+        WHERE s.jobId=? AND s.${held} ORDER BY r.rowid`,
+      job.id,
+    )
+  const places = (rows) => rows.map(({ runId, threadId }) => ({ runId, threadId }))
+
+  function handBack(rows) {
+    for (const row of rows) {
+      write("UPDATE jobs SET state='queued' WHERE runId=? AND state='steered'", row.runId)
+      write('DELETE FROM steers WHERE messageId=?', row.messageId)
+    }
+    return places(rows)
+  }
+
+  // Runs tied to this one by a message in one of these states, either way round.
+  function tied(runId, states) {
+    const seen = new Set([runId])
+    for (const id of seen) {
+      for (const row of many(
+        `SELECT s.runId AS later,j.runId AS turn FROM steers s JOIN jobs j ON j.id=s.jobId
+          WHERE s.state IN (SELECT value FROM json_each(?1)) AND (s.runId=?2 OR s.jobId IN (SELECT id FROM jobs WHERE runId=?2))`,
+        JSON.stringify(states),
+        id,
+      )) {
+        // A settled message's own job moves to the answering reply, and stays in its own run.
+        seen.add(row.later)
+        seen.add(row.turn)
+      }
+    }
+    seen.delete(runId)
+    return [...seen]
+  }
+
+  return {
+    // The owner's later messages that may join this turn, oldest first.
+    waiting,
+    // The message now belongs to this turn. False: it is gone, say nothing of it.
+    take(job, id) {
+      const taken = transaction(() => {
+        const [first] = queue(job)
+        if (!first || first.id !== id) return
+        // The queued run never starts: only 'queued' jobs are ever picked up.
+        if (!write("UPDATE jobs SET state='steered' WHERE id=? AND state='queued'", first.jobId).changes) return
+        write(
+          "INSERT OR REPLACE INTO steers VALUES(?,?,?,?,NULL,'taken')",
+          first.id,
+          first.runId,
+          job.id,
+          first.placeholderId,
+        )
+        return first
+      })
+      if (!taken) return false
+      changed(taken.runId, job.threadId)
+      return true
+    },
+    // A new model attempt starts from the same prompt: what it was handed since
+    // the prompt was written goes back to waiting.
+    again(job) {
+      const back = transaction(() => handBack(rowsOf(job).filter((row) => row.state === 'taken')))
+      for (const { runId, threadId } of back) changed(runId, threadId)
+    },
+    // Everything this job has been handed, for a later try of the same reply.
+    taken: (job) =>
+      rowsOf(job).map(({ messageId }) => ({
+        id: messageId,
+        text: one('SELECT text FROM messages WHERE id=?', messageId).text,
+      })),
+    // These are now written into the prompt itself.
+    briefed(job) {
+      write("UPDATE steers SET state='briefed' WHERE jobId=? AND state='taken'", job.id)
+    },
+    // The turn failed, or goes on without tools: each message runs on its own.
+    release: (job) => transaction(() => handBack(rowsOf(job))),
+    // One reply answered both. The message's own run ends with no reply, and its
+    // job points at the answering reply, which keeps the run readable later.
+    settle(job) {
+      return transaction(() => {
+        const rows = rowsOf(job)
+        if (!rows.length) return []
+        const { messageId: replyId } = one('SELECT messageId FROM jobs WHERE id=?', job.id)
+        for (const row of rows) {
+          write("UPDATE jobs SET state='done',messageId=? WHERE runId=? AND state='steered'", replyId, row.runId)
+          write('DELETE FROM messages WHERE id=?', row.placeholderId)
+          write("UPDATE runs SET status='done' WHERE id=?", row.runId)
+          write("UPDATE steers SET state='answered',replyId=? WHERE messageId=?", replyId, row.messageId)
+        }
+        return places(rows)
+      })
+    },
+    // Stop after delivery stops both. Returns the other runs to stop.
+    stop(runId) {
+      const others = tied(runId, ['taken', 'briefed'])
+      for (const id of [runId, ...others])
+        write(`UPDATE steers SET state='stopped' WHERE runId=? AND ${held}`, id)
+      return others.filter((id) =>
+        one("SELECT 1 FROM runs WHERE id=? AND status IN ('working','paused')", id),
+      )
+    },
+    // Taking one of a pair out of recall takes both.
+    linked: (runId) => tied(runId, ['answered', 'stopped']),
+    // What the snapshot shows.
+    marks() {
+      const marks = new Map()
+      // Runs whose message a turn holds, with the empty reply to leave out.
+      const holding = new Map()
+      for (const row of many('SELECT messageId,runId,placeholderId,state FROM steers')) {
+        marks.set(row.messageId, 'seen')
+        if (row.state === 'taken' || row.state === 'briefed') holding.set(row.runId, row.placeholderId)
+      }
+      for (const job of jobs())
+        for (const item of queue(job)) {
+          marks.set(item.id, 'waiting')
+          reported.add(item.runId)
+        }
+      return { marks, holding }
+    },
+    // Runs that started or stopped waiting since a client last could have seen them.
+    moved() {
+      const now = new Set(waitingRuns())
+      const moved = [...now.difference(reported), ...reported.difference(now)]
+      reported = now
+      return moved
+    },
+  }
+}

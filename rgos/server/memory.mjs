@@ -465,7 +465,7 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
 
   // Memory starts before the tables for bots and their steps, so look late.
   const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
-  let botName, botSteps
+  let botName, botSteps, steered
   function speaker(botId) {
     if (!botId) return 'Owner'
     if (!botName && table.get('bots')) botName = db.prepare('SELECT name FROM bots WHERE id=?')
@@ -484,6 +484,26 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
       )
     // Never let a short list pass for the whole of what was done.
     return all.length > STEPS ? [`(${all.length - STEPS} earlier steps not shown)`, ...lines] : lines
+  }
+
+  // A message he sent while a reply was being written, answered by that reply,
+  // reads before it: both messages in order, then the one answer.
+  function inOrder(rows) {
+    if (!steered && table.get('steers'))
+      steered = db.prepare(`SELECT messageId,replyId FROM steers
+        WHERE state='answered' AND messageId IN (SELECT value FROM json_each(?))`)
+    const joined = new Map(
+      (steered?.all(JSON.stringify(rows.map((row) => row.id))) ?? []).map((s) => [s.messageId, s.replyId]),
+    )
+    const shown = new Set(rows.map((row) => row.id))
+    const moved = (row) => shown.has(joined.get(row.id))
+    // Newest first here, so a message that reads before a reply follows it.
+    return rows
+      .filter((row) => !moved(row))
+      .flatMap((row) => [
+        row,
+        ...rows.filter((other) => joined.get(other.id) === row.id).map((other) => ({ ...other, joined: true })),
+      ])
   }
 
   // Exchanges that broke off stay in view: he should never have to repeat
@@ -532,11 +552,12 @@ export function createMemory(db, { env = process.env, fetch = globalThis.fetch }
     // stub. What is left after that goes to long messages.
     const reserve = Math.min(TRAILS, 6000)
     let remaining = BUDGET - 2 - reserve
-    const items = rows.map((row, i) => {
+    const items = inOrder(rows).map((row, i) => {
       const record = { id: row.id, at: new Date(row.createdAt).toISOString(), from: speaker(row.botId) }
       // He pressed Stop: that request is over unless he asks again. Anything else that broke off was not completed.
       const halted = row.run === 'stopped'
       if (halted && !row.botId) record.note = 'He stopped this request himself. Do not carry it out or finish it unless he asks again now.'
+      if (row.joined) record.note = 'He sent this while you were still working. The reply right after it answers it too.'
       const broke = row.botId && (row.status !== 'done' || row.run !== 'done')
       const full = broke ? (row.text + (halted ? ' (stopped by the owner)' : ' (did not finish)')).trim() : row.text
       const cap = i < 2 ? NEWEST : EACH

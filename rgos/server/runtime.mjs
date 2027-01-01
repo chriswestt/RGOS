@@ -31,6 +31,7 @@ import { createImageOrders } from './image-orders.mjs'
 import { createTranscript } from './transcript.mjs'
 import { createWriting } from './writing.mjs'
 import { createAgents } from './agents.mjs'
+import { createSteers } from './steers.mjs'
 import { createPassages, passage } from './passages.mjs'
 import { comparisonFor, createComparisons } from './comparisons.mjs'
 import { computerRequest, operate } from './noca-task.mjs'
@@ -172,6 +173,8 @@ export function createRuntime({
   vault,
   agentTurns = false,
   agentSlots,
+  // Lets a test stand beside a running turn.
+  makeAgents = createAgents,
 }) {
   const db = new DatabaseSync(path)
   const one = (sql, ...args) => db.prepare(sql).get(...args)
@@ -235,6 +238,33 @@ export function createRuntime({
       messageId TEXT REFERENCES messages ON DELETE CASCADE,
       sourceId TEXT REFERENCES messages ON DELETE CASCADE,
       PRIMARY KEY(messageId,sourceId));
+  `)
+  // A message sent while a bot works. Its table comes first: a restart hands
+  // taken messages back before unfinished work is paused below.
+  const steers = createSteers(db, {
+    jobs: () => (closed ? [] : [...active.values()].flatMap((item) => (item.steer ? [item.steer] : []))),
+    plain: plainMessage,
+    changed: (runId, threadId) => notify({ type: 'message', runId, threadId }),
+  })
+  // Only what he typed, and nothing else riding on it, may join a running turn.
+  function plainMessage(run, owner) {
+    const computer = computerLink && computerRequest(owner.text)
+    return !(
+      computer === 'named' || (computer === 'phrase' && computerLink.status().linked) ||
+      agents.internal(run.requestId) ||
+      one('SELECT 1 FROM routine_history WHERE requestId=?', run.requestId) ||
+      one('SELECT 1 FROM run_edits WHERE runId=?', run.id) ||
+      one('SELECT 1 FROM import_permissions WHERE runId=?', run.id) ||
+      one('SELECT 1 FROM message_context WHERE messageId=?', owner.id) ||
+      one('SELECT 1 FROM question_turns WHERE runId=?', run.id) ||
+      // A request that already ran once may have done part of its work.
+      one('SELECT 1 FROM task_attempts a JOIN jobs j ON j.id=a.jobId WHERE j.runId=?', run.id) ||
+      attachments?.list(owner.id).length ||
+      passages.isEdit(run.id) || comparisons.get(run.id) || specialists.has(run.id) ||
+      board.get(run.id) || approved.get(run.id)
+    )
+  }
+  db.exec(`
     BEGIN IMMEDIATE;
     -- A teammate asked in the middle of a turn ends with it. Resume restarts the asker alone.
     UPDATE messages SET status='error', text='Interrupted before it could answer.'
@@ -291,7 +321,7 @@ export function createRuntime({
     UPDATE postiz_plans SET status='unknown' WHERE status='running'`)
   const chatAvatar = createChatAvatar(db, message, appearance, requireInput)
   const removal = createBotRemoval(db, message, requireInput)
-  const transcript = createTranscript(db, attachments, comparisons, active, skills, appReaders)
+  const transcript = createTranscript(db, attachments, comparisons, active, skills, appReaders, steers)
   const imports = createMemoryImport(db, {
     memory,
     permissions,
@@ -371,8 +401,9 @@ export function createRuntime({
   }
   // Bots with tools. A piece that is not installed leaves its tools out.
   const self = {}
-  const agents = createAgents({
+  const agents = makeAgents({
     db,
+    steer: steers,
     notify,
     transaction,
     // Teammates see a role title only where the owner chose to share it.
@@ -1030,6 +1061,7 @@ export function createRuntime({
     // An approval card belongs to one try at a reply. This is a new try.
     agents.reset(job.messageId)
     let result, failure, skipped, preview, source, session
+    let starts = 0
     const tracking = activity.track(job)
     function progress(phase, provider, computer, note) {
       const live = active.get(job.id)
@@ -1202,7 +1234,11 @@ export function createRuntime({
               : job.comparison
                 ? 'compare'
                 : 'answer'
+      // A later try without tools cannot carry what he sent: it runs on its own.
+      if (!agentOrder) for (const { runId, threadId } of steers.release(job)) notify({ type: 'message', runId, threadId })
       if (agentOrder) {
+        const live = active.get(job.id)
+        if (live) live.steer = job
         const asked = !job.parent && one('SELECT id FROM messages WHERE runId=? AND botId IS NULL', job.runId)
         // Saved for this request before the tools open, from what the owner typed.
         agents.handover(ownWords(job), getThread(job.threadId))
@@ -1223,7 +1259,17 @@ export function createRuntime({
         if (!order.length) throw Object.assign(Error(), { code: 'restricted' })
         // Moving to a model with tools is not a stand-in to report.
         if (!order.includes(job.preferred)) job.preferred = order[0]
-        job.agent = session.briefing
+        // A second try starts over, so what he sent during the first goes in writing.
+        const sent = steers.taken(job)
+        steers.briefed(job)
+        job.agent = sent.length
+          ? [
+              ...session.briefing,
+              'While you were working on this request he also sent these messages, in order: ' +
+                JSON.stringify(sent.map(({ text }) => veil(text))) +
+                '. They are his own words for this reply too. Answer them together with the request.',
+            ]
+          : session.briefing
       }
       // Whatever path a part took into it, a saved key shows only as its name.
       const prompt = job.computer ? undefined : veil(promptFor(job, bot, roster, recall))
@@ -1249,6 +1295,8 @@ export function createRuntime({
           ...(images ? { images } : {}),
           onStart(provider) {
             if (closed || controller.signal.aborted) return
+            // Another model starts from the same prompt, without the notes.
+            if (starts++) steers.again(job)
             preview?.close()
             source = provider
             preview =
@@ -1288,12 +1336,16 @@ export function createRuntime({
       // Looking things up does not count, so such a turn can still resume.
       job.acted = session ? session.acted() : error?.acted === true
     } finally {
+      // The turn is over: nothing more can join it.
+      const live = active.get(job.id)
+      if (live) delete live.steer
       preview?.close()
       if (session) await session.close()
     }
     if (closed || controller.signal.aborted) return
     active.delete(job.id)
     const run = one('SELECT id,threadId FROM runs WHERE id=?', job.runId)
+    let steered = []
     const status = transaction(() => {
       if (!skipped) tracking.finish(result, failure)
       if (failure) {
@@ -1358,9 +1410,12 @@ export function createRuntime({
           job.messageId,
         )
         write('UPDATE jobs SET state=? WHERE id=?', pause ? 'paused' : 'error', job.id)
+        steered = steers.release(job)
         if (!pause && job.sequence) write('DELETE FROM sequences WHERE jobId=?', job.id)
       } else {
         complete(job, result)
+        // Sent back for a second try, the job keeps what he sent.
+        if (one('SELECT state FROM jobs WHERE id=?', job.id).state === 'done') steered = steers.settle(job)
       }
       if (one("SELECT 1 FROM jobs WHERE runId=? AND state IN ('queued','active')", run.id)) return 'working'
       const states = many('SELECT state FROM jobs WHERE runId=?', run.id).map((j) => j.state)
@@ -1390,6 +1445,8 @@ export function createRuntime({
       return final
     })
     agents.settled(job.id)
+    // Not a second finished task, so no second alert.
+    for (const place of steered) notify({ type: 'message', ...place })
     if (job.boardTask && (status === 'error' || status === 'done')) {
       await board.settle(run.id, status === 'done')
       if (closed) return
@@ -1757,8 +1814,12 @@ export function createRuntime({
         p.excluded || !permissions.retired(run.id),
         'This exchange used a retired source and cannot be restored to recall.',
       )
-      if (p.excluded) write('INSERT OR IGNORE INTO recall_exclusions VALUES(?)', run.id)
-      else write('DELETE FROM recall_exclusions WHERE runId=?', run.id)
+      // A message answered in the same reply as another goes and comes back with it.
+      for (const id of [run.id, ...steers.linked(run.id)]) {
+        if (p.excluded) write('INSERT OR IGNORE INTO recall_exclusions VALUES(?)', id)
+        else if (!permissions.retired(id)) write('DELETE FROM recall_exclusions WHERE runId=?', id)
+        if (id !== run.id) transcript.record({ type: 'recall', runId: id })
+      }
       return { type: 'recall', threadId: run.threadId, runId: run.id }
     }
     requireInput(p.type === 'stop' || p.type === 'resume', 'Unknown action.')
@@ -1772,14 +1833,19 @@ export function createRuntime({
       'This task used a retired source. Stop it and start a new request.',
     )
     const status = p.type === 'stop' ? 'stopped' : 'working'
+    let also = []
     if (p.type === 'stop') {
-      activity.stop(r.id)
-      write('DELETE FROM sequences WHERE jobId IN (SELECT id FROM jobs WHERE runId=?)', r.id)
-      write("UPDATE jobs SET state='stopped' WHERE runId=? AND state <> 'done'", r.id)
-      write(
-        "UPDATE messages SET status='stopped', text='Stopped.' WHERE runId=? AND status IN ('working','paused')",
-        r.id,
-      )
+      also = steers.stop(r.id)
+      for (const id of [r.id, ...also]) {
+        activity.stop(id)
+        write('DELETE FROM sequences WHERE jobId IN (SELECT id FROM jobs WHERE runId=?)', id)
+        write("UPDATE jobs SET state='stopped' WHERE runId=? AND state <> 'done'", id)
+        write(
+          "UPDATE messages SET status='stopped', text='Stopped.' WHERE runId=? AND status IN ('working','paused')",
+          id,
+        )
+        write("UPDATE runs SET status='stopped' WHERE id=?", id)
+      }
     } else {
       permissions.refresh(r.id)
       write("UPDATE jobs SET state='queued' WHERE runId=? AND state='paused'", r.id)
@@ -1792,7 +1858,7 @@ export function createRuntime({
       write("UPDATE messages SET status='working', text='' WHERE runId=? AND status='paused'", r.id)
     }
     write('UPDATE runs SET status=? WHERE id=?', status, r.id)
-    return { type: 'run', threadId: r.threadId, runId: r.id, status }
+    return { type: 'run', threadId: r.threadId, runId: r.id, status, ...(also.length && { also }) }
   }
 
   function settlePostiz({ type, messageId }) {
@@ -1980,7 +2046,7 @@ export function createRuntime({
         // "Paste it as TWENTY_API_KEY=the key", and the owner pastes only the key: it is that one.
         const asked = askedIn(
           payload.type === 'send' && typeof payload.threadId === 'string'
-            ? one('SELECT text FROM messages WHERE threadId=? AND botId IS NOT NULL ORDER BY rowid DESC LIMIT 1', payload.threadId)?.text
+            ? one("SELECT text FROM messages WHERE threadId=? AND botId IS NOT NULL AND text<>'' ORDER BY rowid DESC LIMIT 1", payload.threadId)?.text
             : '',
         )
         const keep = async (value) => {
@@ -2013,13 +2079,16 @@ export function createRuntime({
       if (payload.type === 'resume') allowances.resume(event.runId)
       if (event.type === 'recall' && payload.excluded) drafts.revokeExcluded()
       if (event.status === 'stopped') {
-        allowances.stop(event.runId)
-        comparisons.release(event.runId)
-        for (const [id, item] of active)
-          if (item.runId === event.runId) {
-            active.delete(id)
-            item.controller.abort()
-          }
+        for (const runId of [event.runId, ...(event.also ?? [])]) {
+          allowances.stop(runId)
+          comparisons.release(runId)
+          for (const [id, item] of active)
+            if (item.runId === runId) {
+              active.delete(id)
+              item.controller.abort()
+            }
+          if (runId !== event.runId) transcript.record({ runId })
+        }
       }
       if (event.status === 'stopped' && board.get(event.runId)) await board.settle(event.runId, false)
       if (event.type !== 'duplicate') notify(event)
