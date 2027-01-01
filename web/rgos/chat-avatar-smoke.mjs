@@ -52,6 +52,7 @@ try {
   const review = page.locator('.chat-avatar')
   const ask = async (text) => {
     await field.fill(text)
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
     await field.press('Enter')
     await expect(review).toBeVisible()
     assert(await review.evaluate((el) => el.clientWidth >= 200 && el.scrollWidth <= el.clientWidth))
