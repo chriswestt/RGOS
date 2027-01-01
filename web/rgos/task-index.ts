@@ -1,4 +1,4 @@
-import type { Message, Run, Thread } from './client'
+import type { Message, Run, Snapshot, Thread } from './client'
 
 export type CurrentTask = {
   run: Run
@@ -27,6 +27,27 @@ export function withoutSteered(messages: Message[]) {
       m.status === 'paused' ||
       (m.status !== 'working' && (!!m.text || !!m.attachments?.length)),
   )
+}
+
+// Runs of the messages still waiting for this turn. Stopping the turn must stop
+// them too, or they would start on their own. Cancelling one stops only that one.
+export function waitingBehind({ messages }: Snapshot, runId: string) {
+  if (steeredRuns(messages).has(runId)) return []
+  const working = messages.filter(
+    (m) => m.runId === runId && m.botId && (m.status === 'working' || m.status === 'paused'),
+  )
+  return messages
+    .filter(
+      (m) =>
+        !m.botId &&
+        m.steer === 'waiting' &&
+        working.some(
+          (turn) =>
+            turn.threadId === m.threadId &&
+            messages.some((reply) => reply.runId === m.runId && reply.botId === turn.botId),
+        ),
+    )
+    .map((m) => m.runId)
 }
 
 // A request belongs to its original chat and can also have several active

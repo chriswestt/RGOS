@@ -11,6 +11,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useCallback,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -165,7 +166,7 @@ import { AppHint, AppRequest, type AppChoice } from './app-request'
 import { TaskHints, readWatch, writeWatch } from './task-hints'
 import type { Task } from './work-board'
 import { CurrentTasks } from './current-tasks'
-import { taskIndex, quickStop, withoutSteered } from './task-index'
+import { taskIndex, quickStop, waitingBehind, withoutSteered } from './task-index'
 
 import { Panel, lazyPanel } from './panels'
 import { useReadAloud } from './read-aloud'
@@ -410,7 +411,7 @@ function ChatView({
   state,
   thread,
   focus,
-  action,
+  action: post,
   select,
   drafts,
   canvases,
@@ -456,6 +457,21 @@ function ChatView({
   settings: (page?: 'Vault') => void
 }) {
   const detailsOpen = !!detailsTab
+  const latestState = useRef(state)
+  useLayoutEffect(() => {
+    latestState.current = state
+  })
+  // Every Stop in this chat goes through here: waiting messages stop first.
+  const action = useCallback<Action>(
+    async (payload) => {
+      if (payload.type === 'stop')
+        for (const runId of waitingBehind(latestState.current, String(payload.runId)))
+          // One that has just started or finished must not keep the turn running.
+          await post({ type: 'stop', runId }).catch(() => {})
+      return post(payload)
+    },
+    [post],
+  )
   useState(() => {
     // Nothing was typed after a message that failed, so it is back in the box.
     const unsent = drafts.get(thread.id)
@@ -3696,12 +3712,23 @@ function ChatView({
                       discard(waiting?.files)
                       release()
                     }} busy={openingDrafts} />}
-                    {own && m.steer && (
-                      <div className="recall-status steer-status" role="status">
+                    {own && m.steer && (m.steer === 'seen' || run?.status === 'working') && (
+                      <div className="recall-status steer-status">
                         {m.steer === 'seen' ? <Check size={14} /> : <Clock3 size={14} />}
-                        {m.steer === 'seen'
-                          ? 'Seen while working'
-                          : steeredBot(m.runId) + ' will see this at its next step'}
+                        <span role="status">
+                          {m.steer === 'seen'
+                            ? 'Seen while working'
+                            : steeredBot(m.runId) + ' will see this at its next step'}
+                        </span>
+                        {m.steer === 'waiting' && (
+                          <button
+                            type="button"
+                            aria-label="Cancel this message"
+                            onClick={() => void act('stop', m.runId)}
+                          >
+                            Cancel
+                          </button>
+                        )}
                       </div>
                     )}
                     {lastInRun.get(m.runId) === m.id && run?.recallBlocked && (

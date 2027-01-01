@@ -52,14 +52,37 @@ const states = {
   },
 }
 let now = 'waiting'
+// What the server does with a stopped run, for the state on screen.
+function stop(id) {
+  const { runs, messages } = states[now]
+  states[now] = {
+    runs: runs.map((r) => (r.id === id ? { ...r, status: 'stopped', queued: undefined } : r)),
+    messages: messages.map(({ steer, ...m }) => ({
+      ...m,
+      ...(steer && m.runId !== id && { steer }),
+      ...(m.runId === id && m.status === 'working' && { status: 'stopped', text: 'Stopped.', queued: undefined }),
+    })),
+  }
+}
 const actions = []
 const listeners = new Set()
 const server = createApp({
   runtime: {
     ...runtime,
+    taskDetails: (id) => ({
+      id,
+      status: 'working',
+      threadId,
+      owner: 'm1',
+      replyTo: null,
+      targets: [],
+      versions: [],
+      stages: [],
+    }),
     snapshot: async () => ({ ...(await runtime.snapshot()), cursor: undefined, ...states[now] }),
     action: async (payload) => {
       actions.push(payload)
+      stop(payload.runId)
       return { type: 'run', runId: payload.runId, status: 'stopped' }
     },
   },
@@ -90,8 +113,34 @@ try {
   const log = page.getByRole('log')
   const line = log.locator('.steer-status')
   const activity = log.getByRole('button', { name: 'View task activity' })
-  await expect(line).toHaveText('Nova will see this at its next step')
-  await expect(line).toHaveRole('status')
+  const says = line.getByRole('status')
+  const cancel = line.getByRole('button', { name: 'Cancel this message' })
+  await expect(says).toHaveText('Nova will see this at its next step')
+  const original = states.waiting
+  const stops = () => actions.filter((a) => a.type === 'stop').map((a) => a.runId)
+  const reset = async () => {
+    actions.length = 0
+    states.waiting = original
+    move('waiting')
+    await expect(cancel).toBeVisible()
+    await expect(activity).toHaveCount(1)
+  }
+
+  // Cancel stops only the waiting message, which then reads as stopped.
+  await cancel.click()
+  await expect.poll(stops).toEqual(['r2'])
+  await expect(line).toHaveCount(0)
+  await expect(log.locator('article.theirs', { hasText: 'Stopped.' })).toHaveCount(1)
+  await expect(activity).toHaveCount(1)
+  await reset()
+
+  // Stop on the running task stops the waiting message first.
+  await activity.click()
+  await page.getByRole('button', { name: 'Stop task' }).click()
+  await expect.poll(stops).toEqual(['r2', 'r1'])
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await reset()
   // One bot at work, and nothing queued behind it.
   await expect(activity).toHaveCount(1)
   await expect(log).not.toContainText('Queued')
@@ -100,11 +149,13 @@ try {
   const field = page.getByRole('textbox', { name: 'Message', exact: true })
   await field.fill('stop')
   await field.press('Enter')
-  await expect.poll(() => actions.filter((a) => a.type === 'stop').map((a) => a.runId)).toEqual(['r1'])
+  await expect.poll(stops).toEqual(['r2', 'r1'])
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
+  states.waiting = original
   move('seen')
-  await expect(line).toHaveText('Seen while working')
+  await expect(says).toHaveText('Seen while working')
+  await expect(cancel).toHaveCount(0)
   await expect(activity).toHaveCount(1)
   // Its own empty reply is not drawn.
   await expect(log.locator('article.theirs')).toHaveCount(1)
@@ -112,7 +163,7 @@ try {
   move('answered')
   await expect(log).toContainText('Drafted. I have not sent it.')
   await expect(activity).toHaveCount(0)
-  await expect(line).toHaveText('Seen while working')
+  await expect(says).toHaveText('Seen while working')
   await expect(log.locator('article.theirs')).toHaveCount(1)
   expect(await log.locator('article').evaluateAll((rows) => rows.map((r) => r.classList.contains('mine')))).toEqual([
     true,
@@ -130,7 +181,7 @@ try {
   })
   expect(Math.abs(words - (message.x + message.width))).toBeLessThan(4)
   if (process.env.RGOS_SHOT) await page.screenshot({ path: process.env.RGOS_SHOT })
-  console.log('PASS a message to a working bot shows waiting then seen, one task, stop hits the running turn, one reply below')
+  console.log('PASS a message to a working bot shows waiting then seen, one task, cancel, stop takes the waiting message too, one reply below')
 } finally {
   await browser?.close()
   server.closeAllConnections()
