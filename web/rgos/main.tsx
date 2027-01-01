@@ -1078,9 +1078,11 @@ function App() {
     const style = document.documentElement.style
     const fit = () => {
       if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        document.documentElement.dataset.keyboard = viewport.height < 280 ? 'short' : 'open'
         style.setProperty('--visible-height', viewport.height + 'px')
         style.setProperty('--visible-top', viewport.offsetTop + 'px')
       } else {
+        delete document.documentElement.dataset.keyboard
         style.removeProperty('--visible-height')
         style.removeProperty('--visible-top')
       }
