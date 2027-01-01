@@ -104,7 +104,7 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
     const both = AbortSignal.any([signal, deadline.signal])
     try {
       const path = await copy(file, message, both)
-      const result = await transcribe(computer, path, { seconds: MAX_SECONDS, timeout: deadline.left() }, both)
+      const result = await transcribe(computer, path, { seconds: MAX_SECONDS, timeout: Math.ceil(deadline.left() / 1000), quality: 'fast' }, both)
       signal.throwIfAborted()
       if (!result.ok) return save(file.id, { failure: veil(result.reason) })
       if (result.duration > MAX_SECONDS || result.next != null)
