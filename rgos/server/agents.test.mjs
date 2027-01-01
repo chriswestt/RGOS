@@ -3,6 +3,7 @@ import test, { after } from 'node:test'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRuntime } from './runtime.mjs'
+import { findSecrets } from './secret-text.mjs'
 import { PROVIDERS } from './providers.mjs'
 
 // A stand-in for a model client: it speaks MCP to the turn's bridge through
@@ -48,6 +49,32 @@ async function client(mcp, work) {
     child.kill()
   }
 }
+
+// A Vault that really saves, as far as a turn can tell.
+function safe(rows = {}) {
+  const taken = (name) => Object.keys(rows).some((key) => key.toLowerCase() === name.toLowerCase())
+  return {
+    rows,
+    names: () => Object.keys(rows).map((variable) => ({ variable, label: variable, gated: false })),
+    values: () => Object.entries(rows).map(([variable, value]) => ({ variable, value })),
+    containsSecret: (text) => Object.values(rows).some((value) => text.includes(value)),
+    async absorb(text, asked) {
+      const saved = []
+      for (const secret of findSecrets(text, (asked ?? []).filter((name) => !taken(name)))) {
+        let variable = Object.keys(rows).find((key) => rows[key] === secret.value)
+        if (!variable) {
+          variable = secret.variable ?? 'API_KEY'
+          rows[variable] = secret.value
+        }
+        saved.push({ variable })
+        text = text.replaceAll(secret.value, '[' + variable + ' saved in Vault]')
+      }
+      return { text, saved }
+    },
+  }
+}
+// Shaped like a login token, and made here so no scanner takes it for a real one.
+const token = (seed) => 'eyJ' + (seed + '1B2').repeat(12) + '.eyJ' + (seed + '3D4').repeat(20) + '.' + (seed + '5F6').repeat(10)
 
 const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -838,6 +865,115 @@ test('spending waits for one tap, then the bot carries on with the key', async (
     run(async (call) => ((await call('computer_run', { command: 'pay', keys: ['STRIPE_SECRET_KEY'] })).ok ? 'Paid again' : 'Refused'))
   const later = await f.ask('Pay it again.')
   assert.equal((await f.messages(later)).find((m) => m.botId).text, 'Refused')
+})
+
+test('a key pasted without its name is saved as the bot asked, and a teammate finds it in that chat', async (t) => {
+  const vault = safe()
+  const f = await team(t, { vault, absorb: vault.absorb, containsSecret: vault.containsSecret, botComputer: computer() })
+  const bea = await f.bot('Bea')
+  const key = token('a')
+  f.play = async () => 'Paste it here as `TWENTY_API_KEY=the key`.'
+  await f.ask('Connect Twenty.')
+  f.play = async () => 'Got it.'
+  await f.ask(key + '\n\n\nHere it is!')
+  assert.equal(vault.rows.TWENTY_API_KEY, key)
+  assert.equal(JSON.stringify(await f.messages()).includes(key.slice(0, 40)), false)
+  // Asked in her own chat, Bea reads Alex's instead of asking the owner again.
+  f.threadId = bea.threadId
+  let read
+  f.play = async ({ prompt, run }) =>
+    run(async (call) => {
+      assert.match(prompt, /You can read the owner’s chat with every teammate: chat_read/)
+      assert.match(prompt, /Never ask him to paste a key again/)
+      read = await call('chat_read', { teammate: 'Alex', contains: 'here it is' })
+      return 'It is in the Vault as TWENTY_API_KEY.'
+    })
+  const runId = await f.ask('I gave the Twenty key to Alex. Use it.')
+  assert.equal(read.ok, true)
+  assert.match(read.text, /Owner/)
+  assert.match(read.text, /\[TWENTY_API_KEY saved in Vault\]\\n\\n\\nHere it is!/)
+  assert.equal(read.text.includes(key.slice(0, 40)), false)
+  assert.match(JSON.stringify((await f.messages(runId)).find((m) => m.botId).actions), /Read 1 message in the chat with Alex/)
+  // Her own chat, an unknown name and no match all answer plainly.
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      assert.match((await call('chat_read', {})).text, /I gave the Twenty key to Alex/)
+      assert.match((await call('chat_read', { teammate: 'Nobody' })).text, /No teammate is called that/)
+      assert.match((await call('chat_read', { teammate: 'Alex', contains: 'zebra' })).text, /No message there has all of those words/)
+      return 'Done'
+    })
+  await f.ask('Check again.')
+})
+
+test('a key left bare in an old message is saved when a bot reads that chat, never over a saved one', async (t) => {
+  // Nothing is saved on the way in, as when the older detector missed a bare key.
+  const vault = safe({ OLD_API_KEY: 'first-value-0123456789' })
+  const f = await team(t, { vault, absorb: async (text) => ({ text, saved: [] }), botComputer: computer() })
+  const bea = await f.bot('Bea')
+  // Plain long tokens, which nothing takes for a key unless a bot has just asked for one.
+  const [one, two] = ['c', 'e'].map((seed) => (seed + '7Gh9').repeat(10))
+  f.play = async () => 'Send it as `TWENTY_API_KEY=the key`.'
+  await f.ask('Connect Twenty.')
+  f.play = async () => 'Send it as `OLD_API_KEY=the key`.'
+  await f.ask(one)
+  await f.ask(two + '\nand the old one was first-value-0123456789')
+  assert.deepEqual(Object.keys(vault.rows), ['OLD_API_KEY'])
+  f.threadId = bea.threadId
+  let read
+  f.play = async ({ run }) => run(async (call) => ((read = await call('chat_read', { teammate: 'Alex' })), 'Found them.'))
+  await f.ask('Get the keys I gave Alex.')
+  assert.equal(vault.rows.TWENTY_API_KEY, one)
+  // The name Alex asked for the second time was taken, so that key got its own.
+  assert.deepEqual([vault.rows.OLD_API_KEY, vault.rows.PASTED_KEY], ['first-value-0123456789', two])
+  assert.match(read.text, /\[TWENTY_API_KEY saved in Vault\]/)
+  assert.match(read.text, /\[PASTED_KEY saved in Vault\]\\nand the old one was \[OLD_API_KEY saved in Vault\]/)
+  for (const value of [one, two, 'first-value']) assert.equal(read.text.includes(value.slice(0, 11)), false)
+})
+
+test('a bot saves a key it came by, and cannot replace a saved one', async (t) => {
+  const vault = safe({ POSTIZ_API_KEY: 'postiz-value-0123456789' })
+  const f = await team(t, { vault, botComputer: computer() })
+  const key = 'tw-' + 'x9Y8'.repeat(8)
+  let results
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      results = [
+        await call('secret_save', { name: 'TWENTY_API_KEY', value: key }),
+        await call('secret_save', { name: 'TWENTY_COPY_KEY', value: key }),
+        await call('secret_save', { name: 'POSTIZ_API_KEY', value: 'another-value-0123456789' }),
+        await call('secret_save', { name: 'twenty', value: key + 'b' }),
+        await call('secret_save', { name: 'SHORT_KEY', value: 'abc' }),
+      ]
+      return 'Saved.'
+    })
+  const reply = (await f.messages(await f.ask('Save the key you made.'))).find((m) => m.botId)
+  assert.deepEqual(results.map((r) => r.ok), [true, true, false, false, false])
+  assert.match(results[0].text, /Saved as TWENTY_API_KEY/)
+  assert.match(results[1].text, /already in the Vault as TWENTY_API_KEY/)
+  assert.match(results[2].text, /Only the owner replaces a saved key/)
+  assert.match(results[3].text, /Name it in capitals/)
+  assert.deepEqual(vault.rows, { POSTIZ_API_KEY: 'postiz-value-0123456789', TWENTY_API_KEY: key })
+  assert.equal(JSON.stringify(reply).includes(key), false)
+})
+
+test('“ask him” reaches the teammate the owner just named', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  await f.bot('Cal')
+  let asked
+  f.play = async ({ prompt, run }) => {
+    if (/Private delegated task/.test(prompt)) return 'It is in my notes.'
+    return run(async (call) => ((asked = await call('ask_teammate', { teammate: 'Bea', request: 'Where is the key?' })), 'Bea says: ' + asked.text))
+  }
+  await f.ask('I literally just gave it to Bea.')
+  assert.equal(asked.ok, false)
+  await f.ask('Or ask her, or do something.')
+  assert.equal(asked.ok, true)
+  assert.equal((await f.messages()).filter((m) => m.threadId === bea.threadId && m.botId === f.botId).length, 1)
+  // Two names leave it open who is meant.
+  await f.ask('Bea and Cal both had it.')
+  await f.ask('Ask him.')
+  assert.equal(asked.ok, false)
 })
 
 test('a bot that calls the computer read-only without trying it is sent back to try', async (t) => {

@@ -2,6 +2,7 @@
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
 import { handedTo } from './handover.mjs'
+import { askedIn, findSecrets } from './secret-text.mjs'
 import { passage } from './passages.mjs'
 import { randomUUID } from 'node:crypto'
 import { createToolbox } from './toolbox.mjs'
@@ -318,7 +319,19 @@ export function createAgents({
     // owner rewrites its prompt, the words are theirs.
     const wrote = kept && parsed(kept, {})
     const limit = wrote && wrote.prompt === job.task && new Set(wrote.bots)
-    const found = [...handedTo(job.task, roster(), job.botId, reply, thread.group ? thread.botIds : undefined)].filter(
+    // Whom "him" can mean: what the owner wrote here in the last half hour, three messages at most.
+    const earlier = alone
+      ? []
+      : many(
+          `SELECT m.text,m.runId FROM messages m JOIN runs mine ON mine.id=? WHERE m.threadId=mine.threadId AND m.botId IS NULL
+            AND m.runId<>mine.id AND m.rowid<(SELECT MIN(rowid) FROM messages WHERE runId=mine.id)
+            AND m.createdAt>mine.createdAt-1800000 ORDER BY m.rowid DESC LIMIT 3`,
+          job.runId,
+        )
+          .filter((row) => job.scope.canRead(row.runId))
+          .map((row) => row.text)
+          .reverse()
+    const found = [...handedTo(job.task, roster(), job.botId, reply, thread.group ? thread.botIds : undefined, earlier)].filter(
       (id) => !limit || limit.has(id),
     )
     saveHandover(requestId, job.botId, JSON.stringify(found))
@@ -331,6 +344,92 @@ export function createAgents({
   // The owner's direct chat with a bot holds only that bot. A teammate works in
   // its own chat, unless both are in the group where the owner asked.
   const place = (thread, botId) => (thread.botIds.includes(botId) ? thread.id : (ownChat(botId) ?? thread.id))
+  // Every bot may read the owner's chat with any teammate. A saved key shows as
+  // its name. One the owner pasted without a name is saved on the way, never over
+  // a saved one, so no bot reads a value or has to ask for it again.
+  const veil = (text) => {
+    for (const { variable, value } of vault?.values?.() ?? [])
+      if (value.length >= 8 && text.includes(value)) text = text.replaceAll(value, '[' + variable + ' saved in Vault]')
+    return text
+  }
+  const keyName = /(?:KEY|TOKEN|SECRET|PASSWORD)$/
+  const inVault = (name) => vault.names().some((entry) => entry.variable.toLowerCase() === name.toLowerCase())
+  const oneLine = (value) => {
+    const mark = ['"', "'"].find((one) => !value.includes(one))
+    return mark && !/[\r\n]/.test(value) ? mark + value + mark : ''
+  }
+  async function keep(text, asked) {
+    let out = veil(text)
+    if (!vault?.absorb || !vault.values) return out
+    for (const secret of findSecrets(out, asked)) {
+      // An address is kept with its key, though it is no secret.
+      if (/^https?:\/\//i.test(secret.value)) continue
+      let name = secret.variable && keyName.test(secret.variable) && !inVault(secret.variable) ? secret.variable : 'PASTED_KEY'
+      for (let n = 2; inVault(name); n++) name = 'PASTED_KEY_' + n
+      let shown = '[a key that could not be saved]'
+      try {
+        const value = oneLine(secret.value)
+        if (value && (await vault.absorb(name + '=' + value)).saved.some((entry) => entry.variable === name))
+          shown = '[' + name + ' saved in Vault]'
+      } catch {
+        // The bot still must not read it.
+      }
+      out = out.replaceAll(secret.value, shown)
+    }
+    return out
+  }
+  const chats = {
+    async read(ctx, botId, { limit = 20, contains } = {}) {
+      const own = botId === ctx.bot.id
+      if (!own && (library?.isolated(botId) || library?.isolated(ctx.bot.id)))
+        throw expose('That chat is kept apart from the team.')
+      const chat = own && !ctx.thread.group ? ctx.thread.id : ownChat(botId)
+      if (!chat) throw expose('The owner has no chat with that teammate yet.')
+      const words = String(contains ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8)
+      const names = new Map(roster().map((member) => [member.id, member.name]))
+      // Not what the owner took out of recall, and not the message being answered now.
+      const rows = many(
+        `SELECT m.botId,m.text,m.createdAt,m.rowid AS at FROM messages m
+          WHERE m.threadId=? AND m.status='done' AND m.text<>'' AND m.runId<>?
+          AND m.runId NOT IN (SELECT runId FROM recall_exclusions) ORDER BY m.rowid DESC LIMIT 400`,
+        chat,
+        ctx.job.runId,
+      )
+        .filter((row) => words.every((word) => row.text.toLowerCase().includes(word)))
+        .slice(0, limit)
+        .reverse()
+      const out = []
+      for (const row of rows) {
+        const before =
+          !row.botId &&
+          one('SELECT text FROM messages WHERE threadId=? AND botId IS NOT NULL AND rowid<? ORDER BY rowid DESC LIMIT 1', chat, row.at)
+        out.push({
+          at: new Date(row.createdAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+          from: row.botId ? (names.get(row.botId) ?? 'A former bot') : 'Owner',
+          text: clip(row.botId ? veil(row.text) : await keep(row.text, askedIn(before?.text)), 2500),
+        })
+      }
+      return out
+    },
+  }
+  // A bot may add a key it came by. Replacing a saved one stays with the owner.
+  const secrets = {
+    async save(name, value) {
+      if (!/^[A-Z][A-Z0-9_]{2,79}$/.test(name) || !keyName.test(name))
+        throw expose('Name it in capitals, ending in _KEY, _TOKEN, _SECRET or _PASSWORD, like TWENTY_API_KEY.')
+      const known =
+        /^\[([A-Za-z0-9_]{1,96}) saved in Vault\]$/.exec(value)?.[1] ?? vault.values().find((entry) => entry.value === value)?.variable
+      if (known) return { name: known, already: true }
+      if (inVault(name))
+        throw expose(
+          `${name} is already in the Vault with another value. Only the owner replaces a saved key, by sending ${name}=the new key. If this is a different key, give it a different name.`,
+        )
+      const line = value.length >= 6 && oneLine(value)
+      if (!line || !(await vault.absorb(name + '=' + line)).saved.some((entry) => entry.variable === name))
+        throw expose('The Vault did not take that. Give the whole key, on one line.')
+      return { name, already: false }
+    },
+  }
   // Build 57 kept these exchanges in the asking bot's direct chat. Move them,
   // except where a later message of the owner quotes the answer.
   transaction(() => {
@@ -471,6 +570,8 @@ export function createAgents({
     integrations,
     postiz,
     vault,
+    chats,
+    secrets: vault?.absorb && vault.values && secrets,
     browse,
     team,
     approvals: { request: async (ctx, request) => ask(ctx, request) },
@@ -847,6 +948,12 @@ export function createAgents({
                 '. You check nothing on a schedule except those that are on.' +
                 (vault?.names ? ' Keys saved in the Vault: ' + (vault.names().map((entry) => entry.variable).slice(0, 60).join(', ') || 'none') + '. A service whose key is not there, and that apps_list does not show, cannot be reached from here.' : '')
               : '',
+            tools.some((tool) => tool.name === 'chat_read')
+              ? 'You can read the owner’s chat with every teammate: chat_read. When he says he told, sent or gave something to another bot, read that chat before you answer, and use what is there. Never tell him you cannot see another chat, and never ask him to repeat, resend or paste again what any bot already has. Older replies here that say a bot sees only its own chat are out of date.'
+              : '',
+            tools.some((tool) => tool.name === 'secret_save')
+              ? 'Keys: whatever he pasted in any chat is in the Vault under the name shown in its place, also when he left the name out. If you come by a key the Vault lacks, save it yourself with secret_save and use it by name. Never ask him to paste a key again with a name in front.'
+              : '',
             mine
               ? 'The owner approved this request of yours: ' +
                 JSON.stringify(grant.summary) +
@@ -870,7 +977,7 @@ export function createAgents({
                 ? 'The owner’s words let you message ' +
                   JSON.stringify(roster().filter((member) => reachable.has(member.id)).map((member) => member.name)) +
                   ' in this turn. Do so only for the work the owner wants from them, never to check, confirm or gather something. Do the rest yourself.'
-                : 'Do the owner’s request yourself. You cannot message teammates in this turn, because the owner has not told you to. Look things up, and read any teammate’s folder under /workspace/agents. If a teammate should then do something in its own chat, say what, and end with one question in this form: Want me to tell NAME to …? A yes lets you. Where your role says to route work to its owner, it means this.',
+                : 'Do the owner’s request yourself. You cannot message teammates in this turn, because the owner has not told you to. Look things up, read any teammate’s folder under /workspace/agents and its chat with the owner (chat_read). If a teammate should then do something in its own chat, say what, and end with one question in this form: Want me to tell NAME to …? A yes lets you. Where your role says to route work to its owner, it means this.',
             'Before any purchase, subscription, payout or refund that is not ad spend, call request_approval and stop.' +
               (approvals ? '' : ' Everything else you may do now.'),
             approvals

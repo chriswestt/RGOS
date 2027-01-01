@@ -29,6 +29,8 @@ Ordinary direct, group, teammate and timed routine turns qualify. These stay tex
 | `chat_search` | read | Not helpers |
 | `team_list` | read | Always |
 | `update_owner` | read | Only while the owner waits: not helpers, not routines |
+| `chat_read` | read | The owner's chat with any teammate |
+| `secret_save` | act | Adds a key under a new name, never replaces one |
 | `ask_teammate` | act | Not helpers |
 | `tasks_list` | read | Team task board |
 | `task_create`, `task_update` | act | Team task board |
@@ -44,6 +46,19 @@ Ordinary direct, group, teammate and timed routine turns qualify. These stay tex
 Web search comes from the client itself. Claude has web search and web fetch. Codex has web search. The toolbox also defines `web_read`, but a tool turn does not list it.
 
 Only Claude and ChatGPT turns see these. Their client also gets nothing outside this list: see [tool turns](PROVIDERS.md#tool-turns).
+
+## Other chats and keys
+
+Nothing the owner told one bot is hidden from another. `chat_read` gives any bot the owner's chat with any teammate (or earlier messages of its own), newest 20 by default, with `contains` to narrow it. Messages the owner took out of recall stay out. Every turn tells the bot to read that chat before it asks the owner to repeat anything.
+
+Keys never have to be pasted twice:
+
+- A key pasted without a name is still saved. A login token (`eyJ….eyJ….…`) is always taken for a key. Any long token alone on its line is one when the bot's last message in that chat asked for a key as `NAME=`, and it is saved under that name (`askedIn()` in `secret-text.mjs`; the chat box and the server both pass it to `vault.absorb`).
+- A bare key never replaces a saved one. If the asked name is taken it is saved as `PASTED_KEY`, `PASTED_KEY_2` and so on. Only a key written out as `NAME=value` replaces.
+- A bare key sitting in an older message is saved the first time any bot reads that chat, under the same rules, and shown as `[NAME saved in Vault]`. No model reads the value.
+- `secret_save` lets a bot add a key it created or found, under a new name. It cannot replace a saved one.
+
+"Ask him" works: when the owner's message names nobody, a pronoun means the one teammate named in his newest earlier message here (three messages back at most, half an hour at most), or else the one teammate named in the bot's last reply. Two names mean nobody.
 
 ## Approvals
 

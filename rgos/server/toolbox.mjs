@@ -184,6 +184,32 @@ async function teamList(deps) {
   )
 }
 
+async function chatRead(deps, ctx, { teammate, limit = 20, contains }) {
+  let member = ctx.bot
+  if (teammate?.trim()) {
+    const roster = await deps.team.roster()
+    const wanted = teammate.trim().toLowerCase()
+    member = roster.find((b) => b.id === teammate) ?? roster.find((b) => b.name.trim().toLowerCase() === wanted)
+    if (!member)
+      return fail(
+        `No teammate is called that. Use one of: ${roster.map((b) => b.name).join(', ')}.`,
+        `Found no teammate called ${quoted(teammate)}`,
+      )
+  }
+  const messages = await deps.chats.read(ctx, member.id, { limit, contains })
+  const where = member.id === ctx.bot.id ? 'this chat' : `the chat with ${short(member.name, 60)}`
+  if (!messages.length)
+    return done(contains ? 'No message there has all of those words. Try fewer words.' : 'That chat has no messages yet.', `Read ${where}: nothing found`)
+  return done(messages, `Read ${count(messages.length, 'message')} in ${where}`)
+}
+
+async function secretSave(deps, ctx, { name, value }) {
+  const saved = await deps.secrets.save(name.trim(), value.trim())
+  return saved.already
+    ? done(`That key is already in the Vault as ${saved.name}. Use it by that name.`, `Found that key saved as ${saved.name}`)
+    : done(`Saved as ${saved.name}. Use it by that name from now on, and never write the key itself anywhere.`, `Saved ${saved.name} in the Vault`)
+}
+
 async function askTeammate(deps, ctx, { teammate, request }) {
   const roster = await deps.team.roster()
   const wanted = teammate.trim().toLowerCase()
@@ -608,7 +634,7 @@ const tools = [
   tool(
     'chat_search',
     'read',
-    'Search the owner’s earlier messages in this chat when you need something they said before. Returns up to a few dated excerpts.',
+    'Search the owner’s earlier messages in this chat when you need something they said before. Returns up to a few dated excerpts. For another bot’s chat use chat_read.',
     object({ query: query() }, ['query']),
     (deps, ctx) => !!deps.memory && !ctx.job?.parent,
     async (deps, { job }, { query }) => {
@@ -624,6 +650,18 @@ const tools = [
       }
       return done(messages, `Searched earlier chat for ${quoted(query)}`)
     },
+  ),
+  tool(
+    'chat_read',
+    'read',
+    'Read the owner’s chat with any teammate, or earlier messages of this chat, oldest first. Use it whenever the owner refers to something he said, sent or gave to another bot, before you ask him anything. A key he pasted there shows as [NAME saved in Vault] and is ready to use under that name.',
+    object({
+      teammate: text(200, 'Name or id from team_list. Leave out for this chat.'),
+      limit: whole(1, 60, 'How many of the newest messages. Default 20.'),
+      contains: text(200, 'Keep only messages with all of these words.'),
+    }),
+    needs('chats', 'team'),
+    chatRead,
   ),
   tool(
     'team_list',
@@ -754,6 +792,20 @@ const tools = [
       const names = await deps.vault.names()
       return done(names, `Checked Vault key names: ${names.length}`)
     },
+  ),
+  tool(
+    'secret_save',
+    'act',
+    'Save a key, token or password in the shared Vault under a new name, so every bot can use it by name in computer_run. For a key the Vault lacks: one you created, found in a file or on a page, or were given in a way that did not save it. It cannot replace a saved key.',
+    object(
+      {
+        name: text(80, 'Capitals, ending in _KEY, _TOKEN, _SECRET or _PASSWORD.'),
+        value: text(8000, 'The key itself, on one line.'),
+      },
+      ['name', 'value'],
+    ),
+    needs('secrets'),
+    secretSave,
   ),
   tool(
     'routines_list',

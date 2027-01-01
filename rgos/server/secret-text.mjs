@@ -63,6 +63,17 @@ function service(text, start, end) {
     .toUpperCase()
 }
 
+// A pasted key stands by itself on its line. A long id inside a sentence is not one.
+const lone = (text, at, value) => {
+  const stop = text.indexOf('\n', at)
+  const line = text.slice(text.lastIndexOf('\n', at - 1) + 1, stop < 0 ? undefined : stop)
+  return line.trim().replace(/^["'`]+|["'`.,]+$/g, '') === value
+}
+// What a bot asked the owner to send: "paste it here as TWENTY_API_KEY=the key".
+export const askedIn = (text) =>
+  typeof text === 'string'
+    ? [...new Set([...text.matchAll(/(?<![\w-])([A-Z][A-Z0-9_]{2,79})=/g)].map((m) => m[1]))].filter((name) => secretName.test(name)).slice(-8)
+    : []
 // The variable names a bot just asked the owner for. Anything odd is ignored.
 const askedNames = (asked) =>
   Array.isArray(asked) && asked.length <= 8 && asked.every((n) => typeof n === 'string' && variableAsked.test(n))
@@ -127,7 +138,8 @@ export function findSecrets(input, asked) {
       m[1].length >= 24 &&
       !uuid.test(m[1]) &&
       !/^\.[A-Za-z0-9]/.test(text.slice(at + m[1].length)) &&
-      !/:\/\/\S*$/.test(text.slice(0, at))
+      !/:\/\/\S*$/.test(text.slice(0, at)) &&
+      lone(text, at, m[1])
     if (mixed(m[1]) && (m[1].length === 64 || cue.test(near) || expected())) add(m[1], at)
   }
   // Keep the longest match where one value contains another.

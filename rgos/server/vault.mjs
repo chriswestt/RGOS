@@ -293,7 +293,16 @@ export function createVault({ directory, key, fetcher = fetch }) {
     if (hasPrivateKey(text))
       fail('Private key files don’t fit in a chat message. Add it in Vault as a single line instead.')
     const saved = []
-    const secrets = findSecrets(text, asked)
+    // A bare key takes the name a bot asked for only while that name is free.
+    // To replace a saved key the owner writes the name out.
+    const free = Array.isArray(asked)
+      ? asked.filter((name) => typeof name === 'string' && !load().some((r) => r.kind === 'env' && fold(r.fields.variable) === fold(name)))
+      : undefined
+    const secrets = findSecrets(text, free)
+    // Asked for under a name that is taken: the key is still kept, under a name of its own.
+    if (free && free.length !== asked.length)
+      for (const extra of findSecrets(text, asked))
+        if (!secrets.some((secret) => secret.value === extra.value)) secrets.push({ value: extra.value, kind: 'PASTED_KEY' })
     for (const row of load())
       if (row.value?.length >= 8 && !isAddress(row.value) && text.includes(row.value) && !secrets.some((s) => s.value === row.value))
         secrets.push({ value: row.value })

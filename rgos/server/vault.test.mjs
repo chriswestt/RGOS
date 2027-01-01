@@ -517,4 +517,11 @@ test('a bare pasted key is saved, under the name the bot asked for', async (t) =
   const viaAction = await vault.action({ action: 'absorb', text: token, asked: ['OTHER_API_KEY'] }, valid)
   assert.equal(viaAction.text, '[OTHER_API_KEY saved in Vault]')
   assert.equal(vault.secret('OTHER_API_KEY').value, token)
+  // A name that is taken is never replaced by a bare key. That key gets a name of its own.
+  const next = 'm4N5'.repeat(10)
+  assert.equal((await vault.absorb(next, ['OTHER_API_KEY'])).text, '[PASTED_KEY saved in Vault]')
+  assert.deepEqual([vault.secret('OTHER_API_KEY').value, vault.secret('PASTED_KEY').value], [token, next])
+  // Written out with its name, it replaces the old one, as before.
+  await vault.absorb('OTHER_API_KEY=' + next + 'x')
+  assert.equal(vault.secret('OTHER_API_KEY').value, next + 'x')
 })

@@ -14,7 +14,7 @@ import { PROVIDERS as models } from './providers.mjs'
 import { createWorkRuns } from './work-runs.mjs'
 import { createQuestions, normalizeQuestions, questionGuide } from './questions.mjs'
 import { createMemoryImport } from './memory-import.mjs'
-import { hasSecret } from './secret-text.mjs'
+import { askedIn, hasSecret } from './secret-text.mjs'
 import { createMemory, credential } from './memory.mjs'
 import { createRoutines } from './routines.mjs'
 import { createChatAvatar } from './chat-avatar.mjs'
@@ -1922,9 +1922,15 @@ export function createRuntime({
         !generated &&
         ['send', 'compare', 'editPage', 'answerQuestions'].includes(payload?.type)
       ) {
+        // "Paste it as TWENTY_API_KEY=the key", and the owner pastes only the key: it is that one.
+        const asked = askedIn(
+          payload.type === 'send' && typeof payload.threadId === 'string'
+            ? one('SELECT text FROM messages WHERE threadId=? AND botId IS NOT NULL ORDER BY rowid DESC LIMIT 1', payload.threadId)?.text
+            : '',
+        )
         const keep = async (value) => {
           if (typeof value === 'string')
-            return hasSecret(value) || containsSecret?.(value) ? (await absorb(value)).text : value
+            return hasSecret(value, asked) || containsSecret?.(value) ? (await absorb(value, asked)).text : value
           if (Array.isArray(value)) return Promise.all(value.map(keep))
           if (!value || typeof value !== 'object') return value
           return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await keep(v)])))

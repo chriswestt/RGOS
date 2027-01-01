@@ -84,7 +84,7 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
-import { hasSecret } from '../../rgos/server/secret-text.mjs'
+import { askedIn, hasSecret } from '../../rgos/server/secret-text.mjs'
 import { chatSecret } from './brand/secret-text.mjs'
 import { chatTimeline, showWaiting } from './brand/chat-timeline'
 import { ApprovalCard } from './agent-approval-card'
@@ -540,9 +540,32 @@ function ChatView({
   // Not sent, and something else is in the box already.
   const stuck = !!waiting && !sending
   const [, redraw] = useReducer((n: number) => n + 1, 0)
+  // What the bot here last asked for by name: a key sent without one is saved under it.
+  const asked = useMemo(
+    () => askedIn(state.messages.findLast((m) => m.threadId === thread.id && m.botId)?.text),
+    [state.messages, thread.id],
+  )
   async function captureSecret(seed: NonNullable<ReturnType<typeof chatSecret>>, safe: string) {
     setText(safe)
     receipt('')
+    if (!seed.variable && !seed.multiple && asked.length === 1 && state.vaultEnabled) {
+      saving(true)
+      try {
+        const result = await request<{ saved: { variable: string }[] }>(
+          '/api/vault',
+          { action: 'absorb', text: seed.value, asked },
+          state.csrf,
+        )
+        if (result.saved.length) {
+          receipt(result.saved.map((item) => item.variable).join(', ') + ' saved in Vault for all bots. The key stayed out of chat.')
+          return
+        }
+      } catch {
+        // The box below still takes it.
+      } finally {
+        saving(false)
+      }
+    }
     if (!seed.automatic || !state.vaultEnabled) {
       setVault(seed)
       return
@@ -796,7 +819,7 @@ function ChatView({
       : undefined
   // More than one secret stays where the owner wrote it, and can't be sent.
   const typedSecret = useMemo(() => (__BRANDED__ ? seek(text) : undefined), [text])
-  const workerSecret = useMemo(() => hasSecret(text), [text])
+  const workerSecret = useMemo(() => hasSecret(text, asked), [text, asked])
   const crowded = !!typedSecret?.several
   const canSend =
     !scheduled &&
@@ -1724,10 +1747,10 @@ function ChatView({
       try {
         const result = await request<{ text: string; saved: { variable: string }[] }>(
           '/api/vault',
-          { action: 'absorb', text },
+          { action: 'absorb', text, asked },
           state.csrf,
         )
-        if (!result.saved.length || hasSecret(result.text)) return setError('Check the key in Vault before sending.')
+        if (!result.saved.length || hasSecret(result.text, asked)) return setError('Check the key in Vault before sending.')
         receipt(result.saved.map((item) => item.variable).join(', ') + ' saved in Vault for all bots.')
         message = result.text
         setText(message)
