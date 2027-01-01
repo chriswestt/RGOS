@@ -234,3 +234,28 @@ test('odd names, an empty team and very long text stay safe and quick', () => {
     handedTo(text, roster, 'CEO', text + '?')
   assert.ok(performance.now() - at < 1500, String(performance.now() - at))
 })
+
+test('"him" is the one teammate the owner last named', () => {
+  const earlier = ['I literally just gave it to the media buyer', 'look in the chat with the media buyer then']
+  const after = (text, before = earlier, reply = '', self = 'CTO') => [...handedTo(text, roster, self, reply, undefined, before)].sort()
+  for (const text of ['Or ask him, or do something', 'ask her to send it over', 'message them about it'])
+    assert.deepEqual(after(text), ['Media Buyer'], text)
+  for (const text of ["don't ask him", 'ask him only after I give the green light', 'should I ask him?', 'ask him. actually, hold off', 'Draft this: ask him', 'He wrote "ask him"', 'Yes'])
+    assert.deepEqual(after(text), [], text)
+  assert.deepEqual(after('ask him', ['Sales and Rachel both have it']), [])
+  assert.deepEqual(after('ask him', ['the media buyer has it', 'Sales and Rachel both saw it']), [])
+  assert.deepEqual(after('ask him', ['Sales has it', 'the media buyer has it now', 'look again']), ['Media Buyer'])
+  assert.deepEqual(after('ask him', ['tell everyone we are live']), [])
+  assert.deepEqual(after('then ask him', [], 'Media Buyer used the key at 4:35 PM. I cannot read that chat.'), ['Media Buyer'])
+  assert.deepEqual(after('then ask him', [], 'Media Buyer gave the key to Sales.'), [])
+  assert.deepEqual(after('ask him', []), [])
+  // Never the bot that is answering.
+  assert.deepEqual(after('ask him', earlier, '', 'Media Buyer'), [])
+  assert.deepEqual(after('ask him', ['Sales has it', 'CTO, look at this']), ['Sales'])
+  // A name in this message, or an offer, comes before an earlier one.
+  assert.deepEqual(after('ask Sales'), ['Sales'])
+  assert.deepEqual(after('Rachel is behind. Tell her to catch up.'), [])
+  assert.deepEqual(after('ask him', earlier, 'Want me to tell EVA to switch?'), ['EVA'])
+  // A leading "or" is an order only when it points back at someone.
+  assert.deepEqual(after('Or tell Sales'), [])
+})

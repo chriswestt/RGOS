@@ -169,6 +169,8 @@ function reader(roster, members) {
     // "I think we should have the CTO build it" is how he decides. "We should tell them one day" is not.
     for (const [musing, verb] of [[['i', 'think', 'we', 'should'], 'have'], [['we', 'should'], 'have'], [['we', 'can'], 'have'], [['i', 'need', 'to'], 'get']])
       if (starts(list, at, musing) && list[at + musing.length] === verb) at += musing.length
+    // "Or ask him" goes on from his last message. Only for a pronoun, so "or tell Sales" stays as it was.
+    if (at === 0 && list[0] === 'or' && says.has(list[1]) && pronouns.has(list[2])) at = 1
     const word = list[at]
     if (word?.startsWith('@')) {
       // "@Rachel please switch over", not "@Rachel hasn't replied".
@@ -264,7 +266,32 @@ function reader(roster, members) {
     }
     return found
   }
-  return { given, order, recipients, resolve, without, person }
+  // Every teammate a message names, wherever in it. Group words name nobody.
+  function named(text, self) {
+    const found = new Set()
+    const list = words(text)
+    for (let i = 0; i < list.length; i++) {
+      const someone = person(list, i)
+      if (!someone) continue
+      found.add(someone.id)
+      i = someone.next - 1
+    }
+    found.delete(self)
+    return found
+  }
+  return { given, order, recipients, resolve, without, person, named }
+}
+
+// Who "him" is when this message and the last offer name nobody: the one
+// teammate in the newest earlier message that names any, else in the reply.
+// Two names there, or text too long to read whole, means nobody.
+function before(read, self, earlier, reply) {
+  for (const text of [...earlier.toReversed(), reply]) {
+    if (String(text ?? '').length > longest) break
+    const found = read.named(text, self)
+    if (found.size) return found.size === 1 ? found : new Set()
+  }
+  return new Set()
 }
 
 /**
@@ -273,18 +300,21 @@ function reader(roster, members) {
  * @param self id of the answering bot
  * @param reply what this bot last answered here, when the owner may be answering it
  * @param members bot ids of the group chat, where "everyone" means these
+ * @param earlier the owner's previous messages in this chat, oldest first, for who "him" is
  */
-export function handedTo(text, roster, self, reply = '', members) {
+export function handedTo(text, roster, self, reply = '', members, earlier = []) {
   const nothing = new Set()
   if (String(text ?? '').length > longest) return nothing
   const read = reader(roster, members)
   const all = sentences(words(text))
   const offered = offer(read, reply)
+  // A message that names someone itself never borrows a name from before it.
+  const antecedent = read.named(text, self).size ? nothing : before(read, self, earlier, reply)
   const orders = new Map()
   let found = new Set()
   for (const [n, sentence] of all.entries()) {
-    // "Tell her" means whoever was just handed work or offered, never a guess.
-    const mine = read.given(sentence, found.size ? found : offered)
+    // "Tell her" means whoever was just handed work, offered or last named, never a guess.
+    const mine = read.given(sentence, found.size ? found : offered.size ? offered : antecedent)
     if (mine) {
       orders.set(n, mine)
       for (const id of mine.ids) found.add(id)
