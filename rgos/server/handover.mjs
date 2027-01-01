@@ -34,7 +34,7 @@ const objects = set('it this that these those them everything the a an my our')
 const handed = set('it this that these those them the my our')
 // What may follow the names. "Tell Sales apart", "ask the team at FedEx" and "message Rachel left" may not.
 const follows = set(
-  "to not that about for what what's when which how if whether where why who , : i i'm i'll i've we we're we'll he she it it's they the my our this these those please now right today tomorrow tonight asap again too only then already bro man dude god",
+  "instead to not that about for what what's when which how if whether where why who , : i i'm i'll i've we we're we'll he she it it's they the my our this these those please now right today tomorrow tonight asap again too only then already bro man dude god",
 )
 const works = set(
   'add analyze answer book build buy call change check clean compare connect create delete deploy design do download draft edit figure find finish fix get go grab handle help launch list load look make move open pause pay plan post ' +
@@ -52,7 +52,15 @@ const agrees = phrases("yes|yeah|yep|yup|ya|ok|okay|sure|go|go ahead|go for it|d
 const polite = set('please now bro man today thanks then both ,')
 const drops = phrases("never mind|nevermind|forget it|forget that|forget about it|scratch that|cancel it|cancel that|hold off|hold on|no wait|not yet|changed my mind|second thought|i mean|check with me|ask me first|run it by me|show me first")
 const looks = phrases('how would|how does|does this|is this')
-const corrects = set('no nope actually wait only just instead sorry correction not leave')
+const corrects = set('no nope nah actually wait only just instead sorry correction not leave')
+// A correction that opens a sentence is part of how he gives the order: "no wait, ask Bea".
+const redirects = phrases("no wait|no|nope|nah|wait|actually|actualy|hold on|hang on|scratch that|never mind|nevermind|nvm|forget that|forget it|instead|fuck that|fuck no|on second thought|i changed my mind|changed my mind")
+const swearing = set('fuck wtf shit ugh lol')
+// These keep whoever the last order named: "tell Bea to post. wait, tell her to hold it".
+const soft = new Set(['no wait', 'wait', 'actually', 'actualy', 'hold on', 'hang on'])
+// After an order, these take it back.
+const retracts = phrases("no no|no don't|no i'll|no i will|wait no|wait actually|wait i'll|actually no|actually nah|actually don't|actually i'll|actually i will|actually let me|actually wait|nah|nope|jk|just kidding")
+const filler = set('bro man dude please pls fuck lol , no nah jk')
 const doubts = set("not no don't never without wait hold draft review before until unless only keep but actually first cancel stop if instead except can i'll see")
 
 // Lower case words and marks. Quoted text is somebody's words, not an order.
@@ -92,6 +100,32 @@ function sentences(list) {
 const starts = (list, at, phrase) => phrase.every((word, i) => list[at + i] === word)
 const take = (list, at, options) => options.find((phrase) => starts(list, at, phrase))?.length ?? 0
 const drop = (list) => list.some((_, i) => take(list, i, drops))
+// The corrections a sentence opens with, and where the words after them begin.
+function opens(list) {
+  const said = []
+  let at = 0
+  while (at < list.length) {
+    const word = take(list, at, redirects)
+    if (word) said.push(list.slice(at, at + word).join(' '))
+    const step = word || take(list, at, leads) || (list[at] === ',' || swearing.has(list[at]) ? 1 : 0)
+    if (!step) break
+    at += step
+  }
+  return { said, at }
+}
+// "…, actually no", "… wait no", "…, no, I'll do it". "Tell Bea to wait" and "no rush" are not.
+function takenBack(list, from) {
+  return list.some((word, i) => {
+    if (i < from) return false
+    const apart = !i || list[i - 1] === ',' || list[i - 1] === 'but'
+    const rest = list.slice(i).filter((next) => next !== ',')
+    const alone = rest.slice(1).every((next) => filler.has(next))
+    if (alone && (word === 'nah' || word === 'nvm' || (apart && ['no', 'wait', 'actually'].includes(word)))) return true
+    const length = take(rest, 0, retracts)
+    if (length && (apart || rest.slice(length).every((next) => filler.has(next)) || says.has(rest[length]))) return true
+    return apart && ['no', 'wait', 'actually'].includes(word) && says.has(rest[1])
+  })
+}
 
 function reader(roster, members) {
   const spelled = roster.map(({ id, name }) => ({ id, name: words(name).map((word) => (word === '&' ? 'and' : word)) })).filter((bot) => bot.name.length)
@@ -152,6 +186,11 @@ function reader(roster, members) {
   const carries = (list, at) => (says.has(list[at]) && pronouns.has(list[at + 1])) || ['have', 'let', 'get'].includes(list[at]) && pronouns.has(list[at + 1]) || ['see', 'make', 'check', 'find'].includes(list[at])
   const clear = (list, to) => {
     const next = to && list[to.next]
+    // "Ask Bea first" says what comes first. It is not doubt.
+    if (next === 'first' || next === 'frist') {
+      const then = list[to.next + 1]
+      return then === undefined || follows.has(then) || ['and', 'before', 'thing'].includes(then) ? to : undefined
+    }
     const on = next === 'and' && carries(list, to.next + 1)
     return to && (next === undefined || follows.has(next) || on) ? to : undefined
   }
@@ -209,7 +248,7 @@ function reader(roster, members) {
     for (let i = at + 2; i <= at + 6; i++) {
       if (list[i] !== 'to') continue
       const to = recipients(list, i + 1)
-      return to && (!list[to.next] || /^(?:,|so|please|now|today|tomorrow|tonight|asap|right)$/.test(list[to.next]) || (list[to.next] === 'and' && carries(list, to.next + 1))) ? to : undefined
+      return to && (!list[to.next] || /^(?:,|so|please|now|today|tomorrow|tonight|asap|right|first|frist|instead)$/.test(list[to.next]) || (list[to.next] === 'and' && carries(list, to.next + 1))) ? to : undefined
     }
   }
   function resolve(to, people) {
@@ -250,6 +289,7 @@ function reader(roster, members) {
     for (const [n, { list }] of all.entries()) {
       const mine = orders.get(n)
       if (drop(list)) return new Set()
+      if (orders.size && n >= Math.min(...orders.keys()) && takenBack(list, mine ? mine.from + 1 : 0)) return new Set()
       if (!mine && orders.size && Math.min(...orders.keys()) < n && corrects.has(list[0])) return new Set()
       for (let i = 0; i < list.length; i++) {
         if (mine && i >= mine.from && i < mine.to) continue
@@ -334,22 +374,46 @@ export function handedTo(text, roster, self, reply = '', members, earlier = []) 
   if (String(text ?? '').length > longest) return nothing
   const read = reader(roster, members)
   const all = sentences(words(text))
-  const offered = offer(read, reply)
+  let offered = offer(read, reply)
   // A message that names someone itself never borrows a name from before it.
   const antecedent = read.named(text, self).size ? nothing : before(read, self, earlier, reply)
   const orders = new Map()
   let found = new Set()
+  // Where his last correction starts over, and the corrections that stood alone just before.
+  let from = 0
+  let first = all[0]
+  let pending = []
   for (const [n, sentence] of all.entries()) {
+    const { said, at } = opens(sentence.list)
+    const corrections = [...pending, ...said]
+    pending = at === sentence.list.length ? corrections : []
+    const to = !pending.length && read.order(sentence.list, at, sentence.question)
+    // "Ask Bea instead" turns down what came before, the same as "no, ask Bea".
+    const instead = to && sentence.list[to.next] === 'instead'
+    const again = to && (corrections.length || instead) ? { list: sentence.list.slice(at), question: sentence.question } : undefined
     // "Tell her" means whoever was just handed work, offered or last named, never a guess.
-    const mine = read.given(sentence, found.size ? found : offered.size ? offered : n === 0 && direct(sentence.list) ? antecedent : nothing)
+    let people = found.size ? found : offered.size ? offered : n === 0 && direct(sentence.list) ? antecedent : nothing
+    if (again) {
+      // "Him" is not someone he has just turned down.
+      const turned = instead || corrections.some((word) => !soft.has(word))
+      const declined = (instead || corrections.some((word) => !word.startsWith('actual'))) && [...antecedent].some((id) => offered.has(id))
+      people = found.size ? (turned ? nothing : found) : direct(again.list) && !declined ? antecedent : nothing
+      // What came before is dropped: an offer, an earlier sentence.
+      offered = nothing
+      found = new Set()
+      orders.clear()
+      from = n
+    }
+    if (n === from) first = again ?? sentence
+    const mine = read.given(again ?? sentence, people)
     if (mine) {
-      orders.set(n, mine)
+      orders.set(n - from, mine)
       for (const id of mine.ids) found.add(id)
     }
     // A heading, a draft or a story makes text of all that follows it.
     if (sentence.heading || (!mine && (take(sentence.list, 0, looks) || sentence.list.some((word) => papers.has(word))))) break
   }
-  found = read.without(found, all, orders)
+  found = read.without(found, all.length ? [first, ...all.slice(from + 1)] : all, orders)
   found.delete(self)
   if (!found.size && !orders.size && offered.size) found = agreed(read, all, offered, self)
   found.delete(self)
