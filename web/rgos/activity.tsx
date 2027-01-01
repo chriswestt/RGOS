@@ -1,4 +1,5 @@
 import { LiveDraft } from './progress'
+import { ActionTrail } from './agent-activity'
 import { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import {
   ArrowUpRight,
@@ -371,6 +372,7 @@ export default function TaskActivity({ state, run, edit, action, close, select }
           )}
           {data.stages.map((s) => {
             const bot = state.bots.find((b) => b.id === s.botId)
+            const message = state.messages.find((m) => m.id === s.messageId && m.runId === run.id)
             const stage = s.state === 'waiting' && status === 'error' ? 'error' : s.state
             return (
               <section key={s.id} className="task-stage" aria-label={bot?.name}>
@@ -384,8 +386,9 @@ export default function TaskActivity({ state, run, edit, action, close, select }
                   <span>{labels[stage]}</span>
                   <ArrowUpRight size={15} />
                 </button>
-                {status === 'working' && (
-                  <LiveDraft message={state.messages.find((m) => m.id === s.messageId)} />
+                {status === 'working' && <LiveDraft message={message} />}
+                {!!message?.actions?.length && (
+                  <ActionTrail actions={message.actions} totals={message.actionTotals} />
                 )}
                 {s.assignment && <p className="task-assignment">{s.assignment}</p>}
                 {s.attempts.length === 64 && <small>Showing the 64 most recent attempts</small>}
