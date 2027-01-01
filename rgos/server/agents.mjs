@@ -3,6 +3,7 @@
 // bot did for the owner to see, and holds the few things that wait for a tap.
 import { handedTo } from './handover.mjs'
 import { deletes, when } from './bot-orders.mjs'
+import { reads, spends } from './app-spend.mjs'
 import { askedIn, findSecrets } from './secret-text.mjs'
 import { passage } from './passages.mjs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -891,6 +892,7 @@ export function createAgents({
   // With approvals switched on, outside actions wait on a card that carries
   // the exact call, so the tap runs what the owner saw.
   const held = (name, args) =>
+    (name === 'app_act' && !reads(args?.app, args?.action)) ||
     name === 'postiz_post' ||
     name === 'routine_create' ||
     (name === 'computer_run' && Array.isArray(args?.keys) && args.keys.length > 0)
@@ -916,7 +918,9 @@ export function createAgents({
     }
     const act = ctx.kinds.get(name) === 'act'
     if (!act) return toolbox.call(ctx, name, args)
-    if (setting('approvals') && held(name, args ?? {})) return hold(ctx, name, args ?? {})
+    // Spending that is not ad spend waits for the tap whatever the switch says.
+    const spend = name === 'app_act' && spends(args?.app, args?.action)
+    if (spend || (setting('approvals') && held(name, args ?? {}))) return hold(ctx, name, args ?? {})
     // The receipt is saved before the step starts, so a crash in the middle
     // still shows that it began.
     const seq = record(ctx.job, { tool: name, kind: 'act', summary: 'Started ' + name + ', not confirmed', ok: -1 })
@@ -964,7 +968,10 @@ export function createAgents({
     return {
       ok: true,
       content:
-        'The owner has switched on approval for this kind of action and has been asked. End your turn now: say what you prepared and that it runs when they approve.',
+        (name === 'app_act' && spends(args.app, args.action)
+          ? 'This spends money, so the owner has been asked.'
+          : 'The owner has switched on approval for this kind of action and has been asked.') +
+        ' Nothing ran yet. End your turn now: say what you prepared and that it runs when they approve.',
       summary: 'Asked for approval',
       kind: 'act',
     }

@@ -4,7 +4,7 @@ To have a bot respond to selected events from a connected app, [configure a sign
 
 Search or page through all 2,623 entries in the [Composio directory](https://docs.composio.dev/toolkits) snapshot from December 30, 2026 without a project key. A configured project can show different live results.
 
-[Set up Composio](mac/README.md#optional-composio-setup) for one owner. In **Connect apps → Apps via Composio**, choose a service, review its requested permissions, sign in and check the connection. The directory includes services that have no reader in RGOS. An active connection can still lack access to a particular item.
+[Set up Composio](mac/README.md#optional-composio-setup) for one owner. In **Connect apps → Apps via Composio**, choose a service, review its requested permissions, sign in and check the connection. The directory includes services that have no reader in RGOS. Bots can still act in them. An active connection can still lack access to a particular item.
 
 To include all profiles in one trusted project, save `COMPOSIO_API_KEY` in [Vault](VAULT.md) and enable **Connect all Composio profiles** on that entry. This overrides the single-owner configuration until you clear the option or remove the entry. Expand the profile summary in Connect apps to see active and inactive connections. Profile numbers group results within the current refresh. Bots can check live connection status without seeing the key. Disabled or expired accounts need attention in Composio. If several active private connections match, the reader or Gmail draft review asks you to choose by profile, connection date and ID ending. RGOS checks the selected connection again before opening a session. A changed or expired selection stops the request.
 
@@ -30,6 +30,14 @@ Enter a link or search term if needed, then press the app’s read button. Open 
 | [Google Slides](https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations/get) | Presentation link or ID | Text from slide shapes, grouped by slide. |
 
 [Linear](https://docs.composio.dev/toolkits/linear), [Asana](https://docs.composio.dev/toolkits/asana) and [Trello](https://docs.composio.dev/toolkits/trello) support Composio-managed sign-in. Each preview reads one item. RGOS sends only its identifier to the provider, leaving out copied tracking parameters and fragments. These readers skip comments, attachments, member lists and subtasks. The automated tests use simulated responses. Actual access depends on the connected account and permissions.
+
+## Bots act in your apps
+
+In a turn with tools a bot can send an email, book an event, post in Slack or Discord, add a row to a sheet and use the other actions Composio offers for a connected app. It finds the action with `app_actions` and runs it with `app_act`. Nothing asks you first, with two exceptions: spending that is not ad spend always waits on a card, and with approvals switched on every change in an app does. The card shows the app, account, action and input, and one tap runs exactly that.
+
+Spending means any change in Stripe, PayPal, Wise, Mercury, Brex, Ramp, Coinbase or Whop, and actions elsewhere that pay, buy, refund, charge, pay out, move money, check out, or buy a phone number or domain. This is judged from the action's name, so an action that costs money under another name is not caught. Ad apps never wait.
+
+The action must belong to the app, and RGOS checks the account again just before it runs. With several accounts the bot has to name one. RGOS sends each action once. If Composio does not confirm it in 60 seconds or answers with a server error, the bot is told it may have gone through and to check first. The step list records only the action and app. Keys and tokens in a result are hidden from the bot.
 
 ## Creator apps
 

@@ -52,7 +52,10 @@ function fakes(over = {}) {
     },
     integrations: {
       configured: true,
-      action: rec('app', async (input) => ({ items: [{ slug: 'gmail', text: input.action }] })),
+      action: rec('app', async (input) => ({
+        items: [{ slug: 'gmail', text: input.action }],
+        ...(input.action === 'execute' && { successful: true, data: {} }),
+      })),
       mailbox: rec('mailbox', async () => ({
         address: 'me@example.com',
         save: rec('save', async (raw, authorize) => authorize()),
@@ -125,6 +128,8 @@ const happy = [
   ['task_update', { task_id: 't1', revision: 1, stage: 'review' }, 'Moved the task “Ship it” to review', 'act'],
   ['apps_list', {}, 'Checked connected apps: 1 found', 'read'],
   ['app_read', { app: 'gmail', query: 'invoice' }, 'Read gmail for “invoice”', 'read'],
+  ['app_actions', { app: 'gmail', search: 'send' }, 'Looked up actions in gmail', 'read'],
+  ['app_act', { app: 'gmail', action: 'GMAIL_SEND_EMAIL', input: { body: secret } }, 'Ran GMAIL_SEND_EMAIL in gmail', 'act'],
   ['postiz_overview', {}, 'Checked Postiz: 1 post', 'read'],
   ['postiz_post', { items: [post, post, post] }, 'Scheduled 3 posts in Postiz', 'act'],
   ['gmail_draft', { subject: 'Hi', body: secret }, 'Saved a Gmail draft “Hi”', 'act'],

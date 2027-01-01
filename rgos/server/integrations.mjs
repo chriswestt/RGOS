@@ -4,6 +4,7 @@ import { mailboxAddress } from './gmail-drafts.mjs'
 import { item, readApp, supported } from './app-reads.mjs'
 import { createMeetingReader, meetingReaders } from './app-meeting-reads.mjs'
 import { createCatalog } from './composio-catalog.mjs'
+import { findSecrets, hasPrivateKey } from './secret-text.mjs'
 const directory = createCatalog([...supported, ...meetingReaders])
 // The single-owner server owns the Composio identity, API key and session.
 // Only the catalogue, coarse status, hosted Connect Link and requested excerpts reach the browser.
@@ -37,6 +38,49 @@ const accountIssues = {
 function check(value) {
   if (!value) throw issue('Choose a valid app or search term.')
 }
+const otherApp = 'That action does not belong to this app. Find the name with app_actions.'
+const unconfirmed = 'It may have gone through. Check before trying again.'
+const validAction = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(s)
+
+// Apps can echo sign-in material. Key and token values never reach a bot.
+const privateField =
+  /^(?:(?:access|refresh|id|auth|bearer|bot|user|api|session)?[_-]?token|(?:client|webhook|app|signing)?[_-]?secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie)$/i
+const webhookLink = /https:\/\/(?:hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks)\/[\w/-]+/g
+function veil(value, key, depth = 0) {
+  if (typeof value === 'string') {
+    if (hasPrivateKey(value)) return '(hidden)'
+    let out = value.replaceAll(key, '(hidden)').replace(webhookLink, '(hidden)')
+    for (const secret of findSecrets(out))
+      if (!/^https?:\/\//i.test(secret.value)) out = out.replaceAll(secret.value, '(hidden)')
+    return out
+  }
+  if (!value || typeof value !== 'object') return value
+  if (depth > 20) return '(too deep)'
+  if (Array.isArray(value)) return value.map((entry) => veil(entry, key, depth + 1))
+  return Object.fromEntries(
+    Object.entries(value).map(([name, entry]) => [
+      name,
+      privateField.test(name) && typeof entry === 'string' && entry ? '(hidden)' : veil(entry, key, depth + 1),
+    ]),
+  )
+}
+
+// Enough to fill in an action: names, types and what is required.
+function shape(schema, depth = 0) {
+  const kinds = [schema?.type, ...(schema?.anyOf ?? schema?.oneOf ?? []).map((s) => s?.type)]
+  const type = [...new Set(kinds.flat().filter((t) => typeof t === 'string' && t !== 'null'))].join(' or ') || 'any'
+  const inner = depth < 3 && (schema?.properties ? schema : schema?.anyOf?.find((s) => s?.properties))
+  return {
+    type,
+    ...(inner && {
+      properties: Object.fromEntries(
+        Object.entries(inner.properties).map(([name, entry]) => [name, shape(entry, depth + 1)]),
+      ),
+      ...(inner.required?.length && { required: inner.required }),
+    }),
+    ...(depth < 3 && schema?.items && { items: shape(schema.items, depth + 1) }),
+  }
+}
 
 export function createIntegrations({
   env = process.env,
@@ -67,6 +111,7 @@ export function createIntegrations({
     if (response.redirected) throw Error()
     if ((response.status === 404 || response.status === 410) && !data && path.includes('/toolkits?'))
       throw new DirectoryExpired()
+    if (response.status === 404 && !data && path.startsWith('/tools/')) throw issue(otherApp)
     if (response.status === 401 || response.status === 403)
       throw issue('Check the Composio project key and its permissions on the host.')
     if (response.status === 429) throw issue('Composio is busy. Try again later.')
@@ -239,6 +284,74 @@ export function createIntegrations({
       throw Error()
     return { session_id, account }
   }
+  // The actions a connected app offers, for a bot to choose from.
+  async function tools(slug, search, reader) {
+    // A caller that checks the account itself has already seen the connection.
+    if (!verifyAccount && (await lookup(slug, reader)).app?.status !== 'connected')
+      throw issue('Connect this app through Composio first.')
+    const params = new URLSearchParams({ toolkit_slug: slug, limit: '25' })
+    if (search.trim()) params.set('query', search.trim())
+    const page = await api('/tools?' + params, undefined, reader)
+    if (!Array.isArray(page?.items)) throw Error()
+    return {
+      items: page.items
+        .filter((tool) => tool?.toolkit?.slug === slug && validAction(tool.slug) && !tool.is_deprecated)
+        .slice(0, 25)
+        .map((tool) => ({
+          action: tool.slug,
+          description: String(tool.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 200),
+          input: shape(tool.input_parameters),
+        })),
+      ...(page.next_cursor && { more: 'There are more. Narrow them with search.' }),
+    }
+  }
+
+  // The action must be this app's own, and the account verified right now.
+  async function ready(slug, name, reader) {
+    const found = await api('/tools/' + name, undefined, reader)
+    if (found?.slug !== name || found.toolkit?.slug !== slug) throw issue(otherApp)
+    return verifyAccount ? verifyAccount(slug, reader?.signal) : directoryAccount(slug, reader)
+  }
+
+  // One POST, never retried. Anything unclear after it left is unknown.
+  // https://docs.composio.dev/reference/api-reference/tools/postToolsExecuteByToolSlug
+  async function execute(slug, name, args, reader, sending) {
+    const account = await ready(slug, name, reader)
+    checkReader(reader)
+    const timeout = AbortSignal.timeout(60000)
+    const unknown = { successful: false, unknown: true, error: unconfirmed }
+    sending?.()
+    let response, body
+    try {
+      response = await fetch(root + '/tools/execute/' + name, {
+        method: 'POST',
+        headers: { 'x-api-key': key, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ connected_account_id: account, user_id: user, arguments: args }),
+        redirect: 'error',
+        signal: reader ? AbortSignal.any([timeout, reader.signal]) : timeout,
+      })
+      body = await response.json().catch(() => undefined)
+    } catch (error) {
+      if (error?.expose || reader?.signal.aborted) throw error
+      return unknown
+    }
+    if (response.status >= 500 || response.status === 408) return unknown
+    const refused = (message, fallback) => ({
+      successful: false,
+      error: veil(typeof message === 'string' && message ? message.slice(0, 2000) : fallback, key),
+    })
+    if (response.status === 429) return refused('', 'Composio is busy. Nothing ran. Try again later.')
+    if (response.status >= 400)
+      return refused(
+        [body?.error?.message, body?.error?.suggested_fix].filter((s) => typeof s === 'string').join(' '),
+        'Composio refused this. Check the input, the project key and the connection.',
+      )
+    if (!response.ok || typeof body?.successful !== 'boolean') return unknown
+    if (body.successful) return { successful: true, data: veil(body.data ?? {}, key) }
+    if (Number(body.data?.status_code) >= 500) return unknown
+    return refused(body.error || body.data?.message, 'The app refused this.')
+  }
+
   // Gmail writes are never part of the general read/connection API. Only
   // the server review flow receives this capability. Re-select the active
   // connection and confirm the human-readable identity before committing.
@@ -288,10 +401,26 @@ export function createIntegrations({
     }
   }
 
-  async function action(input, reader) {
+  async function action(input, reader, sending) {
     if (!configured && input?.action !== 'catalog') throw issue('Configure Composio on the RGOS host first.')
     try {
       const { action, slug, search = '', cursor = '', connected } = input
+      const only = (...fields) => Object.keys(input).every((field) => fields.includes(field))
+      if (action === 'tools') {
+        check(only('action', 'slug', 'search') && validSlug(slug))
+        check(typeof search === 'string' && search.length <= 128)
+        return await tools(slug, search, reader)
+      }
+      // 'check' runs nothing. It is what an approval card is drawn from.
+      if (action === 'check' || action === 'execute') {
+        check(only('action', 'slug', 'tool', 'arguments') && validSlug(slug) && validAction(input.tool))
+        if (action === 'check') {
+          await ready(slug, input.tool, reader)
+          return {}
+        }
+        check(input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments))
+        return await execute(slug, input.tool, input.arguments, reader, sending)
+      }
       if (action === 'list' || action === 'catalog') {
         check(
           Object.keys(input).every((field) => ['action', 'search', 'cursor', 'connected'].includes(field)),

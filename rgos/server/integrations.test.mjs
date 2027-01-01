@@ -386,3 +386,126 @@ test('only an explicit reader check verifies a private account, never content or
   assert.ok(calls.every((c) => c.method === 'GET' || c.body?.proxy_execute?.enable === false))
   assert.equal(calls.filter((c) => c.method === 'POST').length, 1)
 })
+
+const schema = {
+  type: 'object',
+  properties: {
+    to: { type: 'string', description: 'Long text the bot does not need', examples: ['x'] },
+    guests: { type: 'array', items: { type: 'object', properties: { email: { type: 'string' } } } },
+  },
+  required: ['to'],
+}
+const send = {
+  slug: 'GOOGLECALENDAR_CREATE_EVENT',
+  description: 'Create an event.\n\nMore detail.',
+  toolkit: { slug: 'googlecalendar' },
+  input_parameters: schema,
+}
+function acting(answer = () => Response.json({ successful: true, data: { id: 'ev1' }, error: null })) {
+  const calls = []
+  const service = createIntegrations({
+    env,
+    verifyAccount: async () => 'ca_first',
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body && JSON.parse(init.body) })
+      assert.equal(init.headers['x-api-key'], env.COMPOSIO_API_KEY)
+      assert.equal(init.redirect, 'error')
+      if (url.includes('/tools/execute/')) return answer()
+      if (url.includes('/tools?')) return Response.json({ items: [send], next_cursor: null })
+      if (url.endsWith('/tools/GMAIL_SEND_EMAIL'))
+        return Response.json({ slug: 'GMAIL_SEND_EMAIL', toolkit: { slug: 'gmail' } })
+      return Response.json(send)
+    },
+  })
+  return { service, calls, posts: () => calls.filter((c) => c.method === 'POST') }
+}
+const act = {
+  action: 'execute',
+  slug: 'googlecalendar',
+  tool: 'GOOGLECALENDAR_CREATE_EVENT',
+  arguments: { to: 'a@example.com' },
+}
+
+test('lists an app’s actions with only names, types and what is required', async () => {
+  const { service, calls } = acting()
+  const reply = await service.action({ action: 'tools', slug: 'googlecalendar', search: 'event' })
+  assert.equal(
+    calls[0].url,
+    'https://backend.composio.dev/api/v3.1/tools?toolkit_slug=googlecalendar&limit=25&query=event',
+  )
+  assert.deepEqual(reply.items, [
+    {
+      action: 'GOOGLECALENDAR_CREATE_EVENT',
+      description: 'Create an event. More detail.',
+      input: {
+        type: 'object',
+        properties: {
+          to: { type: 'string' },
+          guests: { type: 'array', items: { type: 'object', properties: { email: { type: 'string' } } } },
+        },
+        required: ['to'],
+      },
+    },
+  ])
+})
+
+test('an action runs once with the verified account and owner', async () => {
+  const { service, posts } = acting()
+  let sending = 0
+  const reply = await service.action(act, undefined, () => sending++)
+  assert.deepEqual(reply, { successful: true, data: { id: 'ev1' } })
+  assert.equal(sending, 1)
+  assert.deepEqual(posts(), [
+    {
+      url: 'https://backend.composio.dev/api/v3.1/tools/execute/GOOGLECALENDAR_CREATE_EVENT',
+      method: 'POST',
+      body: { connected_account_id: 'ca_first', user_id: env.RGOS_COMPOSIO_USER_ID, arguments: act.arguments },
+    },
+  ])
+})
+
+test('an action from another app is refused before anything leaves', async () => {
+  const { service, posts } = acting()
+  await assert.rejects(
+    service.action({ ...act, tool: 'GMAIL_SEND_EMAIL' }, undefined, () => assert.fail('sent')),
+    /does not belong to this app/,
+  )
+  assert.equal(posts().length, 0)
+})
+
+test('a timeout or server error after sending is unknown, and never retried', async () => {
+  for (const answer of [
+    () => {
+      throw new DOMException('Timed out', 'TimeoutError')
+    },
+    () => new Response('gateway', { status: 502 }),
+    () => Response.json({ successful: false, data: { status_code: 503 }, error: 'Upstream' }),
+  ]) {
+    const { service, posts } = acting(answer)
+    const reply = await service.action(act)
+    assert.deepEqual(reply, {
+      successful: false,
+      unknown: true,
+      error: 'It may have gone through. Check before trying again.',
+    })
+    assert.equal(posts().length, 1)
+  }
+})
+
+test('the bot reads the provider’s error, and never a key or token', async () => {
+  const bad = acting(() => Response.json({ error: { message: 'Missing field start_time' } }, { status: 400 }))
+  assert.deepEqual(await bad.service.action(act), { successful: false, error: 'Missing field start_time' })
+  const failed = acting(() => Response.json({ successful: false, data: {}, error: 'Calendar not found' }))
+  assert.deepEqual(await failed.service.action(act), { successful: false, error: 'Calendar not found' })
+  const echo = acting(() =>
+    Response.json({
+      successful: true,
+      data: { access_token: 'private-value', nextPageToken: 'page2', note: env.COMPOSIO_API_KEY },
+    }),
+  )
+  assert.deepEqual((await echo.service.action(act)).data, {
+    access_token: '(hidden)',
+    nextPageToken: 'page2',
+    note: '(hidden)',
+  })
+})

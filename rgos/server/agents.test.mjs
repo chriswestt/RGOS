@@ -2179,3 +2179,49 @@ test('a team task is done with tools and reported, also after the bot is sent ba
   const { events } = await work.action({ action: 'history', scope, taskId: made.task.id })
   assert.equal(events[0].stage, 'review')
 })
+
+// Connected apps reduced to the calls an action makes.
+function connected() {
+  const ran = []
+  return {
+    ran,
+    configured: true,
+    async action(input, reader, sending) {
+      if (input.action === 'check') return { account: 'Profile 1' }
+      sending?.()
+      ran.push(input)
+      return { successful: true, data: { id: 'x1' } }
+    },
+  }
+}
+
+test('spending in an app waits for one tap with approvals off, and ad actions run at once', async (t) => {
+  const apps = connected()
+  const f = await team(t, { integrations: apps })
+  const refund = { app: 'stripe', action: 'STRIPE_CREATE_REFUND', input: { charge: 'ch_1' } }
+  f.play = async ({ run }) =>
+    run(async (call) => {
+      const held = await call('app_act', refund)
+      assert.match(held.text, /spends money.*has been asked/)
+      const ad = await call('app_act', { app: 'metaads', action: 'METAADS_CREATE_CAMPAIGN', input: { name: 'Launch' } })
+      assert.equal(ad.ok, true)
+      return 'The refund is ready for you.'
+    })
+  const runId = await f.ask('Refund the order and run the ad.')
+  assert.deepEqual(apps.ran.map((input) => input.tool), ['METAADS_CREATE_CAMPAIGN'])
+  const reply = (await f.messages(runId)).find((m) => m.approval)
+  assert.match(reply.approval.details, /App: stripe\nAccount: Profile 1\nAction: STRIPE_CREATE_REFUND\nInput:/)
+  assert.match(reply.approval.details, /"charge": "ch_1"/)
+  await f.runtime.action({ type: 'approveRequest', messageId: reply.id })
+  await assert.rejects(f.runtime.action({ type: 'approveRequest', messageId: reply.id }), /already handled/)
+  let after
+  for (let i = 0; i < 300; i++) {
+    after = (await f.messages(runId)).find((m) => m.approval)
+    if (after.approval.status !== 'running') break
+    await settle()
+  }
+  assert.equal(after.approval.status, 'done')
+  assert.deepEqual(apps.ran.map((input) => input.tool), ['METAADS_CREATE_CAMPAIGN', 'STRIPE_CREATE_REFUND'])
+  assert.deepEqual(apps.ran[1].arguments, refund.input)
+  assert(after.actions.some((step) => step.summary === 'Ran STRIPE_CREATE_REFUND in stripe'))
+})

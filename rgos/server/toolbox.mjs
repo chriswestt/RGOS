@@ -8,6 +8,7 @@ import { credential } from './memory.mjs'
 import { hasPrivateKey } from './secret-text.mjs'
 import { mailboxAddress } from './gmail-drafts.mjs'
 import { mayLeave } from './outside.mjs'
+import { reads, spends } from './app-spend.mjs'
 
 const contentLimit = 60000
 const summaryLimit = 140
@@ -375,6 +376,56 @@ async function appRead(deps, ctx, { app, query, selection, account }) {
       name,
     )
   return done(reply, query ? `Read ${name} for ${quoted(query)}` : `Read ${name}`)
+}
+
+async function appActions(deps, ctx, { app, search }) {
+  const reply = await deps.integrations.action({ action: 'tools', slug: app, ...(search && { search }) }, ctx.reader)
+  return done(reply, `Looked up actions in ${short(app, 40)}`)
+}
+
+const appCall = (app, action, account) => ({ slug: app, tool: action, ...(account && { connection: account }) })
+
+async function appAct(deps, ctx, { app, action, input, account }) {
+  const reply = await deps.integrations.action(
+    { action: 'execute', ...appCall(app, action, account), arguments: input },
+    ctx.reader,
+    // Called as the request leaves, so a real send is never called unsent.
+    () => {
+      ctx.signal?.throwIfAborted()
+      if (!reads(app, action)) ctx.reach?.()
+    },
+  )
+  const name = short(app, 40)
+  if (reply.choices)
+    return accountChoices(
+      deps,
+      app,
+      reply.choices,
+      'Nothing ran. Call app_act again with the one account to use. If you cannot tell which, ask the owner.',
+      name,
+    )
+  // Only the action and app: never who it went to or what it said.
+  if (reply.successful === true) return done(reply.data ?? {}, `Ran ${action} in ${name}`)
+  if (reply.unknown) return { ...fail(reply.error, `${action} in ${name} was not confirmed`), outcome: 'unknown' }
+  return fail(reply.error || generic, `${action} in ${name} failed`)
+}
+
+// The card for a held app action: the app, the account and the exact input.
+async function appPlan(deps, ctx, { app, action, input, account }) {
+  const reply = await deps.integrations.action({ action: 'check', ...appCall(app, action, account) }, ctx.reader)
+  if (reply.choices)
+    return {
+      problem:
+        'Several accounts are connected. Call app_act again with account set to one of: ' +
+        reply.choices.map((choice) => `${choice.handle} (${choice.label})`).join(', '),
+    }
+  const details = [
+    `App: ${app}`,
+    `Account: ${reply.account ?? 'the connected account'}`,
+    `Action: ${action}`,
+    `Input:\n${JSON.stringify(input, null, 2)}`,
+  ].join('\n')
+  return preview(`${spends(app, action) ? 'Spend money: ' : ''}Run ${action} in ${app}`, details)
 }
 
 const verbs = { draft: 'Saved', schedule: 'Scheduled', now: 'Posted', delete: 'Removed' }
@@ -934,6 +985,36 @@ const tools = [
     appRead,
   ),
   tool(
+    'app_actions',
+    'read',
+    'Find the actions of a connected app, such as sending mail, posting a message, booking an event or adding a row. Returns each action’s name and input fields.',
+    object(
+      {
+        app: text(100, 'App slug from apps_list.'),
+        search: text(128, 'What you want to do, such as send email.'),
+      },
+      ['app'],
+    ),
+    apps,
+    appActions,
+  ),
+  tool(
+    'app_act',
+    'act',
+    'Act in the owner’s connected apps: use it to send, post, reply, book, update and delete. Find the action’s name and input fields with app_actions first. It runs at once; only spending that is not ad spend waits for the owner’s tap.',
+    object(
+      {
+        app: text(100, 'App slug from apps_list.'),
+        action: text(160, 'The action name from app_actions.'),
+        input: { type: 'object', description: 'The action’s input fields.' },
+        account: text(64, 'The account from an earlier answer, when several are connected.'),
+      },
+      ['app', 'action', 'input'],
+    ),
+    apps,
+    appAct,
+  ),
+  tool(
     'postiz_overview',
     'read',
     'Read the owner’s Postiz live: social channels with their ids and the posts from the last 90 and next 90 days. Use it before posting and to check what is scheduled.',
@@ -956,7 +1037,7 @@ const tools = [
   tool(
     'gmail_draft',
     'act',
-    'Save an email as an unsent draft in the owner’s Gmail. It never sends; the owner sends it from Gmail.',
+    'Saves an unsent draft. To send an email, use app_act.',
     object(
       {
         to: { type: 'string', maxLength: 254, description: 'One email address, or empty.' },
@@ -1116,7 +1197,7 @@ export function createToolbox(deps) {
   }
 
   async function review(ctx, name, args) {
-    if (!['computer_run', 'postiz_post', 'routine_create'].includes(name))
+    if (!['computer_run', 'postiz_post', 'routine_create', 'app_act'].includes(name))
       return { problem: 'This tool does not need approval.' }
     const wrong = check(table.get(name), ctx, args ?? {})
     if (wrong) return { problem: wrong.content }
@@ -1137,6 +1218,7 @@ export function createToolbox(deps) {
         if (!list) return { problem: content }
         return preview(`Approve ${count(list.length, 'Postiz change')}`, list.map(describePost).join('\n\n'))
       }
+      if (name === 'app_act') return await appPlan(deps, ctx, args)
       const input = routineInput(args)
       if (input.problem) return input
       const details = [

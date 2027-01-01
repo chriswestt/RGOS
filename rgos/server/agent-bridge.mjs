@@ -31,6 +31,8 @@ const labels = {
   task_update: 'Updating a task',
   apps_list: 'Checking connected apps',
   app_read: 'Reading an app',
+  app_actions: 'Looking up app actions',
+  app_act: 'Working in an app',
   postiz_overview: 'Checking Postiz',
   postiz_post: 'Working in Postiz',
   gmail_draft: 'Saving a Gmail draft',

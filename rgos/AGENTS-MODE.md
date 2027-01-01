@@ -41,7 +41,9 @@ Ordinary direct, group, teammate and timed routine turns qualify. These stay tex
 | `tasks_list` | read | Team task board |
 | `task_create`, `task_update` | act | Team task board |
 | `apps_list`, `app_read` | read | Connected apps configured |
-| `gmail_draft` | act | Connected apps configured. Saves an unsent draft. It never sends |
+| `app_actions` | read | Connected apps configured. The actions of one app and their input fields |
+| `app_act` | act | Connected apps configured. Sends, posts, books, updates or deletes. Spending that is not ad spend waits for the owner's tap |
+| `gmail_draft` | act | Connected apps configured. Saves an unsent draft. Sending is `app_act` |
 | `postiz_overview` | read | Postiz connected |
 | `postiz_post` | act | Postiz connected. Draft, schedule, post now or delete, up to 20 items |
 | `secrets_list` | read | Vault on. Names and approval flags, never values |
