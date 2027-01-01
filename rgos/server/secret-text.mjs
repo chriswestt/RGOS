@@ -170,5 +170,18 @@ function nameAsAsked(secrets, names) {
 }
 export const hasSecret = (text, asked) =>
   typeof text === 'string' && (privateKey.test(text) || findSecrets(text, asked).length > 0)
+// A pasted list of NAME=value lines, such as an .env file: every secret in it is
+// named, so all of them can be saved at once.
+export function keyLines(text) {
+  if (typeof text !== 'string' || privateKey.test(text)) return false
+  const lines = [...text.matchAll(/^[ \t]*(?:export[ \t]+)?[A-Za-z_]\w*[ \t]*=[ \t]*(\S.*)/gm)]
+  if (lines.length < 2) return false
+  const found = findSecrets(text)
+  // A value that would be cut short at a ; or & is not saved this way.
+  const cut = lines.some(([, value]) =>
+    found.some((s) => value.startsWith(s.value) && /^[;&|"'`()]/.test(value.slice(s.value.length))),
+  )
+  return !cut && found.length >= 2 && found.every((s) => s.named)
+}
 export const hasPrivateKey = (text) => typeof text === 'string' && privateKey.test(text)
 export const savedReference = (variable) => '[' + variable + ' saved in Vault]'

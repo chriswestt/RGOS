@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { askedIn, findSecrets, hasSecret } from './secret-text.mjs'
+import { askedIn, findSecrets, hasSecret, keyLines } from './secret-text.mjs'
 
 const jwt = ['eyJ' + 'a1B2'.repeat(20), 'eyJ' + 'c3D4'.repeat(60), 'e5F6'.repeat(11)].join('.')
 const token = 'q7R8'.repeat(10)
@@ -71,4 +71,24 @@ test('only a key’s name arms it, and only something shaped and sent like a key
   for (const text of ['3f0683487099e494251fa4110ec9f6434e5c0391', 'IMG_20261231_184530123_HDR', token + '\n' + 'This is the document I meant, please read all of it before the call tomorrow and tell me what you think.'])
     assert.deepEqual(names(text, asked), [], text)
   assert.deepEqual(names(token + '\n\nHere it is!', asked), [[token, 'TWENTY_API_KEY', true]])
+})
+
+test('a list of NAME=value lines is recognised as keys to save together', () => {
+  const value = (seed) => seed.repeat(10)
+  const three = ['TWENTY_API_KEY=' + value('k7Q2'), 'export OPENAI_API_KEY="' + value('m3N4') + '"', 'DB_PASSWORD=' + value('p5R6')]
+  assert.equal(keyLines(three.join('\n')), true)
+  assert.equal(keyLines(three.join('\r\n')), true)
+  const env = ['# app', 'NODE_ENV=production', 'PORT=3000', three[0], '', three[1], 'LOG_LEVEL=info', three[2], 'SITE_URL=https://example.org', 'DEBUG=false']
+  assert.equal(env.length, 10)
+  assert.equal(keyLines(env.join('\n')), true)
+  for (const text of [
+    three[0],
+    three[0] + '\nPORT=3000',
+    'Please check the keys tomorrow.\nThen tell me what you think.',
+    three.join('\n') + '\n-----BEGIN PRIVATE KEY-----\nabc',
+    three.join('\n') + '\nand the token ' + value('z9Y8'),
+    three[0] + '\nDB_PASSWORD=' + value('p5R6') + ';more',
+    undefined,
+  ])
+    assert.equal(keyLines(text), false, String(text))
 })

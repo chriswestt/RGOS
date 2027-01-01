@@ -84,8 +84,8 @@ import {
   type Snapshot,
   type Thread,
 } from './client'
-import { askedIn, hasSecret } from '../../rgos/server/secret-text.mjs'
-import { chatSecret } from './brand/secret-text.mjs'
+import { askedIn, hasSecret, keyLines } from '../../rgos/server/secret-text.mjs'
+import { chatSecret, plainWord } from './brand/secret-text.mjs'
 import { chatTimeline, showWaiting } from './brand/chat-timeline'
 import { ApprovalCard } from './agent-approval-card'
 import { PostizCard } from './postiz-card'
@@ -596,17 +596,60 @@ function ChatView({
   const held = useRef<Held>(undefined)
   const seek = (message: string) => findSecret(message) ?? findHeld(message, held.current)
   function takeSecret(found: Found, from: 'typed' | 'pasted', kept = found.rest, around = found.around) {
-    const { value, rest: _, at: __, around: ___, bare, ...seed } = found
+    const { value, rest, at: __, around: ___, bare, ...seed } = found
+    // A key sent without a name, right after a bot asked for one, gets that name.
+    const wanted = asked.length === 1 && !seed.several && !seed.login && !seed.variable && (!seed.name || !rest.trim())
     showBoxed('')
-    openBox({ ...seed, from, key: Date.now() })
+    openBox({ ...seed, ...(wanted && { name: asked[0], variable: asked[0] }), from, key: Date.now() })
     // With the Vault off there is nowhere to put it, so nothing is taken.
     if (!state.vaultEnabled) return putBack(value, around, !!found.loose)
     setText(kept)
     gap.current = { text: kept, bare: from === 'typed' && !!bare, around }
     detected.current = value
   }
+  /** Saves every NAME=value line at once. Only the names come back to the message box. */
+  async function saveKeyLines(text: string, around?: [before: string, after: string]) {
+    setError('')
+    receipt('')
+    saving(true)
+    try {
+      const { saved } = await request<{ saved: { variable: string; replaced: boolean }[] }>(
+        '/api/vault',
+        { action: 'absorb', text },
+        state.csrf,
+      )
+      const names = saved.map((item) => item.variable.toUpperCase())
+      const missed = [...text.matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=/gm)]
+        .map((line) => line[1])
+        .filter((name) => !names.includes(name.toUpperCase()))
+      receipt(
+        'Saved to Vault: ' +
+          saved.map((item) => item.variable + (item.replaced ? ' (replaced)' : '')).join(', ') +
+          (missed.length ? '. Not saved: ' + missed.join(', ') : ''),
+      )
+      // His own sentences among the lines stay. No line with a value does.
+      const words = text.split('\n').filter((line) => {
+        const runs = line.trim().split(/\s+/)
+        return runs.length > 1 && !/^#|=/.test(line.trim()) && runs.every(plainWord)
+      })
+      const [before, after] = around ?? ['', '']
+      const note = [...words, 'Saved to Vault: ' + saved.map((item) => item.variable).join(', ')].join('\n')
+      setText(before + (before && !before.endsWith('\n') ? '\n' : '') + note + (after && !after.startsWith('\n') ? '\n' : '') + after)
+    } catch (error) {
+      // Nothing is lost: what he pasted goes where he put it. Drafts never keep it.
+      if (around) setText(around[0] + text + around[1])
+      setError(failure(error))
+    } finally {
+      saving(false)
+    }
+  }
   /** Looks for a secret in text that arrives in one go, by paste or keyboard. */
   function takeArrival(before: string, added: string, after: string) {
+    const lines = added.replace(/\r\n?/g, '\n')
+    if (state.vaultEnabled && keyLines(lines)) {
+      if (!locked) void saveKeyLines(lines, [before, after])
+      return true
+    }
     const own = findSecret(added) ?? looseSecret(added, before)
     // "My password is", and then a paste.
     const whole = own || chatSecret(text) ? undefined : findSecret(before + added + after)
@@ -829,7 +872,9 @@ function ChatView({
   // More than one secret stays where the owner wrote it, and can't be sent.
   const typedSecret = useMemo(() => (__BRANDED__ ? seek(text) : undefined), [text])
   const workerSecret = useMemo(() => hasSecret(text, asked), [text, asked])
-  const crowded = !!typedSecret?.several
+  // NAME=value lines are saved together by Send, so they don't hold it back.
+  const listed = useMemo(() => __BRANDED__ && keyLines(text), [text])
+  const crowded = !!typedSecret?.several && !(listed && state.vaultEnabled)
   const canSend =
     text.length <= 16000 &&
     !scheduled &&
@@ -1729,6 +1774,7 @@ function ChatView({
       return
     }
     if (stuck ? openingDrafts : !canSend) return
+    if (!image && listed && state.vaultEnabled) return saveKeyLines(text)
     const found = __BRANDED__ ? seek(image ? image.question : text) : undefined
     if (found) {
       if (image) {
