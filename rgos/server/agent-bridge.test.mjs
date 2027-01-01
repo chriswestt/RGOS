@@ -182,3 +182,17 @@ test('a callback that throws or rejects does not break a call', async (t) => {
   const mcp = client(t, bridge)
   assert.equal((await mcp.call('file_read', 'ok')).result.isError, false)
 })
+
+test('the step for a recording names the file being heard', async (t) => {
+  const progress = []
+  const toolbox = {
+    list: () => [{ name: 'transcribe', description: 'Hear', inputSchema: schema, kind: 'read' }],
+    call: async () => ({ ok: true, content: 'x', summary: 'x', kind: 'read' }),
+  }
+  const bridge = await openBridge({ toolbox, ctx: {}, onProgress: (event) => progress.push(event) })
+  t.after(() => bridge.close())
+  const mcp = client(t, bridge)
+  await mcp.request('tools/call', { name: 'transcribe', arguments: { path: 'inbox/t/m/Voice note.m4a' } })
+  await mcp.request('tools/call', { name: 'transcribe', arguments: {} })
+  assert.deepEqual(progress.map((event) => event.label), ['Listening to Voice note.m4a', 'Listening to a recording'])
+})

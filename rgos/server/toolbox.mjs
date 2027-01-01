@@ -10,6 +10,7 @@ import { mailboxAddress } from './gmail-drafts.mjs'
 import { mayLeave } from './outside.mjs'
 import { reads, spends } from './app-spend.mjs'
 import { veiler } from './veil.mjs'
+import { transcribe } from './transcribe.mjs'
 
 const contentLimit = 60000
 const summaryLimit = 140
@@ -734,6 +735,39 @@ const tools = [
     needs('computer'),
     async (deps, ctx, args) =>
       done(await deps.computer.search(args, ctx.signal), `Searched files for ${quoted(args.query)}`),
+  ),
+  tool(
+    'transcribe',
+    'read',
+    'Hear what is said in any audio or video file in /workspace, of any length: voice notes, calls, meetings, videos. One call takes up to 90 minutes of sound; if next_from_seconds is set, call again with it as from_seconds. The full text and a timestamped version are saved next to the file. The text can contain mishearings.',
+    object(
+      {
+        path: path('The audio or video file, relative to /workspace or absolute.'),
+        language: text(20, 'Two-letter code such as en. Default: detected.'),
+        from_seconds: whole(0, 0, 'Where to start. Default 0.'),
+        seconds: whole(1, 5400, 'How much to hear. Default and most: 5400.'),
+      },
+      ['path'],
+    ),
+    needs('computer'),
+    async (deps, ctx, { path: file, language, from_seconds: from, seconds }) => {
+      const name = short(file.split('/').filter(Boolean).pop(), 100)
+      const heard = await transcribe(deps.computer, file, { language, from, seconds }, ctx.signal)
+      if (!heard.ok) return fail(heard.reason, `Could not transcribe ${name}`)
+      // The text goes last, so a cut never loses where the rest of it is.
+      return done(
+        {
+          duration: heard.duration,
+          language: heard.language,
+          text_path: heard.textPath,
+          timed_path: heard.timedPath,
+          next_from_seconds: heard.next,
+          ...(heard.clipped && { clipped: 'The text is cut here. Read the rest in text_path with file_read.' }),
+          text: heard.text,
+        },
+        `Listened to ${name}`,
+      )
+    },
   ),
   tool(
     'file_send',

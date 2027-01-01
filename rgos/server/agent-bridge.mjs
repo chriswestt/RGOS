@@ -4,6 +4,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { credential } from './memory.mjs'
 
 export const shimPath = fileURLToPath(new URL('./mcp-shim.mjs', import.meta.url))
 
@@ -14,6 +15,7 @@ const labels = {
   file_write: 'Writing a file',
   file_list: 'Looking through files',
   file_search: 'Searching files',
+  transcribe: 'Listening to a recording',
   knowledge_search: 'Searching team knowledge',
   chat_search: 'Searching this chat',
   update_owner: 'Writing to you',
@@ -42,6 +44,13 @@ const labels = {
   routine_pause: 'Updating a routine',
   web_read: 'Reading a page',
   request_approval: 'Asking for approval',
+}
+
+// A step that takes minutes says which file it is on.
+function label(name, args) {
+  const file = name === 'transcribe' && typeof args?.path === 'string' && args.path.split('/').filter(Boolean).pop()
+  if (file && !credential(file)) return `Listening to ${file.length > 60 ? file.slice(0, 59) + '…' : file}`
+  return Object.hasOwn(labels, name) ? labels[name] : 'Working'
 }
 
 // Reporting is a side channel: a broken listener must not fail the tool.
@@ -81,7 +90,7 @@ export async function openBridge({ toolbox, ctx, onAction, onProgress, shim = sh
     if (method !== 'call') return { error: 'Unknown request.' }
     if (!kinds.has(name)) return { error: 'That tool is not available.' }
 
-    tell(onProgress, { tool: name, label: Object.hasOwn(labels, name) ? labels[name] : 'Working' })
+    tell(onProgress, { tool: name, label: label(name, args) })
     let outcome
     try {
       outcome = await toolbox.call(ctx, name, args ?? {})

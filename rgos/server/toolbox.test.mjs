@@ -6,6 +6,16 @@ import { createToolbox } from './toolbox.mjs'
 const secret = 'sk-TOPSECRET1234567890'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
+const heard = {
+  ok: true,
+  duration: 12.5,
+  language: 'en',
+  text: 'send that fucking invoice, key is ' + secret,
+  text_path: '/workspace/a.m4a.transcript.txt',
+  timed_path: '/workspace/a.m4a.timestamps.txt',
+  next_seconds: 5400,
+}
+
 const admin = {
   status: 'Checked on the team',
   routines: 'Read 1 routine',
@@ -24,7 +34,13 @@ function fakes(over = {}) {
   }
   const deps = {
     computer: {
-      run: rec('run', async () => ({ code: 0, signal: null, stdout: secret, stderr: '', ms: 5 })),
+      run: rec('run', async (input) => ({
+        code: 0,
+        signal: null,
+        stdout: input.command.includes('rgos-transcribe') ? JSON.stringify(heard) : secret,
+        stderr: '',
+        ms: 5,
+      })),
       read: rec('read', async () => ({ path: 'a.md', text: secret, lines: 1, truncated: false })),
       write: rec('write', async () => ({ path: 'a.md', bytes: 3 })),
       list: rec('list', async () => ({ entries: [], truncated: false })),
@@ -112,6 +128,7 @@ const happy = [
   ['file_write', { path: 'a.md', content: secret }, 'Wrote a.md', 'act'],
   ['file_list', {}, 'Listed the workspace', 'read'],
   ['file_search', { query: 'voice' }, 'Searched files for “voice”', 'read'],
+  ['transcribe', { path: 'calls/a.m4a' }, 'Listened to a.m4a', 'read'],
   ['knowledge_search', { query: 'voice guide' }, 'Searched the knowledge base for “voice guide”', 'read'],
   ['chat_search', { query: 'budget' }, 'Searched earlier chat for “budget”', 'read'],
   ['team_list', {}, 'Looked up 2 teammates', 'read'],
@@ -643,4 +660,31 @@ test('the team tools are closed to a helper, and routine_save checks the schedul
   assert.deepEqual(of('admin.routineSave').map(([, input]) => input), [
     { id: undefined, teammate: 'Rachel', title: 'A', prompt: 'B', frequency: 'interval', everyMinutes: 30 },
   ])
+})
+
+test('transcribe hides a saved key, passes its inputs on and is offered like computer_run', async () => {
+  const { call, of, box, ctx } = setup({ vault: { values: () => [{ variable: 'API_KEY', value: secret }] } })
+  const result = await call('transcribe', { path: 'a b.m4a', language: 'en', from_seconds: 60, seconds: 30 })
+  assert.ok(!result.content.includes(secret))
+  assert.match(result.content, /fucking invoice, key is \[API_KEY saved in Vault\]/)
+  assert.match(result.content, /"next_from_seconds":5400/)
+  assert.match(result.content, /a\.m4a\.timestamps\.txt/)
+  const [input, options] = of('run')[0]
+  assert.equal(input.timeoutMs, 2400000)
+  assert.equal(options.signal, ctx.signal)
+  assert.deepEqual(JSON.parse(input.stdin), { path: '/workspace/a b.m4a', language: 'en', from_seconds: 60, seconds: 30 })
+  assert.match((await call('transcribe', { path: 'a', seconds: 5401 })).content, /from 1 to 5400/)
+  for (const over of [{}, { job: { id: 'j', parent: 'p' } }, { thread: { group: true } }]) {
+    const names = box.list(context(over)).map((t) => t.name)
+    assert.equal(names.includes('transcribe'), names.includes('computer_run'))
+    assert.ok(names.includes('transcribe'))
+  }
+})
+
+test('transcribe gives the bot the plain reason when it fails', async () => {
+  const { call } = setup({ computer: { run: async () => ({ code: 127, stdout: '' }) } })
+  const result = await call('transcribe', { path: 'a.m4a' })
+  assert.equal(result.ok, false)
+  assert.equal(result.content, 'Hearing is not set up on the bots’ computer yet.')
+  assert.equal(result.summary, 'Could not transcribe a.m4a')
 })
