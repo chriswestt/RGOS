@@ -23,6 +23,9 @@ const colors = [
   '#0c8eac',
   '#455366',
 ]
+// A bot's saved color is shown as one of the interface's softer tones. A color
+// the owner picks for a group or the accent is shown as picked.
+const tones = ['#4088ec', '#8d5ffd', '#8d5ffd', '#ee489c', '#ef464b', '#ef7134', '#f6d43d', '#57c176', '#5ab4aa', '#5ab4aa', '#4088ec']
 const bots = colors.map((color, i) => ({
   id: crypto.randomUUID(),
   name: ['Mira', 'Jun', 'Aya', 'Kai', 'Ezra', 'Atlas', 'Theo', 'Luna', 'Hazel', 'Noah', 'CEO'][i],
@@ -274,12 +277,12 @@ try {
         await expect(page.locator('.who strong')).toHaveText(bots[i].name)
         await field(page).fill('What would you use for the last shot?')
         await expect(page.locator('html')).toHaveCSS('--accent', '#096e66')
-        await check(page, colors[i], mode)
+        await check(page, tones[i], mode)
         if (i === 0 || i === 5) await shot(page, kind + '-' + mode + '-' + i)
       }
     }
     await open(page, team.id)
-    await check(page, colors[0], 'light')
+    await check(page, tones[0], 'light')
     await settings(page)
     await pick(page, 'Group color', 'Amber')
     await pick(page, 'Accent', 'Pink')
@@ -303,7 +306,7 @@ try {
     if ((await sync.getAttribute('aria-checked')) === 'true') await sync.click()
     await button(dialog(second), 'Save changes').click()
     await expect(dialog(second)).toHaveCount(0)
-    await check(second, colors[2], 'dark')
+    await check(second, tones[2], 'dark')
     await expect(second.locator('html')).toHaveCSS('--accent', colors[3])
     await check(page, colors[6], 'light')
     await settings(page)

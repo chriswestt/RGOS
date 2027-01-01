@@ -8,7 +8,7 @@ import { chromium, webkit, expect } from '@playwright/test'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createVault } from '../../rgos/server/vault.mjs'
-import { openChatTools, showChatTool } from './check-ui.mjs'
+import { openChatTools, showChatTool, pickChatTool } from './check-ui.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-vault-ui-'))
 const vault = createVault({ directory, key: randomBytes(32) })
@@ -58,11 +58,13 @@ try {
     await page.getByRole('menuitem', { name, exact: true }).click()
     for (const [key, value] of Object.entries(values)) await input(key).fill(value)
     await btn('Save to vault').click()
+    // The note from the save before can still be up, so wait for this form to go.
+    await expect(page.locator('input[name="label"]')).toHaveCount(0)
     await expect(page.getByText('Saved for all agents.', { exact: false })).toBeVisible()
   }
   await field.fill('Keep this draft')
   const sample = 'simulated-credential-123'
-  await btn('Vault').click()
+  await pickChatTool(page, 'Shared vault')
   await btn('Add item').click()
   await page.getByRole('menuitem', { name: 'Env secret', exact: true }).click()
   const secret = page.getByLabel('API key or password')
@@ -79,7 +81,7 @@ try {
   await openChatTools(page)
   await (await showChatTool(page, 'Shared vault')).click()
   await page.getByText('Demo', { exact: true }).click()
-  await expect(page.getByText('SERVICE_ACCESS_KEY')).toBeVisible()
+  await expect(page.locator('dd').getByText('SERVICE_ACCESS_KEY')).toBeVisible()
   await screenshot('detail')
   await btn('Edit').click()
   await expect(secret).toHaveValue('')
@@ -113,7 +115,7 @@ try {
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 1100, height: 800 })
   await page.reload()
-  await btn('Vault').click()
+  await pickChatTool(page, 'Shared vault')
   await btn('Payments 1').click()
   await expect(input('Default payment method')).not.toHaveValue('')
   expect(posts.filter(([, body]) => body?.includes(sample)).map(([path]) => path)).toEqual([
