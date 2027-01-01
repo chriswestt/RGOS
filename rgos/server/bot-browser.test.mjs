@@ -94,14 +94,28 @@ test('everything read from a page goes through the veil', async () => {
   assert.throws(() => createBotBrowser({ socketPath }), /veil/)
 })
 
+test('about passes on the written words and the frame, veiled, only when given', async () => {
+  replies['/about'] = () => ({
+    label: 'Continue', text: 'Pay tok-123456', role: 'button', tag: 'button', type: 'submit', form: '', formText: 'tok-123456',
+    url: 'https://a.example/', frame: 'https://pay.example/?t=tok-123456', total: '',
+  })
+  assert.deepEqual(await make().about('a', { ref: 'e1' }), {
+    label: 'Continue', text: 'Pay [TOKEN saved in Vault]', role: 'button', tag: 'button', type: 'submit', form: '',
+    formText: '[TOKEN saved in Vault]', url: 'https://a.example/', frame: 'https://pay.example/?t=[TOKEN saved in Vault]', total: '',
+  })
+})
+
 test('a secret is fetched for the field\u2019s own address and is in nothing that comes back', async () => {
   const asked = []
   const browser = make({ secret: async (...args) => (asked.push(args), VALUE) })
   const result = await browser.act('a', { do: 'type', ref: 'e1', secret: 'SHOP', submit: true }, { chat: 3 })
   assert.deepEqual(asked, [['SHOP', 'https://shop.example.com/login?next=1', { chat: 3 }]])
   assert.deepEqual(calls.at(-1)[1].move, {
-    do: 'type', ref: 'e1', value: VALUE, secret: true, submit: true, origin: 'https://shop.example.com',
+    do: 'type', ref: 'e1', value: VALUE, secret: true, kind: 'env', submit: true, origin: 'https://shop.example.com',
   })
+  const login = make({ secret: async () => ({ value: VALUE, kind: 'login' }) })
+  assert.ok(!JSON.stringify(await login.act('a', { do: 'type', ref: 'e1', secret: 'SHOP' })).includes(VALUE))
+  assert.equal(calls.at(-1)[1].move.kind, 'login')
   assert.ok(!JSON.stringify(result).includes(VALUE), JSON.stringify(result))
 
   replies['/act'] = () => ({ error: `could not type ${VALUE} here` })

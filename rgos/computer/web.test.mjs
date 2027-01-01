@@ -62,7 +62,7 @@ test('long jumbles count as keys, ids and slugs do not', () => {
 })
 
 describe('in a real browser', { skip: missing }, () => {
-  let site, base, other, otherUrl, folder, web, uploads, otherHits
+  let site, base, third, thirdSite, other, otherUrl, folder, web, uploads, otherHits
   const html = (body, title = 'Test') => `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`
 
   const pages = {
@@ -99,6 +99,24 @@ describe('in a real browser', { skip: missing }, () => {
       <button style="width:20px;height:20px"></button>
       <a href="#" style="display:inline-block;width:10px;height:10px"></a>
       <input placeholder="Find" name="q"><input name="zip"><a href="/d">Words</a>`),
+    '/show': () => html(`<input aria-label="API key" type="text"><input id="p" type="password" aria-label="Password">
+      <button onclick="p.type = 'text'">Show password</button>`),
+    '/echo': () => html(`<input type="password" aria-label="Password" oninput="o.textContent = this.value; c.value = this.value">
+      <h2 id="o" style="font-size:40px"></h2><input aria-label="Copy of it" id="c">`),
+    '/mail': () => html(`<textarea aria-label="Message body"></textarea><div contenteditable="true" aria-label="Rich body">x</div>
+      <input aria-label="Search" type="search"><input aria-label="Hidden-ish" type="password" style="opacity:0">
+      <input aria-label="Plain" type="text"><input aria-label="Real" type="password">`),
+    '/frames': () => html(`<iframe src="THIRD/login" width="400" height="60"></iframe>
+      <iframe srcdoc="<input type=password aria-label='Srcdoc password'>" width="400" height="60"></iframe>
+      <iframe sandbox="allow-same-origin" src="/mail-one" width="400" height="60"></iframe>
+      <iframe src="THIRD/ad" width="400" height="60"></iframe>`),
+    '/mail-one': () => html(`<input type="password" aria-label="Boxed password">`),
+    '/product': () => html(`<h1>Product</h1><iframe src="/checkout/payment" width="400" height="80"></iframe>`),
+    '/checkout/payment': () => html(`<button>Continue</button>`),
+    '/aria': () => html(`<button aria-label="Continue">Pay $500 now</button>
+      <form><input aria-label="Note"><button role="option" aria-label="Next">Place order</button></form>
+      <input type="submit" value="Buy it" aria-label="Go">`),
+    '/big': () => html(`<a href="/endless">Get it</a>`),
     '/popup': () => html(`<a href="/inner" target="_blank">Open card form</a>`),
     '/cookie': () => html(`<p id="o"></p><script>o.textContent = 'seen ' + document.cookie;
       document.cookie = 'visit=yes; max-age=1000'; document.cookie = 'session=on'</script>`),
@@ -121,6 +139,15 @@ describe('in a real browser', { skip: missing }, () => {
     otherUrl = `http://127.0.0.1:${other.address().port}/`
     site = createServer((req, res) => {
       const url = new URL(req.url, 'http://x')
+      if (url.pathname === '/endless') {
+        res.writeHead(200, { 'Content-Disposition': 'attachment; filename="big.bin"' })
+        const chunk = Buffer.alloc(64 * 1024)
+        const pump = setInterval(() => res.write(chunk), 2)
+        return res.once('close', () => {
+          clearInterval(pump)
+          endlessStopped++
+        })
+      }
       if (url.pathname === '/report')
         return res.writeHead(200, { 'Content-Disposition': 'attachment; filename="report.csv"' }).end('a,b\n1,2\n')
       if (url.pathname === '/redirect') return res.writeHead(302, { Location: otherUrl + 'secret' }).end()
@@ -131,27 +158,40 @@ describe('in a real browser', { skip: missing }, () => {
       if (url.pathname === '/agent')
         return res.end(html(`<p>header ${req.headers['user-agent']}</p><p id="o"></p>
           <script>o.textContent = 'script ' + navigator.userAgent + ' webdriver ' + navigator.webdriver</script>`))
-      res.end(pages[url.pathname]?.(url) ?? html('nothing here'))
+      res.end((pages[url.pathname]?.(url) ?? html('nothing here')).replaceAll('THIRD', third))
     })
     site.listen(0, '127.0.0.1')
     await once(site, 'listening')
     base = `http://127.0.0.1:${site.address().port}`
+    // Another public site, as far as the browser can tell.
+    thirdSite = createServer((req, res) => res.setHeader('Content-Type', 'text/html').end(
+      req.url === '/ad'
+        ? html(`<script>location = 'data:text/html,<input type=password aria-label=Password>'</script>`)
+        : html(`<input type="password" aria-label="Their password">`)))
+    thirdSite.listen(0, '127.0.0.1')
+    await once(thirdSite, 'listening')
+    third = `http://127.0.0.1:${thirdSite.address().port}`
     folder = await mkdtemp(join(tmpdir(), 'wb-'))
     web = make()
   })
 
   after(async () => {
     await web?.close()
-    for (const server of [site, other, uploads]) server?.close()
+    for (const server of [site, thirdSite, other, uploads]) {
+      server?.closeAllConnections()
+      server?.close()
+    }
     await rm(folder, { recursive: true, force: true })
   })
 
   let profiles = 0
+  let endlessStopped = 0
   const make = (options) => {
     const dir = join(folder, 'p' + ++profiles)
     return createWeb({
       chromium, profile: join(dir, 'profile'), downloads: join(dir, 'downloads'),
-      gate: addressGate({ exempt: [new URL(base).host] }), actionMs: 2500, loadMs: 4000, ...options,
+      gate: addressGate({ exempt: [new URL(base).host, new URL(third).host] }),
+      plainHttp: [new URL(base).host, new URL(third).host], actionMs: 2500, loadMs: 4000, ...options,
     })
   }
 
@@ -229,7 +269,10 @@ describe('in a real browser', { skip: missing }, () => {
   test('says what a click or a key would press', async () => {
     const page = await web.open('ana', base + '/billing')
     const apply = await web.about('ana', { ref: refOf(page, 'Apply') })
-    assert.deepEqual(apply, { label: 'Apply', role: 'button', form: 'Confirm', url: base + '/billing', total: 'Order total: $99.00' })
+    assert.deepEqual(apply, {
+      label: 'Apply', role: 'button', tag: 'button', type: 'button', form: 'Confirm', url: base + '/billing',
+      total: 'Order total: $99.00',
+    })
     // Enter in the coupon box presses the form's button.
     const enter = await web.about('ana', { ref: refOf(page, 'Coupon'), key: 'Enter' })
     assert.equal(enter.label, 'Confirm')
@@ -389,6 +432,147 @@ describe('in a real browser', { skip: missing }, () => {
     await assert.rejects(own.open('ana', base + '/form'), /took too long/)
   })
 
+  const type = (bot, page, part, kind, value = PASSWORD, own = web, origin = base) =>
+    own.act(bot, { do: 'type', ref: refOf(page, part), value, secret: true, kind, origin })
+
+  // The picture, with what the browser was told to paint over.
+  async function pictured(own, bot) {
+    const png = Buffer.from((await own.shot(bot)).base64, 'base64')
+    assert.equal(png.subarray(1, 4).toString(), 'PNG')
+    return { png }
+  }
+  // How many pixels of a screenshot are the mask's black, judged by the browser itself.
+  async function black(png) {
+    const viewer = await chromium.launch({ chromiumSandbox: true })
+    try {
+      return await (await viewer.newPage()).evaluate(async (base64) => {
+        const image = new Image()
+        image.src = 'data:image/png;base64,' + base64
+        await image.decode()
+        const canvas = new OffscreenCanvas(image.width, image.height)
+        const draw = canvas.getContext('2d')
+        draw.drawImage(image, 0, 0)
+        const { data } = draw.getImageData(0, 0, image.width, image.height)
+        let count = 0
+        for (let i = 0; i < data.length; i += 4) if (!data[i] && !data[i + 1] && !data[i + 2]) count++
+        return count
+      }, png.toString('base64'))
+    } finally {
+      await viewer.close()
+    }
+  }
+
+  test('a typed value is painted over in a screenshot, whatever the page does with its box', async () => {
+    const value = 'zebra-' + 'battery'
+    let page = await web.open('sam', base + '/show')
+    const bare = await black((await pictured(web, 'sam')).png)
+    page = await type('sam', page, '"API key"', 'env', value)
+    const typedOnly = await black((await pictured(web, 'sam')).png)
+    assert.ok(typedOnly > bare + 2000, `the text box is covered: ${bare} ${typedOnly}`)
+    page = await type('sam', page, '"Password"', 'login', value)
+    page = await web.act('sam', { do: 'click', ref: refOf(page, 'Show password') })
+    assert.ok(!JSON.stringify(page).includes(value))
+    const shown = await black((await pictured(web, 'sam')).png)
+    // The password box was covered while it showed dots, and still is as plain text.
+    assert.equal(shown, typedOnly)
+    // The page is put back as it was.
+    assert.deepEqual((await web.look('sam')).items.map((i) => i.replace(/e\d+/, '')), page.items.map((i) => i.replace(/e\d+/, '')))
+
+    const echo = await web.open('sam', base + '/echo')
+    const before = await black((await pictured(web, 'sam')).png)
+    await type('sam', echo, '"Password"', 'login', value)
+    const after = await black((await pictured(web, 'sam')).png)
+    assert.ok(after > before + 15_000, `the heading and the copy are covered: ${before} ${after}`)
+  })
+
+  test('a login password goes into a password box only, a saved value into a text box at most', async () => {
+    const page = await web.open('sam', base + '/mail')
+    for (const part of ['Message body', 'Rich body', 'Search', '"Plain"', 'Hidden-ish'])
+      if (page.items.some((item) => item.includes(part)))
+        await assert.rejects(type('sam', page, part, 'login'), /can only go into a password box/, part)
+    for (const part of ['Message body', 'Rich body', 'Search'])
+      await assert.rejects(type('sam', page, part, 'env'), /can only go into a text box or a password box/, part)
+    assert.doesNotMatch((await web.look('sam')).items.join('\n'), /saved value/)
+    let now = await web.look('sam')
+    now = await type('sam', now, '"Plain"', 'env')
+    await type('sam', now, '"Real"', 'login')
+  })
+
+  test('no frame but the site\u2019s own gets a saved value', async () => {
+    await web.open('sam', base + '/frames')
+    await sleep(800)
+    const page = await web.look('sam')
+    // Its own address and origin, not the page around it.
+    assert.deepEqual(await web.where('sam', { ref: refOf(page, 'Their password') }), { url: third + '/login', origin: third })
+    await assert.rejects(type('sam', page, 'Their password', 'login'), /its own site/)
+    for (const part of ['Srcdoc password', 'Boxed password', 'textbox "Password"', 'password "Password"']) {
+      if (!page.items.some((item) => item.includes(part))) continue
+      await assert.rejects(web.where('sam', { ref: refOf(page, part) }), /its own site/, part)
+      await assert.rejects(type('sam', page, part, 'login'), /its own site/, part)
+    }
+    assert.ok(page.items.some((item) => item.includes('password "Password"')), 'the data: frame was there to try')
+    // Without https, and with no leave given for the test server, nothing is typed at all.
+    const strict = make({ plainHttp: [] })
+    try {
+      const mail = await strict.open('sam', base + '/mail')
+      await assert.rejects(strict.where('sam', { ref: refOf(mail, '"Real"') }), /secure \(https\)/)
+      await assert.rejects(type('sam', mail, '"Real"', 'login', PASSWORD, strict), /secure \(https\)/)
+    } finally {
+      await strict.close()
+    }
+  })
+
+  test('a password or typed value can never be saved as a key, or copied out', async () => {
+    const value = 'aB3dE5gH7jK9mN1pQ3rS5tU7vW9' + '!x'
+    let page = await web.open('sam', base + '/show')
+    await assert.rejects(web.key('sam', { ref: refOf(page, '"Password"') }), /cannot be saved/)
+    page = await type('sam', page, '"Password"', 'login', value)
+    await assert.rejects(web.key('sam', { ref: refOf(page, '"Password"') }), /cannot be saved/)
+    page = await web.act('sam', { do: 'click', ref: refOf(page, 'Show password') })
+    await assert.rejects(web.key('sam', { ref: refOf(page, '"Password"') }), /cannot be saved/)
+    page = await type('sam', page, '"API key"', 'env', value)
+    await assert.rejects(web.key('sam', { ref: refOf(page, '"API key"') }), /cannot be saved/)
+    const echo = await web.open('sam', base + '/echo')
+    const after = await type('sam', echo, '"Password"', 'login', value)
+    for (const part of ['Copy of it']) await assert.rejects(web.key('sam', { ref: refOf(after, part) }), /cannot be saved/)
+    for (const key of ['Control+c', 'Meta+v', 'Control+Shift+V', 'Shift+Insert'])
+      await assert.rejects(web.act('sam', { do: 'press', key }), /Copy and paste are off/)
+  })
+
+  test('about names the frame, the written words, the tag and the type', async () => {
+    const product = await web.open('sam', base + '/product')
+    const inside = await web.about('sam', { ref: refOf(product, 'Continue') })
+    assert.deepEqual(inside, {
+      label: 'Continue', role: 'button', tag: 'button', type: 'submit', form: '',
+      url: base + '/product', frame: base + '/checkout/payment', total: '',
+    })
+    const page = await web.open('sam', base + '/aria')
+    const pay = await web.about('sam', { ref: refOf(page, '"Continue"') })
+    assert.equal(pay.label, 'Continue')
+    assert.equal(pay.text, 'Pay $500 now')
+    assert.ok(!('frame' in pay))
+    const option = await web.about('sam', { ref: refOf(page, 'option "Next"') })
+    assert.deepEqual([option.role, option.tag, option.type, option.text], ['option', 'button', 'submit', 'Place order'])
+    const note = await web.about('sam', { ref: refOf(page, '"Note"'), key: 'Enter' })
+    assert.deepEqual([note.form, note.formText], ['Next', 'Place order'])
+    const input = await web.about('sam', { ref: refOf(page, '"Go"') })
+    assert.deepEqual([input.label, input.text, input.tag, input.type], ['Go', 'Buy it', 'input', 'submit'])
+  })
+
+  test('a download that passes the limit is stopped, not kept', async () => {
+    const own = make({ maxDownload: 1024 * 1024 })
+    try {
+      const page = await own.open('sam', base + '/big')
+      const began = Date.now()
+      await assert.rejects(own.act('sam', { do: 'download', ref: refOf(page, 'Get it') }), /over 1 MB/)
+      assert.ok(Date.now() - began < 20_000)
+      await sleep(300)
+      assert.equal(endlessStopped, 1, 'the server saw the connection close')
+    } finally {
+      await own.close()
+    }
+  })
+
   describe('through the socket, as the app does it', () => {
     let browser, disk, asked, saved
     before(async () => {
@@ -404,6 +588,7 @@ describe('in a real browser', { skip: missing }, () => {
         veil: (text) => text.replaceAll('me@example.com', '[EMAIL saved in Vault]'),
         secret: async (name, url, ctx) => {
           asked.push([name, url, ctx])
+          if (name === 'LOGIN') return { value: PASSWORD, kind: 'login' }
           if (name !== 'SITE_PASSWORD') throw Error(`No saved login named ${name}.`)
           return PASSWORD
         },
@@ -453,11 +638,18 @@ describe('in a real browser', { skip: missing }, () => {
         browser.act('fin', { do: 'type', ref: refOf(raw, 'Short'), secret: 'WRONG' }, {}),
         /No saved login named WRONG/,
       )
+      // The kind goes with the value.
+      const mail = await browser.open('fin', base + '/mail')
+      await assert.rejects(
+        browser.act('fin', { do: 'type', ref: refOf(mail, '"Plain"'), secret: 'LOGIN' }, {}),
+        /can only go into a password box/,
+      )
+
       // A box that cannot take it: the error does not repeat the value.
       const form = await browser.open('fin', base + '/popup')
       await assert.rejects(
         browser.act('fin', { do: 'type', ref: refOf(form, 'Open card'), secret: 'SITE_PASSWORD' }, {}),
-        (error) => !String(error.stack).includes(PASSWORD) && /could not be typed/.test(error.message),
+        (error) => !String(error.stack).includes(PASSWORD) && /text box or a password box/.test(error.message),
       )
     })
 

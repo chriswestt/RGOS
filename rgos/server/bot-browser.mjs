@@ -85,21 +85,22 @@ export function createBotBrowser({
 
   async function about(bot, { ref, key } = {}, signal) {
     const reply = await ask('/about', bot, { ref, key }, signal)
-    return {
-      label: veil(reply.label),
-      role: reply.role,
-      form: veil(reply.form),
-      url: veil(reply.url),
-      total: veil(reply.total),
-    }
+    // `text`, `formText`, `frame` and `type` are there only when they say something.
+    const out = { role: reply.role, tag: reply.tag, ...(reply.type && { type: reply.type }) }
+    for (const part of ['label', 'form', 'url', 'total']) out[part] = veil(reply[part])
+    for (const part of ['text', 'formText', 'frame']) if (reply[part]) out[part] = veil(reply[part])
+    return out
   }
 
   async function typeSecret(bot, move, ctx, signal) {
     if (!secret) throw plain('Saved values are off, so none can be typed.')
     const { url } = await ask('/where', bot, { ref: move.ref }, signal)
+    // `url` is the field's own frame. The answer is the value, or { value, kind: 'login' | 'env' }.
     let value
+    let kind
     try {
-      value = await secret(move.secret, url, ctx)
+      const found = await secret(move.secret, url, ctx)
+      ;({ value, kind = 'env' } = typeof found === 'string' ? { value: found } : (found ?? {}))
     } catch (error) {
       throw plain(String(error?.message))
     }
@@ -108,7 +109,7 @@ export function createBotBrowser({
       const reply = await ask(
         '/act',
         bot,
-        { move: { do: 'type', ref: move.ref, value, secret: true, submit: !!move.submit, origin: new URL(url).origin } },
+        { move: { do: 'type', ref: move.ref, value, secret: true, kind, submit: !!move.submit, origin: new URL(url).origin } },
         signal,
       )
       return page(reply, value)

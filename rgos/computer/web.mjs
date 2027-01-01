@@ -1,7 +1,7 @@
 // The bots' browser: one Chromium that stays signed in, served on a unix socket by its own unix
 // user. Bot commands run as another user, so they can neither read the profile nor connect here.
 // Node built-ins and a pinned playwright-core.
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { createServer } from 'node:http'
 import { BlockList, connect, createServer as createNetServer, isIP } from 'node:net'
@@ -22,6 +22,10 @@ const STALE = 'The page changed. Look again.'
 const NO_PAGE = 'No page is open. Open one first.'
 const REFUSED = 'That address is not allowed: only public web pages can be opened.'
 const CANCELLED = 'The request was cancelled.'
+const NOT_ITS_PAGE = 'A saved value can only be typed into a secure (https) page or frame of its own site, and this is not one.'
+const LOGIN_BOX = "A saved login's password can only go into a password box."
+const ENV_BOX = 'A saved value can only go into a text box or a password box.'
+const NOT_A_KEY = 'That box holds a password or a saved value, not a new key. It cannot be saved.'
 
 class Refuse extends Error {
   constructor(message, status = 400) {
@@ -361,18 +365,64 @@ function inPage(first, second) {
 
   if (options.mode === 'remember') return void (target[SECRET] = true)
 
-  if (options.mode === 'hide') {
-    target.dataset.rgosHidden = target.getAttribute('style') ?? '\u0000'
-    target.style.setProperty('filter', 'blur(9px)', 'important')
-    target.style.setProperty('-webkit-text-security', 'disc', 'important')
+  // Blurred, and marked so the screenshot also paints over it.
+  const blur = (el) => {
+    if (el.hasAttribute('data-rgos-hidden')) return 0
+    el.setAttribute('data-rgos-hidden', el.getAttribute('style') ?? '\u0000')
+    el.style?.setProperty('filter', 'blur(9px)', 'important')
+    el.style?.setProperty('-webkit-text-security', 'disc', 'important')
+    return 1
+  }
+  if (options.mode === 'hide') return void blur(target)
+
+  // Every element of this document, open shadow roots included.
+  const everything = (root, out = []) => {
+    for (const el of root.querySelectorAll('*')) {
+      out.push(el)
+      if (el.shadowRoot) everything(el.shadowRoot, out)
+    }
+    return out
+  }
+
+  if (options.mode === 'unhide') {
+    for (const el of everything(document)) {
+      const before = el.getAttribute('data-rgos-hidden')
+      if (before === null) continue
+      if (before === '\u0000') el.removeAttribute('style')
+      else el.setAttribute('style', before)
+      el.removeAttribute('data-rgos-hidden')
+    }
     return
   }
-  if (options.mode === 'unhide') {
-    const before = target.dataset.rgosHidden
-    if (before === '\u0000') target.removeAttribute('style')
-    else target.setAttribute('style', before)
-    delete target.dataset.rgosHidden
-    return
+
+  // Blurs every place that shows a typed value or is a secret box. Says how many were not yet.
+  if (options.mode === 'guard') {
+    const typed = options.typed.filter((value) => value.length >= 4).map(clean)
+    const has = (text) => {
+      const folded = String(text ?? '').replace(/\s+/g, ' ')
+      return typed.some((value) => folded.includes(value))
+    }
+    let fresh = 0
+    for (const el of everything(document)) {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
+        if (secretField(el) || has(el.value)) fresh += blur(el)
+      } else if (has(el.textContent) && !Array.from(el.children).some((child) => has(child.textContent))) fresh += blur(el)
+      if (el.shadowRoot && Array.from(el.shadowRoot.childNodes).some((node) => node.nodeType === 3 && has(node.data)))
+        fresh += blur(el)
+    }
+    return fresh
+  }
+
+  // Where this very box is, and whether it can take this kind of saved value.
+  if (options.mode === 'box') {
+    const kind = target.tagName === 'INPUT' ? target.type : ''
+    return {
+      url: target.ownerDocument.location.href,
+      origin: target.ownerDocument.defaultView.origin,
+      password: kind === 'password' && visible(target) && target.checkVisibility({ opacityProperty: true }),
+      input: kind === 'text' || kind === 'password',
+      typed: !!target[SECRET],
+    }
   }
 
   // 'about': what a click on this element, or this key, would press.
@@ -404,10 +454,21 @@ function inPage(first, second) {
   let total = ''
   for (let node = pressed ?? document.body; node && !total; node = parentOf(node)) total = totalIn(node)
 
+  // What is written on it, which a page may name differently.
+  const written = (node) => {
+    if (!node || ['TEXTAREA', 'SELECT'].includes(node.tagName)) return ''
+    if (node.tagName === 'INPUT') return isButtonInput(node) ? clean(node.value) : ''
+    return clean(node.innerText)
+  }
+
   return {
     label: pressed ? nameOf(pressed) : '',
+    text: written(pressed),
     role: pressed ? roleOf(pressed) : '',
+    tag: pressed ? pressed.tagName.toLowerCase() : '',
+    type: pressed && ['INPUT', 'BUTTON'].includes(pressed.tagName) ? pressed.type : '',
     form: submit ? nameOf(submit) : '',
+    formText: written(submit),
     total,
   }
 }
@@ -424,6 +485,8 @@ const MIME = {
 
 export function createWeb({
   chromium, profile, downloads, launch = {}, gate = addressGate(),
+  // `plainHttp` (host:port) may take a saved value without https, for the local test server only.
+  plainHttp = [], maxDownload = MAX_FILE,
   maxTabs = 4, idleMs = 30 * 60_000, actionMs = 10_000, loadMs = 30_000, callMs = 70_000, downloadMs = 120_000,
 } = {}) {
   const tabs = new Map() // bot id → its tab, kept after the tab closes so refs are never numbered twice
@@ -433,6 +496,7 @@ export function createWeb({
   let live // the context itself, once it has started
   let closing = Promise.resolve()
   let used = 0
+  let downloading = Promise.resolve() // one download at a time, so its size can be watched
 
   const isOpen = (tab) => tab.pages.length > 0 || tab.opening
   const current = (tab) => tab.pages.at(-1)
@@ -582,6 +646,7 @@ export function createWeb({
   function forget(tab) {
     clearTimeout(tab.idle)
     tab.pages = []
+    tab.secretFields = []
     tab.snapshot = null
     tab.refused = false
     tab.judging = []
@@ -654,7 +719,7 @@ export function createWeb({
     if (typeof bot !== 'string' || !bot || bot.length > 200) throw new Refuse('Say which bot this is.')
     let tab = tabs.get(bot)
     if (!tab)
-      tabs.set(bot, (tab = { pages: [], chain: Promise.resolve(), busy: 0, used: 0, counter: 0, notices: [], judging: [], loading: new Set() }))
+      tabs.set(bot, (tab = { pages: [], chain: Promise.resolve(), busy: 0, used: 0, counter: 0, notices: [], secretFields: [], judging: [], loading: new Set() }))
     tab.busy++
     clearTimeout(tab.idle)
     const result = tab.chain.then(async () => {
@@ -869,15 +934,28 @@ export function createWeb({
     })
   }
 
-  // The frame's own address, or the nearest one above it for a blank frame.
-  function frameUrl(frame) {
-    let at = frame
-    while (at && !/^https?:/i.test(at.url())) at = at.parentFrame()
-    return at?.url() ?? ''
+  // Where a box is, refused unless a saved value may be typed there: its own document, over
+  // https, with an address that is really its origin, and in no sandboxed frame.
+  async function ownPage(field, frame) {
+    for (let at = frame; at.parentFrame(); at = at.parentFrame())
+      if (await (await at.frameElement()).evaluate((node) => node.hasAttribute('sandbox')))
+        throw new Refuse(NOT_ITS_PAGE, 403)
+    const box = await field.evaluate(inPage, { mode: 'box' })
+    let url
+    try {
+      url = new URL(box.url)
+    } catch {}
+    const secure = url?.protocol === 'https:' || (url?.protocol === 'http:' && plainHttp.includes(url.host))
+    if (!secure || url.origin !== box.origin) throw new Refuse(NOT_ITS_PAGE, 403)
+    return { ...box, origin: url.origin }
   }
 
   function where(bot, { ref } = {}, signal) {
-    return call(bot, signal, async (tab) => ({ url: frameUrl((await element(tab, ref)).frame) }))
+    return call(bot, signal, async (tab) => {
+      const { element: field, frame } = await element(tab, ref)
+      const box = await ownPage(field, frame)
+      return { url: box.url, origin: box.origin }
+    })
   }
 
   function about(bot, { ref, key } = {}, signal) {
@@ -904,11 +982,20 @@ export function createWeb({
       if (!found.total && frame !== page.mainFrame())
         found.total = (await page.mainFrame().evaluate(inPage, { mode: 'about' })).total
       const say = (text) => clip(maskKeys(hide(text), () => '[a key]'), 200)
+      const label = say(found.label)
+      const form = say(found.form)
+      const text = say(found.text)
+      const formText = say(found.formText)
       return {
-        label: say(found.label),
+        label,
+        ...(text && text !== label && { text }),
         role: found.role,
-        form: say(found.form),
+        tag: found.tag,
+        ...(found.type && { type: found.type }),
+        form,
+        ...(formText && formText !== form && { formText }),
         url: address(page.url()),
+        ...(frame !== page.mainFrame() && { frame: address(frame.url()).slice(0, 500) }),
         total: say(found.total),
       }
     })
@@ -923,6 +1010,9 @@ export function createWeb({
     if (kind === 'press') {
       const key = String(move.key ?? '')
       stop()
+      // A shown password could otherwise be copied out of its box and pasted into a message.
+      if (/(^|\+)(control|meta|controlormeta)\+(.*\+)?(c|x|v|insert|key[cxv])$|(^|\+)shift\+(insert|delete)$/i.test(key))
+        throw new Refuse('Copy and paste are off in this browser. Type what you need.')
       try {
         await page.keyboard.press(key === ' ' ? 'Space' : key)
       } catch (error) {
@@ -940,8 +1030,12 @@ export function createWeb({
       const value = String(move.value ?? '')
       if (move.secret) {
         if (!value) throw new Refuse('That saved value is empty.')
-        const url = frameUrl(frame)
-        if (!move.origin || !url || new URL(url).origin !== move.origin) throw new Refuse(STALE, 409)
+        // Looked at again now, on the very box about to be typed into.
+        const box = await ownPage(target, frame)
+        if (box.origin !== move.origin) throw new Refuse(NOT_ITS_PAGE, 403)
+        if (move.kind === 'login' && !box.password) throw new Refuse(LOGIN_BOX, 403)
+        if (move.kind !== 'login' && !box.input) throw new Refuse(ENV_BOX, 403)
+        tab.secretFields.push(target)
         if (typed.size >= 200) typed.delete(typed.values().next().value)
         typed.add(value)
         await target.evaluate(inPage, { mode: 'remember' })
@@ -991,10 +1085,29 @@ export function createWeb({
     throw new Refuse('That could not be clicked. It may be disabled or covered by something. Look again.')
   }
 
-  async function download(tab, target) {
+  function download(tab, target) {
+    const result = downloading.then(() => fetchFile(tab, target))
+    downloading = result.catch(() => {})
+    return result
+  }
+
+  // Playwright tells nothing of progress, so the folder it writes into is watched.
+  function tooBig() {
+    return readdirSync(downloads).some((name) => {
+      try {
+        return statSync(join(downloads, name)).size > maxDownload
+      } catch {
+        return false // Gone between the listing and the look.
+      }
+    })
+  }
+
+  async function fetchFile(tab, target) {
     const { promise, resolve } = Promise.withResolvers()
     tab.wantsDownload = resolve
+    const limit = `That download is over ${Math.round(maxDownload / MB)} MB.`
     let timer
+    let watch
     try {
       await target.click().catch(unclickable)
       const file = await Promise.race([
@@ -1002,17 +1115,24 @@ export function createWeb({
         new Promise((done) => (timer = setTimeout(done, loadMs))),
       ])
       if (!file) throw new Refuse('Clicking that did not download a file. Look again.')
-      const path = await file.path().catch(() => {
-        throw new Refuse('The download failed. Try again.')
-      })
+      let over = false
+      watch = setInterval(() => {
+        if (over || !tooBig()) return
+        over = true
+        file.cancel().catch(() => {})
+      }, 50)
       try {
-        if (statSync(path).size > MAX_FILE) throw new Refuse('That download is over 25 MB.')
+        const path = await file.path().catch(() => {
+          throw new Refuse(over ? limit : 'The download failed. Try again.')
+        })
+        if (over || statSync(path).size > maxDownload) throw new Refuse(limit)
         return { name: file.suggestedFilename(), base64: readFileSync(path).toString('base64') }
       } finally {
         await file.delete().catch(() => {})
       }
     } finally {
       clearTimeout(timer)
+      clearInterval(watch)
       tab.wantsDownload = undefined
     }
   }
@@ -1028,17 +1148,42 @@ export function createWeb({
     })
   }
 
-  // A picture is read by the model, so keys and typed values are blurred while it is taken.
+  // Run in every frame. A frame that cannot be checked stops the picture.
+  async function everyFrame(page, options) {
+    let total = 0
+    for (const frame of page.frames())
+      try {
+        total += (await frame.evaluate(inPage, options)) ?? 0
+      } catch (error) {
+        if (!frame.isDetached()) throw error
+      }
+    return total
+  }
+
+  // A picture is read by the model. Keys, secret boxes, every box a value was typed into and
+  // every place that shows such a value are blurred and painted over while it is taken.
   function shot(bot, signal) {
     return call(bot, signal, async (tab) => {
       await refusedCheck(tab)
       const { rows, page } = await read(tab)
-      const secret = rows.filter((row) => row.holds && (findKeys(row.holds).length || hide(row.holds) !== row.holds))
+      const keys = rows.filter((row) => row.holds && findKeys(row.holds).length).map((row) => row.element)
       try {
-        for (const row of secret) await row.element.evaluate(inPage, { mode: 'hide' })
-        return { base64: (await page.screenshot({ type: 'png' })).toString('base64') }
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const guard = { mode: 'guard', typed: [...typed] }
+          await everyFrame(page, guard)
+          // A box that is gone with its page has nothing left to hide.
+          for (const field of [...tab.secretFields, ...keys]) await field.evaluate(inPage, { mode: 'hide' }).catch(() => {})
+          const png = await page.screenshot({
+            type: 'png',
+            mask: page.frames().map((frame) => frame.locator('[data-rgos-hidden]')),
+            maskColor: '#000000',
+          })
+          // Something that appeared while it was taken means another one.
+          if (!(await everyFrame(page, guard))) return { base64: png.toString('base64') }
+        }
+        throw new Refuse('The page keeps showing new things, so no picture was taken. Try again.')
       } finally {
-        for (const row of secret) await row.element.evaluate(inPage, { mode: 'unhide' }).catch(() => {})
+        await everyFrame(page, { mode: 'unhide' }).catch(() => {})
       }
     })
   }
@@ -1047,11 +1192,20 @@ export function createWeb({
   function key(bot, { ref } = {}, signal) {
     return call(bot, signal, async (tab) => {
       const entry = await element(tab, ref)
+      // A password, or a box a saved value went into, must not become a key any command can read.
+      const box = await entry.element.evaluate(inPage, { mode: 'box' })
+      let used = box.typed || (await entry.element.evaluate((el) => el.tagName === 'INPUT' && el.type === 'password'))
+      for (const field of tab.secretFields)
+        used ||= await entry.element.evaluate((el, other) => el === other, field).catch(() => false)
+      if (used) throw new Refuse(NOT_A_KEY, 403)
       const { field, text } = await entry.element.evaluate(inPage, { mode: 'read' })
       const keys = findKeys(text)
-      if (keys.length === 1) return { value: text.slice(...keys[0]) }
-      if (!keys.length && text && (field || !/\s/.test(text))) return { value: text }
-      throw new Refuse('That has no single key on it. Look again and name the one that shows the key.')
+      const found = keys.length === 1 ? text.slice(...keys[0]) : !keys.length && (field || !/\s/.test(text)) ? text : ''
+      if (!found) throw new Refuse('That has no single key on it. Look again and name the one that shows the key.')
+      // Nor may a page that repeats one, whole or in part.
+      for (const value of typed)
+        if (text.includes(value) || (found.length >= 6 && value.includes(found))) throw new Refuse(NOT_A_KEY, 403)
+      return { value: found }
     })
   }
 
