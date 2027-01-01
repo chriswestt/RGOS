@@ -74,7 +74,6 @@ try {
   await expect(page.locator('.alert-link')).toHaveCount(0)
 
   // An open editor must retain its changes. The owner chooses when to switch.
-  await button('New conversation').click()
   await button('New bot').click()
   const name = page.getByLabel('Bot name')
   await name.fill('Still editing')
