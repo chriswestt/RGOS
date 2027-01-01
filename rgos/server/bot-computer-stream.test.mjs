@@ -292,37 +292,47 @@ test('a computer without streams says plainly that a big file waits for its upda
   assert.ok(!calls.includes('/put'))
 })
 
-test('the computer’s sizes are the app’s', async () => {
+test('the computer’s file size limit is the app’s', async () => {
   const text = await readFile(new URL('../computer/server.mjs', import.meta.url), 'utf8')
   assert.match(text, /const FILE_MAX = 4 \* 1024 \* MB\n/)
-  assert.match(text, /const BIG_FILE = 100 \* MB\n/)
-  assert.deepEqual([FILE_MAX, BIG_FILE], [4 * 1024 * MIB, 100 * MIB])
+  assert.equal(FILE_MAX, 4 * 1024 * MIB)
 })
 
-test('big inbox copies a week old are cleared, and nothing else', async (t) => {
-  const { server, workspace, base } = await setup(t)
-  const now = Date.now()
-  const day = 24 * 60 * 60 * 1000
-  const make = async (path, size, age) => {
-    await mkdir(join(workspace, path, '..'), { recursive: true })
-    await writeFile(join(workspace, path), '')
-    await truncate(join(workspace, path), size)
-    await utimes(join(workspace, path), new Date(now - age), new Date(now - age))
-  }
-  await make('inbox/c/m/old-big', BIG_FILE + 1, 8 * day)
-  await make('inbox/c/m/new-big', BIG_FILE + 1, 6 * day)
-  await make('inbox/c/m/old-small', BIG_FILE, 30 * day)
-  await make('inbox/c/m/.rgos-x.part', 5, 2 * day)
-  await make('agents/eva/old-big', BIG_FILE + 1, 30 * day)
-  // A link out of the inbox is not followed.
-  const outside = join(base, 'o')
-  await mkdir(join(outside, 'm'), { recursive: true })
-  await writeFile(join(outside, 'm', 'kept'), '')
-  await truncate(join(outside, 'm', 'kept'), BIG_FILE + 1)
-  await utimes(join(outside, 'm', 'kept'), new Date(now - 30 * day), new Date(now - 30 * day))
-  await symlink(outside, join(workspace, 'inbox/link'))
-  assert.equal(await server.sweepInbox(now), 2)
-  assert.deepEqual((await names(join(workspace, 'inbox/c/m'))).sort(), ['new-big', 'old-small'])
-  assert.ok(existsSync(join(workspace, 'agents/eva/old-big')))
-  assert.ok(existsSync(join(outside, 'm', 'kept')))
+const day = 24 * 60 * 60 * 1000
+async function aged(workspace, path, size, age) {
+  await mkdir(join(workspace, path, '..'), { recursive: true })
+  await writeFile(join(workspace, path), '')
+  await truncate(join(workspace, path), size)
+  const when = new Date(Date.now() - age)
+  await utimes(join(workspace, path), when, when)
+}
+
+test('the computer removes nothing on its own but its own old half files', async (t) => {
+  const { server, workspace } = await setup(t)
+  // An unzipped file keeps its old date.
+  await aged(workspace, 'inbox/c1/m1/from-zip.mov', BIG_FILE + 1, 2000 * day)
+  await aged(workspace, 'inbox/c1/m1/mine.part', 5, 30 * day)
+  await aged(workspace, 'inbox/c1/m1/.rgos-' + '12345678-1234-1234-1234-123456789012' + '.part', 5, 2 * day)
+  assert.equal(await server.sweepParts(), 1)
+  assert.deepEqual((await names(join(workspace, 'inbox/c1/m1'))).sort(), ['from-zip.mov', 'mine.part'])
+})
+
+test('clear removes only the named inbox file, and only at the size put there', async (t) => {
+  const { computer, workspace, base } = await setup(t)
+  await aged(workspace, 'inbox/c/m/a', 10, 0)
+  await aged(workspace, 'inbox/c/m/b', 10, 0)
+  await aged(workspace, 'agents/eva/a', 10, 0)
+  await writeFile(join(base, 'outside'), 'keep')
+  await symlink(join(base, 'outside'), join(workspace, 'inbox/c/m/link'))
+  await symlink(join(workspace, 'agents'), join(workspace, 'inbox/c/out'))
+  for (const path of ['agents/eva/a', 'inbox/c/m/../../../agents/eva/a', 'inbox/c/out/eva/a', '../outside'])
+    await assert.rejects(computer.clear(path), /Only a copy in the inbox/, path)
+  assert.deepEqual(await computer.clear('inbox/c/m/link'), { removed: false })
+  assert.deepEqual(await computer.clear('inbox/c/m/a', { size: 11 }), { removed: false })
+  assert.deepEqual(await computer.clear('inbox/c/m/a', { size: 10 }), { removed: true })
+  assert.deepEqual(await computer.clear('inbox/c/m/a'), { removed: false, gone: true })
+  assert.deepEqual(await computer.clear('inbox/c/none/a'), { removed: false, gone: true })
+  assert.deepEqual((await names(join(workspace, 'inbox/c/m'))).sort(), ['b', 'link'])
+  assert.ok(existsSync(join(workspace, 'agents/eva/a')))
+  assert.equal(await readFile(join(base, 'outside'), 'utf8'), 'keep')
 })

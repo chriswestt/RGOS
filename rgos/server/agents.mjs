@@ -1,7 +1,7 @@
 // A bot's turn with tools. The model's CLI calls the toolbox through a
 // per-turn bridge. This module builds what one turn needs, records what the
 // bot did for the owner to see, and holds the few things that wait for a tap.
-import { MESSAGE_MAX, MIB } from './attachment-size.mjs'
+import { BIG_FILE, MESSAGE_MAX, MIB } from './attachment-size.mjs'
 import { handedTo } from './handover.mjs'
 import { deletes, switchesOn, when } from './bot-orders.mjs'
 import { reads, spends } from './app-spend.mjs'
@@ -1153,6 +1153,53 @@ export function createAgents({
     Promise.race([work, new Promise((done) => setTimeout(done, ms).unref?.())])
   // Two minutes for any file, and more for a big one as if the disk wrote 5 MB a second.
   const copyTime = (size) => 120000 + Math.ceil((size || 0) / (5 * MIB)) * 1000
+
+  // The app's record of what it put in the inbox: `inbox:<id>` is the path, and
+  // `inboxput:<id>` its size and when. Only these are ever removed from there.
+  const drop = (id) => write('DELETE FROM agent_settings WHERE name IN (?,?)', 'inbox:' + id, 'inboxput:' + id)
+  // Takes one copy off the computer. False when it could not be asked now.
+  async function unput(id, size) {
+    await soon(copying.get(id), 120000)
+    const path = one('SELECT value FROM agent_settings WHERE name=?', 'inbox:' + id)?.value
+    if (!path?.startsWith('/workspace/inbox/') || path.split('/').includes('..')) return drop(id)
+    let reply
+    try {
+      reply = await computer.clear(path, { size }, AbortSignal.timeout(10000))
+    } catch (error) {
+      // A refusal will not change. Anything else is tried again by the sweep.
+      if (error?.status >= 400 && error.status < 500 && error.status !== 404) return drop(id)
+      return false
+    }
+    if (isClosed()) return
+    if (reply.removed || reply.gone) drop(id)
+    // A bot has changed it since, so it is the bot's file now.
+    else write('DELETE FROM agent_settings WHERE name=?', 'inboxput:' + id)
+  }
+  // The owner deleted the file in the app: the bots' copy goes too.
+  async function forget(attachmentId) {
+    const key = 'inbox:' + attachmentId
+    if (!computer?.clear || !one('SELECT 1 FROM agent_settings WHERE name=?', key)) return
+    // Kept as gone until the computer has done it.
+    write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', 'inboxput:' + attachmentId, JSON.stringify({ gone: true }))
+    await unput(attachmentId).catch(() => {})
+  }
+  // Big copies a week old are cleared so the computer's disk does not fill. The
+  // copy-in brings one back when a bot needs it again.
+  async function sweepCopies(now = Date.now()) {
+    if (!computer?.clear || isClosed()) return
+    for (const { name, value } of many("SELECT name,value FROM agent_settings WHERE name LIKE 'inboxput:%'")) {
+      const id = name.slice('inboxput:'.length)
+      const { size, at, gone } = parsed(value, {})
+      if (copying.has(id) || !(gone || (size > BIG_FILE && now - at > 7 * 24 * 60 * 60 * 1000))) continue
+      // One failure means the computer is away; the rest wait too.
+      if ((await unput(id, gone ? undefined : size)) === false) return
+      if (isClosed()) return
+    }
+  }
+  const sweep = () => void sweepCopies().catch(() => console.warn('Could not clear old copies on the bots’ computer.'))
+  const sweeps = computer?.clear
+    ? [setTimeout(sweep, 5 * 60000), setInterval(sweep, 6 * 60 * 60000)].map((timer) => timer.unref())
+    : []
   // The rules the owner gave this bot, kept in its own memory file.
   const rules = new Map()
   const playbooks = new Map()
@@ -1447,6 +1494,11 @@ export function createAgents({
               const put = (async () => {
                 await computer.put({ path, size: source.size, source: () => source.stream() }, AbortSignal.any([signal, late]))
                 write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', key, path)
+                write(
+                  'INSERT OR REPLACE INTO agent_settings VALUES (?,?)',
+                  'inboxput:' + file.id,
+                  JSON.stringify({ size: source.size, at: Date.now() }),
+                )
               })()
               copying.set(file.id, put.catch(() => {}))
               try {
@@ -1616,8 +1668,11 @@ export function createAgents({
       }
     },
     close() {
+      sweeps.forEach(clearTimeout)
       for (const end of [...open]) void end()
     },
+    forget,
+    sweepCopies,
     // A card belongs to one try at a reply. Any new try starts without it.
     reset(messageId) {
       write("DELETE FROM agent_approvals WHERE messageId=? AND status='ready'", messageId)

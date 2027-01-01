@@ -18,12 +18,10 @@ const MAX_FILE = 100 * MB
 // Streamed files. This file is installed on its own, so the sizes are written out
 // here; a test holds them to server/attachment-size.mjs.
 const FILE_MAX = 4 * 1024 * MB
-const BIG_FILE = 100 * MB
 // What an arriving file must leave free on the workspace disk.
 const FREE_MIN = 3 * 1024 * MB
-// A big copy in the inbox is cleared after a week. The app copies it again when a bot needs it.
 const DAY = 24 * 60 * 60 * 1000
-const INBOX_KEEP = 7 * DAY
+const PART_NAME = /^\.rgos-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.part$/
 const HEAD = 20_000
 const TAIL = 40_000
 const TOOLS = ['rg', 'ffmpeg', 'python3', 'node', 'git', 'jq']
@@ -522,9 +520,32 @@ export function createComputer({
     }
   }
 
-  // Clears big inbox copies a week old, and half files left by a service that
-  // was stopped mid-way. Links are never followed.
-  async function sweepInbox(now = Date.now()) {
+  // Removes one copy the app put in the inbox, when the app asks: never anything
+  // else, and not one whose size is no longer what the app put there.
+  async function clear(body) {
+    const size = integer(body.size, undefined, 0, Number.MAX_SAFE_INTEGER, 'size')
+    const { path: input } = body
+    if (typeof input !== 'string' || !input || input.includes('\0')) throw new Refuse('Give a valid path.')
+    const root = await realpath(workspace)
+    const asked = resolve(root, input)
+    // The folder is followed to where it really is; the file itself never is.
+    const folder = await realpath(dirname(asked)).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!folder) return { removed: false, gone: true }
+    const path = join(folder, basename(asked))
+    if (!within(join(root, 'inbox'), folder)) throw new Refuse('Only a copy in the inbox can be cleared.')
+    const info = await lstat(path).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!info) return { removed: false, gone: true }
+    if (!info.isFile() || (size !== undefined && info.size !== size)) return { removed: false }
+    await rm(path, { force: true })
+    return { removed: true }
+  }
+
+  // Half files left by a service that was stopped mid-way. Only its own names.
+  async function sweepParts(now = Date.now()) {
     const inbox = join(await realpath(workspace), 'inbox')
     if (!(await lstat(inbox).catch(() => {}))?.isDirectory()) return 0
     const inside = (folder) => readdir(folder, { withFileTypes: true }).catch(() => [])
@@ -536,13 +557,10 @@ export function createComputer({
         if (!message.isDirectory()) continue
         const folder = join(inbox, chat.name, message.name)
         for (const entry of await inside(folder)) {
-          if (!entry.isFile()) continue
+          if (!entry.isFile() || !PART_NAME.test(entry.name)) continue
           const full = join(folder, entry.name)
           const info = await lstat(full).catch(() => {})
-          if (!info?.isFile()) continue
-          const age = now - info.mtimeMs
-          const half = /^\.rgos-.*\.part$/.test(entry.name)
-          if ((age > INBOX_KEEP && info.size > BIG_FILE) || (half && age > DAY)) {
+          if (info?.isFile() && now - info.mtimeMs > DAY) {
             await rm(full, { force: true })
             removed++
           }
@@ -672,7 +690,7 @@ export function createComputer({
     return { ok: true, workspace, tools: Object.fromEntries(TOOLS.map((tool) => [tool, found.has(`found:${tool}`)])) }
   }
 
-  const routes = { '/run': run, '/read': read, '/write': write, '/put': put, '/take': take, '/list': list, '/search': search, '/health': health, '/streams': () => ({ streams: true }) }
+  const routes = { '/run': run, '/read': read, '/write': write, '/put': put, '/take': take, '/list': list, '/search': search, '/health': health, '/streams': () => ({ streams: true }), '/clear': clear }
 
   async function parse(req) {
     const chunks = []
@@ -744,14 +762,14 @@ export function createComputer({
   server.on('checkContinue', (req, res) => handle(req, res, true))
   // A 4 GB file on a slow disk takes longer than the five minutes Node allows a request.
   server.requestTimeout = 0
-  const sweep = () => sweepInbox().catch((error) => console.error('Inbox cleanup failed.', error.code || error.name))
+  const sweep = () => sweepParts().catch((error) => console.error('Inbox cleanup failed.', error.code || error.name))
   let sweeping
   server.once('listening', () => {
     sweep()
     sweeping = setInterval(sweep, DAY / 4).unref()
   })
   server.once('close', () => clearInterval(sweeping))
-  server.sweepInbox = sweepInbox
+  server.sweepParts = sweepParts
   // Detached children survive this process unless they are killed on the way out.
   server.killAll = () => running.forEach(killGroup)
   return server

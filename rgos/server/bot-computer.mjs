@@ -428,6 +428,10 @@ export function createBotComputer({ socketPath, vault, request, streams }) {
     return { data: Buffer.concat(got) }
   }
 
+  // Removes a copy put in the inbox. With a size, only if the file still has it.
+  // A computer from before this cannot, and says so with a 404.
+  const clear = (path, { size } = {}, signal) => send('/clear', { path, ...(size !== undefined && { size }) }, signal)
+
   // Whether a file put there earlier is still there.
   async function has(path, signal) {
     let reply
@@ -450,6 +454,7 @@ export function createBotComputer({ socketPath, vault, request, streams }) {
     take,
     open,
     has,
+    clear,
     list: (input, signal) => clean(send('/list', input, signal)),
     search: (input, signal) => clean(send('/search', input, signal)),
     slug,

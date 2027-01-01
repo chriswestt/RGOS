@@ -63,7 +63,7 @@ async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: 
   const directory = mkdtempSync(join(tmpdir(), 'rgos-voice-'))
   const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
   const disk = new Map()
-  const f = { disk, puts: [], heard: [], calls: [], play: async () => 'Okay' }
+  const f = { disk, attachments, puts: [], sizes: [], heard: [], calls: [], play: async () => 'Okay' }
   const computer = {
     slug: (name) => name.toLowerCase(),
     health: async () => ({ ok: true }),
@@ -72,10 +72,13 @@ async function team(t, { hear, orders = ['claude', 'chatgpt'], vault, computer: 
     write: async () => ({ bytes: 1 }),
     list: async () => ({ entries: [] }),
     search: async () => ({ matches: [] }),
-    async put({ path, data }) {
+    async put({ path, size, source }) {
+      const got = []
+      for await (const chunk of source()) got.push(chunk)
       f.puts.push(path)
-      disk.set(path, data)
-      return { bytes: data.length }
+      f.sizes.push(size)
+      disk.set(path, Buffer.concat(got))
+      return { bytes: size }
     },
   }
   f.runtime = createRuntime({
@@ -393,4 +396,21 @@ test('“remember …” said in a voice note reaches connected memory', async (
   const { runId } = await app.action({ type: 'send', threadId, text: '', attachmentIds: [id], requestId: randomUUID() })
   for (let i = 0; i < 300 && app.taskDetails(runId).status === 'working'; i++) await settle()
   assert.deepEqual(commits, ['Remember, the launch is friday'])
+})
+
+test('a 150 MB recording reaches the computer as a stream and is left for transcribe', async (t) => {
+  const size = 150 * 1024 ** 2
+  const f = await team(t, { hear: () => ({ ok: true, text: 'the first ten minutes', duration: 3600, language: 'en', next: 600 }) })
+  const id = await f.file('all hands.mp3', 'ID3|x', 'audio/mpeg')
+  // As big as it says, without holding that much in the test.
+  f.attachments.open = async () => ({ id, size, stream: () => Readable.from([Buffer.from('ID3|x')]) })
+  f.attachments.read = async () => assert.fail('read whole')
+  const db = f.attachments.list
+  f.attachments.list = (messageId) => db(messageId).map((file) => ({ ...file, size }))
+  await f.ask('whats in this', { attachmentIds: [id] })
+  assert.equal(f.puts.length, 1)
+  assert.deepEqual(f.sizes, [size])
+  assert.equal(String(f.disk.get(f.puts[0])), 'ID3|x')
+  assert.match(f.calls[0].prompt, /all hands\.mp3 is longer than 10 minutes and was not transcribed automatically\. The file is on your computer: transcribe will hear it\./)
+  assert.ok(f.calls[0].prompt.includes(JSON.stringify(f.puts)))
 })

@@ -1929,6 +1929,8 @@ async function filing(t, { put, ...options } = {}) {
   const attachments = createAttachments({ directory, storage: { status: () => ({ freeBytes: 10 * 1024 ** 3 }) } })
   const disk = new Map()
   const puts = []
+  const cleared = []
+  let agents
   const machine = {
     ...computer(),
     async put({ path, size, source }, signal) {
@@ -1941,6 +1943,14 @@ async function filing(t, { put, ...options } = {}) {
     },
     async has(path) {
       return disk.has(path)
+    },
+    async clear(path, { size } = {}) {
+      if (f.away) throw Error('The computer could not be reached.')
+      cleared.push(path)
+      if (!disk.has(path)) return { removed: false, gone: true }
+      if (size !== undefined && (disk.get(path).size ?? disk.get(path).length) !== size) return { removed: false }
+      disk.delete(path)
+      return { removed: true }
     },
     async open({ path, max }) {
       const { data } = await this.take({ path, max })
@@ -1964,7 +1974,12 @@ async function filing(t, { put, ...options } = {}) {
     assert.equal(Buffer.concat(got).length, size)
     return attachments.add(messageId, name, Buffer.concat(got))
   }
-  const f = await team(t, { attachments, botComputer: machine, ...options })
+  const f = await team(t, {
+    attachments,
+    botComputer: machine,
+    makeAgents: (deps) => (agents = createAgents(deps)),
+    ...options,
+  })
   // After the runtime has closed.
   t.after(() => {
     attachments.close()
@@ -1977,7 +1992,7 @@ async function filing(t, { put, ...options } = {}) {
     request.complete = true
     return (await attachments.upload(request, () => true)).id
   }
-  return Object.assign(f, { attachments, disk, puts })
+  return Object.assign(f, { attachments, disk, puts, cleared, agents })
 }
 const inboxPath = /\/workspace\/inbox\/[^"]+/g
 
@@ -2093,6 +2108,65 @@ test('a small file keeps two minutes, and one turn takes more than 20 files', as
   assert.equal(f.puts.length, 30)
   assert.ok(waits.includes(121000))
   assert.ok(!f.calls.at(-1).prompt.includes('too much for one turn'))
+})
+
+const kept = async (f, name, size) => {
+  const id = await f.attach(name)
+  if (size) {
+    const open = f.attachments.open
+    f.attachments.open = async (other) =>
+      other === id ? { id, size, stream: () => Readable.from([Buffer.from('x')]) } : open(other)
+  }
+  return id
+}
+
+test('a big copy the app put is cleared after a week, and only that', async (t) => {
+  const f = await filing(t)
+  f.play = async () => 'Looked.'
+  const big = await kept(f, 'big.mp4', 101 * 1024 ** 2)
+  await f.ask('cut this', { attachmentIds: [big, await f.attach('small.txt')] })
+  const [first, small] = f.puts
+  f.disk.set(first, { length: 101 * 1024 ** 2 })
+  // What the bot made beside it is nobody's to clear.
+  const made = first.replace('big.mp4', 'final cut.mp4')
+  f.disk.set(made, { length: 500 * 1024 ** 2 })
+  const day = 24 * 60 * 60 * 1000
+  await f.agents.sweepCopies(Date.now() + 6 * day)
+  assert.deepEqual(f.cleared, [])
+  f.away = true
+  await f.agents.sweepCopies(Date.now() + 8 * day)
+  f.away = false
+  assert.ok(f.disk.has(first))
+  await f.agents.sweepCopies(Date.now() + 8 * day)
+  assert.deepEqual(f.cleared, [first])
+  assert.deepEqual([...f.disk.keys()].sort(), [made, small].sort())
+  // Needed again, it comes back.
+  await f.ask('do it again')
+  assert.equal(f.puts.at(-1), first)
+})
+
+test('a file he deletes leaves the bots’ computer too', async (t) => {
+  const f = await filing(t)
+  f.play = async () => 'Looked.'
+  const id = await f.attach('private.pdf')
+  const other = await f.attach('other.pdf')
+  await f.ask('read these', { attachmentIds: [id, other] })
+  const [path, second] = f.puts
+  const { messageId } = f.attachments.remove?.(id) ?? {}
+  f.runtime.fileRemoved(messageId, id)
+  await new Promise((done) => setTimeout(done, 20))
+  assert.deepEqual(f.cleared, [path])
+  assert.deepEqual([...f.disk.keys()], [second])
+  // The computer away: done later by the sweep.
+  f.away = true
+  await f.agents.forget(other)
+  f.away = false
+  await f.agents.sweepCopies()
+  assert.equal(f.disk.size, 0)
+  // Nothing is asked for a file that was never copied, and one twice over is nothing.
+  await f.agents.forget(other)
+  await f.agents.forget('nope')
+  assert.equal(f.cleared.length, 2)
 })
 
 test('files sent with no words start a turn that opens them', async (t) => {

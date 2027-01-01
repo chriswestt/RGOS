@@ -2045,7 +2045,9 @@ export function createRuntime({
       return () => !closed && allowed() && version === studioRevocations.get(botId)
     },
     // Every open screen shows a deleted file as deleted at once.
-    fileRemoved(messageId) {
+    fileRemoved(messageId, attachmentId) {
+      // The bots' copy goes with it.
+      if (attachmentId) void agents.forget?.(attachmentId)
       const row = one('SELECT runId,threadId FROM messages WHERE id=?', messageId)
       if (row) notify({ type: 'message', runId: row.runId, threadId: row.threadId })
     },

@@ -1,12 +1,13 @@
 // A voice note the owner sends works like a typed message. Audio on his message
 // is transcribed before the model runs, and the transcript is kept, so a file is
 // heard once whoever reads it.
+import { MESSAGE_MAX, MIB } from './attachment-size.mjs'
 import { hasSecret } from './secret-text.mjs'
 
 const MAX_FILES = 5
 const MAX_SECONDS = 600
 // The same ceiling as the copy to the computer for one turn.
-const MAX_BYTES = 100 * 1024 ** 2
+const MAX_BYTES = MESSAGE_MAX
 const WAIT = 15 * 60000
 // A failure is often the computer being away for a moment, so it is tried again later.
 const RETRY = 60000
@@ -94,16 +95,22 @@ export function createVoice({ db, transcribe, computer, attachments, veil = (tex
   async function copy(file, message, signal) {
     const key = 'inbox:' + file.id
     const had = db.prepare('SELECT value FROM agent_settings WHERE name=?').get(key)?.value
-    if (had) return had
+    // It may have been cleared off the computer since.
+    if (had && (!computer.has || (await computer.has(had, signal).catch(() => false)))) return had
+    signal.throwIfAborted()
+    const source = await attachments.open(file.id)
     const same = filesOf(db, message.id).filter((other) => other.name === file.name)
     const twin = same.findIndex((other) => other.id === file.id)
     const name = secretLike(file.name) ? 'file-' + file.id.slice(0, 8) : file.name
     const path = `/workspace/inbox/${message.threadId}/${message.id}/${twin ? twin + 1 + '-' : ''}${name}`
+    // Two minutes, and more for a big one, as the turn's own copy allows.
     await computer.put(
-      { path, data: await attachments.read(file.id) },
-      AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+      { path, size: source.size, source: () => source.stream() },
+      AbortSignal.any([signal, AbortSignal.timeout(120000 + Math.ceil(source.size / (5 * MIB)) * 1000)]),
     )
-    db.prepare('INSERT OR REPLACE INTO agent_settings VALUES (?,?)').run(key, path)
+    const record = db.prepare('INSERT OR REPLACE INTO agent_settings VALUES (?,?)')
+    record.run(key, path)
+    record.run('inboxput:' + file.id, JSON.stringify({ size: source.size, at: now() }))
     return path
   }
 
