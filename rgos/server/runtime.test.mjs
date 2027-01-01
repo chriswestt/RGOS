@@ -1338,13 +1338,13 @@ test('“dont send it” holds the send from behind a message that cannot join',
   }
 })
 
-test('after he takes it back, or says anything that is not plainly more, a deletion needs his words again', async (t) => {
+test('after he takes it back a deletion needs his words again, and the refusal says why', async (t) => {
   for (const [words, kept] of [
     ['actually nah forget about it', false],
     ['no, leave her', false],
     ['changed my mind', false],
     ['abort that shit', false],
-    ['she was useless anyway', false],
+    ['she was useless anyway', true],
     ['also check the notes', true],
   ]) {
     const d = await joined(t)
@@ -1356,6 +1356,7 @@ test('after he takes it back, or says anything that is not plainly more, a delet
     await read()
     const [gone] = await d.use(turn, ['bot_delete', { teammate: 'EVA' }])
     assert.equal(gone.ok, kept, words)
+    if (!kept) assert.equal(gone.text, `He said “${words}” after allowing this. Carry on without it, or ask him if he still wants it.`)
     d.app.close()
   }
 })
@@ -1376,4 +1377,144 @@ test('a teammate named mid-turn is still open after a tap on the card', async (t
   await d.app.action({ type: 'approveRequest', messageId: card.id })
   const after = await d.call(2)
   assert.match(after.prompt, /let you message \["Rachel","EVA"\]|let you message \["EVA","Rachel"\]/)
+})
+
+test('ordinary follow-ups take nothing away from what he allowed', async (t) => {
+  for (const words of [
+    'march only', 'thanks man', 'and hurry up', 'make it banana instead', 'no rush', 'no worries', 'no problem',
+    'also tell EVA', 'use the march numbers', 'wait for the report then send',
+  ]) {
+    const d = await joined(t)
+    await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude'] })
+    await d.say('tell Rachel to make the logo')
+    const turn = await d.turn(1)
+    await d.say(words)
+    await d.use(turn, look)
+    await read()
+    const asking = d.use(turn, toRachel)
+    const helper = await Promise.race([d.call(2), asking.then((a) => assert.fail(words + ': ' + a[0].text))])
+    helper.done('ok')
+    assert.equal((await asking)[0].ok, true, words)
+    d.app.close()
+  }
+})
+
+test('in a group, a “no” to one bot leaves the other at work', async (t) => {
+  const d = await joined(t)
+  const ada = d.botId
+  const rachel = await d.app.action({ type: 'createBot', name: 'Rachel', order: ['claude'] })
+  d.threadId = (await d.app.action({ type: 'createGroup', title: 'Team', botIds: [ada, rachel.botId] })).threadId
+  await d.say('@Ada update the sheet')
+  const turn = await d.turn(1)
+  await d.say('@Rachel no, leave the ads as they are')
+  const [first] = await d.use(turn, run('update-sheet'))
+  assert.equal(first.ok, true, first.text)
+  assert.deepEqual(d.ran, ['update-sheet'])
+})
+
+test('a web search reported before the calls ahead of it still holds the send', async (t) => {
+  const d = await joined(t)
+  await d.say('send the invoice to bob')
+  const turn = await d.turn(1)
+  await d.say('no wait dont send that')
+  turn.hooks.tools.onEvent({ type: 'tool', provider: 'claude', name: 'web_search' })
+  await d.use(turn, look)
+  await read()
+  const [sent] = await d.use(turn, run('send-invoice'))
+  assert.equal(sent.ok, false)
+  assert.deepEqual(d.ran, [])
+  await read()
+  assert.equal((await d.use(turn, run('ls')))[0].ok, true)
+})
+
+for (const words of ['no wait dont send that', 'wrong client, use Acme'])
+  test(`Resume while “${words}” is still being answered waits for it, then reads the answer`, async (t) => {
+    const d = await joined(t)
+    const first = await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    const second = await d.say(words)
+    await d.use(turn, look)
+    turn.fail('transient')
+    const own = await d.call(2)
+    await d.app.action({ type: 'resume', runId: first.runId })
+    await delay(60)
+    assert.equal(d.calls.length, 2)
+    own.done('Handled it.')
+    const again = await d.call(3)
+    assert.match(again.prompt, new RegExp('wrote these in this chat, in order\\..*' + words + '.*Handled it\\.'))
+    await d.when(second, 'done')
+  })
+
+for (const order of ['the “dont” first', 'the first one first'])
+  test(`both paused by a restart, resumed with ${order}: never two at once, nothing sent`, async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'rgos-steer-'))
+    t.after(() => rmSync(folder, { recursive: true, force: true }))
+    const file = join(folder, 'chat.sqlite')
+    const d = await joined(t, { path: file })
+    const first = await d.say('send the invoice to bob')
+    const turn = await d.turn(1)
+    const second = await d.say('no wait dont send that')
+    await d.use(turn, look)
+    d.app.close()
+    const computer = machine()
+    const next = desk(t, { path: file, botComputer: computer })
+    const runs = order === 'the “dont” first' ? [second, first] : [first, second]
+    for (const sent of runs) await next.app.action({ type: 'resume', runId: sent.runId })
+    const one = await next.call(1)
+    await delay(60)
+    assert.equal(next.calls.length, 1)
+    const resumedFirst = /Current task: send the invoice/.test(one.prompt) ? one : undefined
+    if (resumedFirst) {
+      assert.match(resumedFirst.prompt, /no wait dont send that/)
+      const [, held] = await d.use(resumedFirst, ['update_owner', { text: 'On it.' }], run('send-invoice'))
+      assert.equal(held.ok, false)
+    } else {
+      one.done('Not sending it.')
+      const after = await next.call(2)
+      assert.match(after.prompt, /no wait dont send that.*Not sending it\./)
+      const [, held] = await d.use(after, ['update_owner', { text: 'On it.' }], run('send-invoice'))
+      assert.equal(held.ok, false)
+    }
+    assert.deepEqual(computer.ran, [])
+  })
+
+test('Cancel stops only a message still waiting, never the task that took it', async (t) => {
+  const d = await joined(t)
+  const first = await d.say('update all 40 listings')
+  const turn = await d.turn(1)
+  const second = await d.say('also cc bob')
+  await d.use(turn, look)
+  const answer = await d.app.action({ type: 'stop', runId: second.runId, waitingOnly: true })
+  assert.deepEqual([answer.type, answer.message], ['seen', 'Already seen.'])
+  assert.equal(turn.hooks.signal.aborted, false)
+  assert.equal((await d.look()).status(first), 'working')
+  assert.equal((await d.look()).owner(second).steer, 'seen')
+  // One not yet taken goes, and only it.
+  const third = await d.say('and dan')
+  await d.app.action({ type: 'stop', runId: third.runId, waitingOnly: true })
+  assert.equal((await d.look()).status(third), 'stopped')
+  turn.done()
+  await d.when(first, 'done')
+  assert.equal((await d.app.action({ type: 'stop', runId: second.runId, waitingOnly: true })).type, 'seen')
+})
+
+test('a resumed turn is told every take-back, however many messages followed', async (t) => {
+  const d = await joined(t)
+  const first = await d.say('send the invoice to bob')
+  const turn = await d.turn(1)
+  turn.fail('quota')
+  await d.when(first, 'paused')
+  let n = 1
+  for (const words of ['dont send it', ...Array.from({ length: 24 }, (_, i) => 'note ' + (i + 1))]) {
+    const sent = await d.say(words)
+    ;(await d.call(++n)).done('Ok.')
+    await d.when(sent, 'done')
+  }
+  await d.app.action({ type: 'resume', runId: first.runId })
+  const again = await d.call(++n)
+  const briefed = again.prompt.split('wrote these in this chat, in order.')[1].split('\n')[0]
+  assert.match(briefed, /dont send it/)
+  assert.match(briefed, /"note 24"/)
+  assert.match(briefed, /"note 5"/)
+  assert.doesNotMatch(briefed, /"note 4"/)
 })

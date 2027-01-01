@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { handedTo } from './handover.mjs'
+import { handedTo, takesBack } from './handover.mjs'
 import { refusals, unclear, wide } from './handover.fixture.mjs'
 
 const names = [
@@ -631,4 +631,19 @@ test('the bare word "this" is not pasted text', () => {
     'heres a dumb one. no ask Rachel', 'pasting this dumb thing. no ask Rachel', 'this is what bob said, wrong. no ask Rachel',
   ])
     assert.deepEqual(who(text), [], text)
+})
+
+test('a take-back is told from a detail he adds or swaps', () => {
+  for (const words of [
+    'no', 'no wait', 'wait', 'stop', 'dont', 'dont send it', 'cancel', 'abort that shit', 'hold on', 'leave it', 'leave her out',
+    'no, leave her', 'changed my mind', 'forget it', 'not yet', 'actually no', 'actually nah forget about it', 'scratch that',
+    'never mind', 'nvm', 'ok no', 'march only. no, leave her', 'wait until i say so',
+  ])
+    assert.equal(takesBack(words), true, words)
+  for (const words of [
+    'march only', 'use the march numbers', 'thanks man', 'thanks', 'make it banana instead', 'no rush', 'no worries', 'no problem',
+    'wait for the report then send', "don't forget the logo", 'and hurry up', 'also tell EVA', 'leave a note for bob',
+    'there is no logo yet so make one', 'she was useless anyway',
+  ])
+    assert.equal(takesBack(words), false, words)
 })

@@ -604,18 +604,44 @@ function before(read, self, earlier, reply) {
   return new Set()
 }
 
-// Whether a message sent while a bot works calls anything off. It leans yes:
-// a wrong yes holds one step, a wrong no sends what he said not to.
-const callsOff = set('no nope nah naw not wait stop cancel abort halt hold nvm nevermind scratch forget leave skip drop actually instead undo nobody')
+// Whether a message sent while a bot works calls something off: then the step in
+// hand waits and what the turn was allowed needs his words again. A detail he
+// adds or swaps ("march only", "make it banana instead") is no take-back.
+const callsOff = set("stop cancel abort halt nvm nevermind undo jk don't never")
+const callOffs = phrases(
+  'hold on|hold off|hold up|hold it|hold that|never mind|forget it|forget that|forget about|scratch that|changed my mind|change of plan|not yet|not now|second thought|second thoughts|' +
+    "check with me|ask me first|run it by me|show me first|skip it|skip that|drop it|drop that|just kidding|i'll do it|ill do it|let me do it",
+)
+const harmlessNo = phrases(
+  "no rush|no worries|no worry|no problem|no prob|no probs|no biggie|no stress|no pressure|no big deal|not a problem|not a big deal|not bad|no doubt|don't worry|don't forget|can't wait|cant wait",
+)
+const noes = set('no nope nah naw not')
+const beforeNo = set('oh um uh hmm ok okay yeah yes yep actually well and but so or bro man dude fuck fucking ugh omg lol shit damn')
+// Only "her", "it" and the like, or "alone": "leave a note for Bob" is an order.
+const leftAlone = set('it her him them that this those these alone')
 export function takesBack(text) {
-  const all = words(String(text ?? '').slice(-longest))
-  return (
-    drop(all) ||
-    sentences(all).some(({ list }) => {
-      const said = list.filter((word, i) => !(word === 'forget' && list[i - 1] === "don't") && !(word === "don't" && list[i + 1] === 'forget'))
-      return takenBack(said, 0) || pulled(said) || said.some((word) => callsOff.has(word) || negations.has(word))
+  return sentences(words(String(text ?? '').slice(-longest))).some(({ list: all }) => {
+    const list = []
+    for (let i = 0; i < all.length; ) {
+      const fine = take(all, i, harmlessNo)
+      if (fine) i += fine
+      else list.push(all[i++])
+    }
+    return list.some((word, i) => {
+      if (callsOff.has(word) || take(list, i, callOffs)) return true
+      if (word === 'leave') return leftAlone.has(list[i + 1]) || list.slice(i + 2, i + 7).some((next) => next === 'alone' || next === 'as')
+      // "Wait for the report then send" orders the steps. Any other "wait" holds.
+      if (word === 'wait') {
+        const then = list.indexOf('then', i)
+        return !(['for', 'until', 'till', 'til'].includes(list[i + 1]) && then > 0 && !list.slice(i, then).some((next) => next === 'i' || next === 'me' || next === 'my'))
+      }
+      // A "no" that opens what he says, or a part of it.
+      if (!noes.has(word)) return false
+      let at = i - 1
+      while (at >= 0 && beforeNo.has(list[at])) at--
+      return at < 0 || list[at] === ','
     })
-  )
+  })
 }
 
 /**

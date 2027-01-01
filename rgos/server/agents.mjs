@@ -28,9 +28,6 @@ const maxUpdates = 12
 // Not a step of the work, so it is never listed as one.
 const unsaid = 'Had not told the owner yet'
 const heldBack = 'Waited for the owner’s new message'
-// A message sent mid-turn that plainly only adds. After any other, what cannot
-// be undone needs his words again.
-const addition = /^\W*(?:oh,? )?(?:also|and|plus|btw|one more thing|another thing)\b|\b(?:too|as well)\W*$/i
 // An answer that only says what the bot is about to do, and waits for nothing from the owner.
 const promise =
   /(?:^|[.!\n,:]\s*)(?:i'll|i will|i'm (?:going to|gonna|about to|now|keeping|moving|sending|pulling|checking|updating|fixing|writing|removing|adding|switching|putting|rebuilding|working))\b(?! (?:assume|default|treat|remember|stop|be|wait|let you|avoid|never|not|skip|keep (?:it|that|this) in mind)\b)/i
@@ -459,14 +456,14 @@ export function createAgents({
   const forbidden = /\b(?:don['’]?t|do not|never|not)\s+(?:\w+\s+)?(?:replace|update|rotate|change)/i
   // His own words still in force for this turn, each judged by itself.
   const orders = (ctx) => ctx.orders ?? [ownText(ctx.job.task)]
-  const mayReplace = (ctx, name) => {
+  const mayReplace = (ctx, name, said = orders(ctx)) => {
     // The name is letters, numbers and underscores, so it needs no escaping.
     const named = new RegExp('(?<![A-Za-z0-9_])' + name + '(?![A-Za-z0-9_])', 'i')
     return (
       !!ctx?.live &&
       !!vault.absorb &&
       !ctx.job.boardTask &&
-      orders(ctx).some((words) => named.test(words) && change.test(words) && !forbidden.test(words))
+      said.some((words) => named.test(words) && change.test(words) && !forbidden.test(words))
     )
   }
   async function replaceKey(name, value) {
@@ -494,6 +491,8 @@ export function createAgents({
       const old = saved.find((entry) => !entry.login && entry.variable.toLowerCase() === name.toLowerCase())
       if (old && real !== undefined && old.value !== real && mayReplace(ctx, old.variable))
         return replaceKey(old.variable, real)
+      if (old && real !== undefined && old.value !== real && ctx.lost && mayReplace(ctx, old.variable, ctx.lost.orders))
+        throw expose(calledOff(ctx))
       const known = reference ?? saved.find((entry) => entry.value === value)?.variable
       if (known) return { name: known, already: true }
       if (inVault(name))
@@ -809,6 +808,7 @@ export function createAgents({
       const wider = [...handedTo(input.prompt, roster(), ctx.bot.id)].find((id) => !ctx.handover.has(id))
       if (wider) {
         const { name } = roster().find((bot) => bot.id === wider)
+        if (ctx.lost?.handover.has(wider)) throw expose(calledOff(ctx))
         throw expose(
           `The owner has not told you to message ${name}, so a routine cannot either. Leave that out, or end your answer by asking: Want me to tell ${name} to …?`,
         )
@@ -946,6 +946,8 @@ export function createAgents({
           !ctx.job.boardTask &&
           !routineRun(ctx.job) &&
           orders(ctx).some((words) => switchesOn(words, r.bot.name, r.title, roster().map((b) => b.name)))
+        if (!told && ctx.lost?.orders.some((words) => switchesOn(words, r.bot.name, r.title, roster().map((b) => b.name))))
+          return refused(calledOff(ctx), `Did not switch on a routine of ${r.bot.name}`)
         if (!told)
           return refused(
             `He has not told you to switch on ${r.bot.name}'s routine in this message. Tell him it is ready and paused. He can say: turn on ${r.bot.name}'s ${named(r.title)}.`,
@@ -970,6 +972,7 @@ export function createAgents({
       if (own && !existing) return no('For a new routine of your own, use routine_create.')
       // The prompt will run in that chat as an order, so it takes his word.
       // Worded as an offer to message, which is the form a yes opens.
+      if (!own && !ctx.handover?.has(target.id) && ctx.lost?.handover.has(target.id)) return no(calledOff(ctx))
       if (!own && !ctx.handover?.has(target.id))
         return no(
           `He has not told you to give ${target.name} work. Ask him: Want me to tell ${target.name} to …? Name the work and how often.`,
@@ -1103,6 +1106,8 @@ export function createAgents({
         !ctx.job.boardTask &&
         !routineRun(ctx.job) &&
         orders(ctx).some((words) => deletes(words, roster().map((b) => b.name)).has(bot.name))
+      if (!ordered && ctx.lost?.orders.some((words) => deletes(words, roster().map((b) => b.name)).has(bot.name)))
+        return refused(calledOff(ctx), `Did not delete ${bot.name}`)
       if (!ordered)
         return refused(
           `He has not told you to delete ${bot.name} in this message. He can send: Delete ${bot.name}`,
@@ -1170,9 +1175,18 @@ export function createAgents({
       JSON.stringify([...ctx.handover]),
       handoverKey(requestOf(ctx.job.runId), ctx.job.botId),
     )
+  // Why something he had allowed is refused now.
+  const calledOff = (ctx) =>
+    'He said “' + clip(ctx.calledOff, 160) + '” after allowing this. Carry on without it, or ask him if he still wants it.'
   // For good: neither a second try nor a Resume brings back what he called off.
-  function withdraw(ctx) {
+  function withdraw(ctx, words) {
     const requestId = requestOf(ctx.job.runId)
+    ctx.calledOff = veil(words)
+    ctx.lost ??= { orders: [], handover: new Set() }
+    ctx.lost.orders.push(...ctx.orders)
+    for (const botId of ctx.handover) ctx.lost.handover.add(botId)
+    // "I'll hold it" is then no work left undone.
+    stoodDown.add(ctx.job.messageId)
     ctx.orders = []
     // A press he approved earlier is off too.
     ctx.press = ctx.typing = undefined
@@ -1181,14 +1195,11 @@ export function createAgents({
     ctx.handover.clear()
     // The saved names too, for a card that is tapped later.
     saveNames(ctx)
-    write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', takenBackKey(requestId, ctx.job.botId), '1')
+    write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', takenBackKey(requestId, ctx.job.botId), clip(ctx.calledOff, 200))
   }
   // From now on these are his own words for this job.
   function heed(ctx, words, named = namedIn(ctx, words)) {
-    const off = takesBack(words)
-    if (off || !addition.test(words)) withdraw(ctx)
-    // "I'll hold it" is then no work left undone.
-    if (off) stoodDown.add(ctx.job.messageId)
+    if (takesBack(words)) withdraw(ctx, words)
     ctx.steered.push(words)
     ctx.orders.push(words)
     if (!ctx.job.boardTask) for (const botId of named) ctx.handover.add(botId)
@@ -1227,8 +1238,7 @@ export function createAgents({
         waits = true
         if (ctx.waited.has(id)) continue
         ctx.waited.add(id)
-        stoodDown.add(ctx.job.messageId)
-        withdraw(ctx)
+        withdraw(ctx, ownText(text))
       }
     } catch {
       // What was taken is still handed over. The rest waits for its own turn.
@@ -1252,34 +1262,47 @@ export function createAgents({
   // What he wrote in this chat after the request, for a turn that is taken up
   // again later: what a newer message said, and what already happened about it.
   function since(job) {
+    // A message still waiting its turn reaches a first try as it works. A turn
+    // taken up again is told of it from the start.
+    const ran = !!one('SELECT 1 FROM task_attempts WHERE jobId=?', job.id)
     const rows = many(
       `SELECT m.id,m.text,r.id AS runId,r.status FROM messages o
         JOIN messages m ON m.threadId=o.threadId AND m.botId IS NULL AND m.rowid>o.rowid
         JOIN runs r ON r.id=m.runId
-        WHERE o.runId=? AND o.botId IS NULL AND r.status IN ('done','error','paused')
+        WHERE o.runId=?1 AND o.botId IS NULL
+        AND (r.status IN ('done','error','paused') OR (r.status='working' AND
+          (?3 OR EXISTS(SELECT 1 FROM jobs WHERE runId=r.id AND state='active'))))
+        AND EXISTS(SELECT 1 FROM jobs x JOIN messages a ON a.id=x.messageId
+          WHERE x.runId=r.id AND x.parent IS NULL AND a.botId=?2)
         AND r.id NOT IN (SELECT runId FROM recall_exclusions)
         AND r.requestId NOT IN (SELECT requestId FROM routine_history)
-        ORDER BY m.rowid DESC LIMIT 20`,
+        ORDER BY m.rowid DESC LIMIT 500`,
       job.runId,
-    ).reverse()
+      job.botId,
+      ran ? 1 : 0,
+    )
+    // Newest first here. Every take-back is kept, however old, and the newest of the rest.
+    let room = 20
     return rows
       .filter((row) => job.scope.canRead(row.runId))
+      .map((row) => ({ ...row, words: ownText(row.text || spokenWords(db, row.id)) }))
+      .filter((row) => row.words && (takesBack(row.words) || room-- > 0))
+      .reverse()
       .map((row) => {
         const reply = one(
-          `SELECT id,text FROM messages WHERE runId=? AND botId IS NOT NULL AND status='done' AND text<>''
-            ORDER BY rowid DESC LIMIT 1`,
+          `SELECT id,text,status FROM messages WHERE runId=? AND botId=? ORDER BY rowid DESC LIMIT 1`,
           row.runId,
+          job.botId,
         )
         const did = reply
           ? many("SELECT summary FROM agent_actions WHERE messageId=? AND kind='act' ORDER BY seq", reply.id)
           : []
         return {
-          words: ownText(row.text || spokenWords(db, row.id)),
-          answered: reply ? clip(reply.text, 600) : 'Not answered yet.',
+          words: row.words,
+          answered: reply?.status === 'done' && reply.text ? clip(reply.text, 600) : 'Not answered yet.',
           ...(did.length && { did: did.slice(-10).map((step) => step.summary) }),
         }
       })
-      .filter((entry) => entry.words)
   }
   const holdBack = (content) => ({ ok: false, content, summary: heldBack, kind: 'read' })
   // A voice note he sent may say to stop, so a step that changes something waits
@@ -1300,8 +1323,12 @@ export function createAgents({
     // The model has read his words once it makes a call after they were returned,
     // when every earlier call is back and it has had time to think again. Calls
     // that come together, or on each other's heels, were chosen without them.
-    if (!ctx.unsent && !ctx.running && !ctx.aside && Date.now() - ctx.quietSince >= steerSettle) ctx.unseen = ''
-    ctx.aside = false
+    if (ctx.unseen && !ctx.unsent && !ctx.running && Date.now() - ctx.quietSince >= steerSettle) {
+      // The client reports its own web search when the model asks for it, maybe before
+      // the calls ahead of it arrive. So each one holds one more step that changes something.
+      if (!ctx.aside) ctx.unseen = ''
+      else if (ctx.kinds.get(name) === 'act') ctx.aside--
+    }
     ctx.running++
     try {
       let result = await step(ctx, name, args)
@@ -1314,6 +1341,14 @@ export function createAgents({
       ctx.running--
       ctx.quietSince = Date.now()
     }
+  }
+  // Messaging someone he had named and then called off says why.
+  function droppedMate(ctx, name, args) {
+    if (name !== 'ask_teammate' || !ctx.lost) return
+    const wanted = String(args?.teammate ?? '').trim().toLowerCase()
+    const mate = roster().find((bot) => bot.id === args?.teammate || bot.name.trim().toLowerCase() === wanted)
+    if (mate && ctx.lost.handover.has(mate.id) && !ctx.handover.has(mate.id))
+      return { ok: false, content: calledOff(ctx), summary: 'Did not message ' + mate.name, kind: 'read' }
   }
   async function step(ctx, name, args) {
     const changes = ctx.kinds.get(name) === 'act'
@@ -1343,7 +1378,7 @@ export function createAgents({
       return holdBack(
         'Nothing ran. The owner has just told you to hold on, in a message that comes to you as your next turn. Change nothing more and end with one short line.',
       )
-    return perform(ctx, name, args)
+    return droppedMate(ctx, name, args) ?? perform(ctx, name, args)
   }
   async function perform(ctx, name, args) {
     if (!ctx.allowed())
@@ -1685,7 +1720,7 @@ export function createAgents({
           unsent: '',
           running: 0,
           quietSince: 0,
-          aside: false,
+          aside: 0,
           notes: [],
           waited: new Set(),
           heardOfRoot: job.parent ? (turns.get(job.parent)?.notes.length ?? 0) : 0,
@@ -1735,11 +1770,18 @@ export function createAgents({
         // A second try keeps what he sent during the first: it is written into
         // the prompt, and counts before the tools are listed.
         stoodDown.delete(job.messageId)
+        // Taken back in an earlier try: still off, and a refusal still says why.
+        const dropped = one('SELECT value FROM agent_settings WHERE name=?', takenBackKey(requestOf(job.runId), job.botId))?.value
+        if (dropped) {
+          ctx.calledOff = dropped
+          const first = ownText(job.task)
+          ctx.lost = { orders: [first], handover: namedIn(ctx, first) }
+        }
         if (ctx.steerable) for (const { text } of steer.taken(job)) heed(ctx, ownText(text))
         const later = steer && !job.parent ? since(job) : []
-        if (later.some(({ words }) => takesBack(words))) {
-          stoodDown.add(job.messageId)
-          withdraw(ctx)
+        const undone = later.findLast(({ words }) => takesBack(words))
+        if (undone) {
+          withdraw(ctx, undone.words)
           tell(ctx, later.map(({ words }) => words))
         }
         turns.set(job.id, ctx)
@@ -1892,8 +1934,8 @@ export function createAgents({
             onEvent({ name }) {
               const web = webTools[name]
               if (!web) return
-              // The client's own step does not pass here, so the next call is no proof of anything.
-              ctx.aside = true
+              // It does not pass here, so a pause after it is no proof of anything.
+              ctx.aside = Math.min(ctx.aside + 1, 3)
               progress(web.label)
               record(job, { tool: name, kind: 'read', summary: web.summary, ok: true })
               changed()

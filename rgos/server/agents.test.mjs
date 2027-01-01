@@ -2745,8 +2745,8 @@ test('“no don’t ask Rachel, tell EVA” swaps whom the turn may message, in 
     const [, eva, rachel] = await f.use([['team_list', {}], ask('EVA'), ask('Rachel')])
     assert.doesNotMatch(eva.text, /has not told you/, words)
     assert.equal(f.sent[0]?.botId, f.eva.botId, words)
-    // None of these only adds, so she takes his words again.
-    assert.match(rachel.text, /has not told you/, words)
+    // Only what takes something back closes her again, and the refusal says why.
+    assert.equal(rachel.text.startsWith('He said “'), /^no /.test(words), words)
   }
 })
 

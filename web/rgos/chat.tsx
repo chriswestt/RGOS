@@ -3724,7 +3724,7 @@ function ChatView({
                           <button
                             type="button"
                             aria-label="Cancel this message"
-                            onClick={() => void act('stop', m.runId)}
+                            onClick={() => void action({ type: 'stop', runId: m.runId, waitingOnly: true }).catch((e) => setError(failure(e)))}
                           >
                             Cancel
                           </button>

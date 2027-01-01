@@ -1548,7 +1548,13 @@ export function createRuntime({
       const job = one(`SELECT j.*,m.threadId,m.botId FROM jobs j JOIN messages m ON m.id=j.messageId
         JOIN runs r ON j.runId=r.id WHERE j.state='queued' AND NOT EXISTS
         (SELECT 1 FROM runs prior WHERE prior.status='working' AND prior.threadId=r.threadId
-        AND prior.rowid < r.rowid) ORDER BY j.rowid LIMIT 1`)
+        AND prior.rowid < r.rowid)
+        -- A turn taken up again waits for a later one of the same bot that is still at
+        -- work, so two never act at once and it reads what came of the other.
+        AND NOT (j.parent IS NULL AND EXISTS(SELECT 1 FROM jobs a JOIN messages am ON am.id=a.messageId
+          WHERE a.state='active' AND a.parent IS NULL AND a.runId<>j.runId
+          AND am.threadId=m.threadId AND am.botId=m.botId))
+        ORDER BY j.rowid LIMIT 1`)
       if (!job) return
       write("UPDATE jobs SET state='active' WHERE id=?", job.id)
       // A different run may have freed this slot. Include the promoted
@@ -1906,6 +1912,14 @@ export function createRuntime({
     }
     requireInput(p.type === 'stop' || p.type === 'resume', 'Unknown action.')
     const r = text(p.runId, 64) && one('SELECT * FROM runs WHERE id=?', p.runId)
+    // Cancel on a waiting message stops only that. Once a turn has it, or it has
+    // started, nothing is stopped: a running task must not go down with it.
+    if (
+      r && p.type === 'stop' && p.waitingOnly === true &&
+      (r.status !== 'working' || one('SELECT 1 FROM steers WHERE runId=?', r.id) ||
+        one("SELECT 1 FROM jobs WHERE runId=? AND state<>'queued'", r.id))
+    )
+      return { type: 'seen', threadId: r.threadId, runId: r.id, message: 'Already seen.' }
     requireInput(
       r && (r.status === 'paused' || (r.status === 'working' && p.type === 'stop')),
       'Run is not available.',
