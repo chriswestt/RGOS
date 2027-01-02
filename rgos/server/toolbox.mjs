@@ -263,8 +263,13 @@ async function computerRun(deps, ctx, { command, cwd, timeout_seconds = 600, key
   }
 }
 
-async function teamList(deps) {
-  const roster = await deps.team.roster()
+async function teammates(deps, ctx) {
+  const all = await deps.team.roster()
+  return ctx.thread?.group ? all.filter(({ id }) => ctx.thread.botIds.includes(id)) : all
+}
+
+async function teamList(deps, ctx) {
+  const roster = await teammates(deps, ctx)
   return done(
     roster.map(({ id, name, roleTitle }) => ({ id, name, roleTitle })),
     `Looked up ${count(roster.length, 'teammate')}`,
@@ -325,7 +330,7 @@ function secretReply(saved) {
 }
 
 async function askTeammate(deps, ctx, { teammate, request }) {
-  const roster = await deps.team.roster()
+  const roster = await teammates(deps, ctx)
   const wanted = teammate.trim().toLowerCase()
   const member =
     roster.find((b) => b.id === teammate) ?? roster.find((b) => b.name.trim().toLowerCase() === wanted)
@@ -1029,7 +1034,7 @@ const tools = [
     'act',
     'Give one teammate work the owner told you to get done, when it must happen in that teammate’s own chat, and get their reply. Not for a question or a plan the owner asked you for, and never to check, confirm or gather something: do that yourself. Include everything they need, because they do not see your conversation.',
     object({ teammate: text(200, 'Name or id from team_list.'), request: text(8000) }, ['teammate', 'request']),
-    (deps, ctx) => !!deps.team && !ctx.job?.parent && ctx.handover?.size !== 0,
+    (deps, ctx) => !!deps.team && !ctx.job?.parent && (ctx.thread?.group ? !!ctx.groupHelpers?.size : ctx.handover?.size !== 0),
     askTeammate,
   ),
   tool(
@@ -1418,12 +1423,26 @@ tools.push(
   ),
 )
 
+// A group assignment is preparation in this conversation. New tools do not
+// silently give helpers the ability to contact people, run scripts or post.
+const helperTools = new Set(['team_list', 'file_read', 'transcribe'])
+const groupDescriptions = {
+  ask_teammate: 'Give a member of this group one distinct part of the work. The request and their result appear in this group. Include only group material. They cannot delegate, publish or schedule.',
+  chat_search: 'Search earlier owner messages in this group only.',
+  app_act: 'Prepare an action in a connected app. Changes need the owner’s approval.',
+}
+
 export function createToolbox(deps) {
   const veil = veiler(deps.vault)
   const table = new Map(tools.map((entry) => [entry.name, entry]))
   // A dependency that cannot even say whether it is ready counts as absent.
   const ready = (entry, ctx) => {
     try {
+      if (ctx.groupHelper && !helperTools.has(entry.name)) return false
+      if (ctx.thread?.group && ['chat_read', 'team_status', 'team_routines'].includes(entry.name)) return false
+      if (ctx.groupHelpers && (entry.name.startsWith('browser_') || [
+        'bot_create', 'bot_delete', 'bot_update', 'routines_list', 'routine_create', 'routine_save', 'routine_switch', 'gmail_draft',
+      ].includes(entry.name))) return false
       return !!entry.available(deps, ctx)
     } catch {
       return false
@@ -1435,7 +1454,7 @@ export function createToolbox(deps) {
       .filter((entry) => ready(entry, ctx))
       .map(({ name, description, inputSchema, kind }) => ({
         name,
-        description,
+        description: ctx.thread?.group ? groupDescriptions[name] ?? description : description,
         inputSchema: structuredClone(inputSchema),
         kind,
       }))
@@ -1448,6 +1467,12 @@ export function createToolbox(deps) {
       return fail(`${name} is not available here. Use another way.`, `Could not use ${name}`)
     const wrong = problem(entry.inputSchema, input, '')
     if (wrong) return fail(wrong, `Sent ${name} with a mistake`)
+    if (ctx.groupHelper && (name === 'file_read' || name === 'transcribe')) {
+      const file = input.path.startsWith('/') ? input.path : '/workspace/' + input.path
+      if (!ctx.inbox.some((path) => path === file || (name === 'file_read' &&
+        (file === path + '.transcript.txt' || file === path + '.timestamps.txt'))))
+        return fail('Use only the files attached to this group request.', 'File outside the assignment')
+    }
     ctx.signal?.throwIfAborted()
   }
 

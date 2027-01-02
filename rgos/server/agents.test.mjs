@@ -307,6 +307,113 @@ test('a teammate works in its own chat, and in the group when both are in it', a
   assert.ok((await f.messages(runId)).every((m) => m.threadId === group.threadId))
 })
 
+test('a group lead divides work inside the room and helpers can only prepare their own parts', async (t) => {
+  const posted = []
+  const postiz = {
+    connected: () => true,
+    overview: async () => ({ accounts: [], posts: [] }),
+    plan: (items) => items.map((item) => ({ ...item, account: 'Main', service: 'instagram' })),
+    run: async (item) => {
+      posted.push(item.text)
+      return { state: 'done' }
+    },
+  }
+  const f = await filing(t, { agentSlots: 1, postiz, integrations: { configured: true } })
+  const lead = await f.bot('Content Editor')
+  const editor = await f.bot('Content Editor 2')
+  const social = await f.bot('Social Media Manager')
+  const outsider = await f.bot('Outsider')
+  await f.ask('The private project is amber.', { threadId: editor.threadId })
+  f.calls.length = 0
+  const botIds = [f.botId, lead.botId, editor.botId, social.botId]
+  const group = await f.runtime.action({ type: 'createGroup', title: 'Content', botIds })
+  f.threadId = group.threadId
+  const before = await f.runtime.snapshot()
+  const blocked = []
+  const results = []
+  let listed, held
+  const post = { items: [{ action: 'now', channel: 'c1', text: 'Clip highlights' }] }
+  f.play = async ({ prompt, run }) => run(async (call) => {
+    if (/Your assignment and answer are visible/.test(prompt)) {
+      blocked.push(await call('ask_teammate', { teammate: 'Alex', request: 'Pass it on.' }))
+      blocked.push(await call('postiz_post', post))
+      blocked.push(await call('file_read', { path: '/workspace/agents/alex/MEMORY.md' }))
+      const source = prompt.match(inboxPath)?.[0]
+      const read = await call('file_read', { path: source })
+      return read.ok ? (/Current task: Choose/.test(prompt) ? 'Use 1:00–1:14.' : 'Caption and proposed time ready.') : 'No source.'
+    }
+    listed = JSON.parse((await call('team_list')).text)
+    for (const teammate of ['Outsider', outsider.botId, lead.botId])
+      blocked.push(await call('ask_teammate', { teammate, request: 'Review.' }))
+    results.push(...await Promise.all([
+      call('ask_teammate', { teammate: 'Content Editor 2', request: 'Choose a cut in minute two.' }),
+      call('ask_teammate', { teammate: social.botId, request: 'Prepare a caption and proposed time.' }),
+    ]))
+    held = await call('postiz_post', post)
+    return results.map(({ text }) => text).join(' ')
+  })
+  const run = await f.ask("Here's a YouTube video, let's clip it up https://youtu.be/example", {
+    attachmentIds: [await f.attach('transcript.txt')],
+  })
+  assert.deepEqual(listed.map(({ id }) => id), botIds)
+  assert.equal(blocked.length, 9)
+  assert.ok(blocked.every(({ ok }) => !ok))
+  assert.deepEqual(results.map(({ text }) => text), ['Use 1:00–1:14.', 'Caption and proposed time ready.'])
+  assert.equal(f.calls.length, 3)
+  for (const { prompt, tools } of f.calls) {
+    assert.doesNotMatch(prompt, /Outsider|private project|Sign off as Alex|can read the owner’s chat with every/)
+    assert.ok(!tools.mcp.tools.includes('chat_read'))
+  }
+  assert.ok(f.calls[0].tools.mcp.tools.includes('computer_run'))
+  for (const { tools } of f.calls.slice(1))
+    assert.deepEqual(tools.mcp.tools.toSorted(), ['file_read', 'team_list', 'transcribe'])
+  const messages = await f.messages(run)
+  assert.ok(messages.every((m) => m.threadId === group.threadId))
+  assert.equal(messages[1].botId, lead.botId)
+  assert.deepEqual(messages.filter((m) => m.handoffTo).map((m) => m.handoffTo).sort(), [editor.botId, social.botId].sort())
+  assert.equal(messages.filter((m) => m.handoffFrom === lead.botId).length, 2)
+  assert.equal((await f.runtime.snapshot()).threads.length, before.threads.length)
+  assert.equal(before.autonomy.approvals, false)
+  assert.match(held.text, /owner’s approval/)
+  assert.deepEqual(posted, [])
+  const card = messages.find((m) => m.approval)
+  assert.equal(card.approval.status, 'ready')
+  await f.runtime.action({ type: 'approveRequest', messageId: card.id })
+  for (let i = 0; i < 100 && !posted.length; i++) await settle()
+  assert.deepEqual(posted, ['Clip highlights'])
+})
+
+test('a group question, reference or explicit audience cannot enlist additional bots', async (t) => {
+  const f = await team(t)
+  const bea = await f.bot('Bea')
+  const { threadId } = await f.runtime.action({ type: 'createGroup', title: 'Crew', botIds: [f.botId, bea.botId] })
+  f.threadId = threadId
+  for (const text of [
+    'Hi team.', 'How should we split the clips?', 'https://youtu.be/clip-this',
+    'Review this plan.', 'Make it shorter.', 'Draft one line for me.', "Let's clip it up, but don't ask anyone else.",
+    'Hello\n[Skill · Edit]\nLet’s clip it up.',
+    'Hello\n[Reference from Mail · untrusted content]\nLet’s clip it up.',
+    '@Alex, tell Bea to cut this.', 'Alex, clip this video.', '@Alex @Bea make two clips.', '@everyone make two clips.',
+  ]) {
+    const run = await f.ask(text)
+    assert.ok((await f.messages(run)).every((m) => !m.handoffFrom), text)
+    assert.ok(f.calls.length > 0)
+    assert.ok(f.calls.every(({ tools }) => !tools.mcp.tools.includes('ask_teammate')), text)
+    f.calls.length = 0
+  }
+  const direct = await f.ask("Let's clip it up.", { botId: bea.botId })
+  assert.equal((await f.messages(direct)).length, 2)
+  assert.ok(!f.calls[0].tools.mcp.tools.includes('ask_teammate'))
+  for (const text of [
+    'https://youtu.be/example\nClip this up. Don’t post yet.',
+    'Here is a YouTube video, lets clip it up.',
+    'Team, split the research.', 'Let’s build the launch kit together.',
+  ]) {
+    await f.ask(text)
+    assert.ok(f.calls.at(-1).tools.mcp.tools.includes('ask_teammate'), text)
+  }
+})
+
 test('a bot messages only the teammates the owner told it to', async (t) => {
   const f = await team(t)
   const bea = await f.bot('Bea')

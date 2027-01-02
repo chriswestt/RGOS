@@ -143,6 +143,8 @@ import './recall.css'
 import { canOpenPage, pageTitle, showsAsPage, type PageSession } from './page-model'
 import './page-card.css'
 import { Mentions, MentionLinks } from './mentions'
+import { MentionField } from './mention-field'
+import { groupRoute } from '../../rgos/server/group-routing.mjs'
 import { scheduleSuggestion, type Suggestion } from './schedule'
 import { PassagePicker, normalizedText, selectedPassage } from './passage'
 import { CompareSetup, CompareAnswers, CompareDraft } from './compare'
@@ -352,6 +354,8 @@ export type Draft = {
     imageDigest?: string
     imageDigests?: string[]
     imageProvider?: ImageProvider
+    // Addressed groups must keep the same recipients across outbox retries.
+    expectedBotIds?: string[]
     // The last own message before this one, and when it was first sent.
     after?: string
     at?: number
@@ -382,25 +386,6 @@ type SentRequest = {
   requested: Model | null
   replyTo: string | null
   stages: { parent: string | null; botId: string }[]
-}
-// The server's reading of @names in a group message. Used only to confirm
-// that sending a message again reaches the same bots, never to choose them.
-function mentioned(message: string, members: Bot[]) {
-  const address = message.split(/\[Reference from [^\n]{1,96} · untrusted content\]/i, 1)[0].split('[Skill · ', 1)[0]
-  const everyone = { id: '', name: 'everyone' }
-  const longest = [everyone, ...members].sort((a, b) => b.name.length - a.name.length)
-  const ids = new Set<string>()
-  for (const at of address.matchAll(/(?:^|\s)@/g)) {
-    const rest = address.slice(at.index + at[0].length - 1)
-    const member = longest.find(({ name }) => {
-      const exact = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      return new RegExp('^@' + exact + '(?![\\p{L}\\p{N}_-])', 'iu').test(rest)
-    })
-    if (member === everyone) return members.map(({ id }) => id)
-    if (member) ids.add(member.id)
-  }
-  const found = members.filter(({ id }) => ids.has(id)).map(({ id }) => id)
-  return found.length ? found : members.slice(0, 1).map(({ id }) => id)
 }
 function ChatView({
   showFound,
@@ -481,6 +466,10 @@ function ChatView({
   const waiting = draft?.next === undefined ? undefined : draft
   const written = inBox(draft)
   const members = thread.botIds.map((id) => state.bots.find((b) => b.id === id)!)
+  function addressedGroup(text: string) {
+    const route = groupRoute(text, members, { outsiders: state.bots.filter((b) => !thread.botIds.includes(b.id)) })
+    return route.mode === 'lead' ? undefined : route.ids
+  }
   const [target, choose] = useState(written?.target || '')
   const agent = members.find((b) => b.id === target) || members[0]
   const [model, setProvider] = useState<Model | ''>(written?.model || '')
@@ -1779,13 +1768,20 @@ function ChatView({
       outgoing.current.imageDigest !== approval.imageDigest ||
       outgoing.current.imageProvider !== approval.imageProvider ||
       JSON.stringify(outgoing.current.imageDigests) !== JSON.stringify(approval.imageDigests)
-    )
+    ) {
+      const expectedBotIds = groupAuto && payload.type === 'send' ? addressedGroup(payload.text) : undefined
+      if (expectedBotIds?.length === 0) {
+        setError('Choose a bot in this group or open the bot’s own chat.')
+        return
+      }
       outgoing.current = {
+        expectedBotIds,
         payload: key,
         id: crypto.randomUUID(),
         ...approval,
         ...(__BRANDED__ && { after: lastOwn?.id, at: Date.now() }),
       }
+    }
     const vision = image && {
       vision: legacy
         ? { confirmed: true, digest: image.digest }
@@ -1837,7 +1833,13 @@ function ChatView({
         const attachmentIds = current.files?.length
           ? await uploadFiles(current.files, state.csrf, outgoingMessage.id, (done) => setUploaded(done))
           : undefined
-        await action({ ...payload, attachmentIds, requestId: outgoingMessage.id, ...vision })
+        await action({
+          ...payload,
+          attachmentIds,
+          expectedBotIds: outgoingMessage.expectedBotIds,
+          requestId: outgoingMessage.id,
+          ...vision,
+        })
         for (const { file } of current.files ?? []) forgetUpload(file)
         const saved = drafts.get(thread.id)
         if (saved?.outgoing === outgoingMessage) drafts.update(thread.id, saved.next ? inBox(saved) : undefined)
@@ -2031,13 +2033,12 @@ function ChatView({
       const [bot] = bots
       const quoted = owner.context?.[0]
       const model = sent.requested || undefined
-      // A group message to one bot names it outright. Several bots are
-      // reached through the same @names, which must still mean the same bots.
-      const sameBots = !thread.group
-        ? bots.length === 1 && bot === thread.botIds[0]
-        : bots.length === 1
-          ? thread.botIds.includes(bot)
-          : bots.length > 1 && mentioned(owner.text, members).sort().join() === bots.sort().join()
+      // Pin a single recipient by ID. For a subset, check names now and
+      // have the server check again in case the roster changed in transit.
+      const to = thread.group && bots.length > 1 ? addressedGroup(owner.text) : undefined
+      const sameBots = bots.length === 1
+        ? thread.botIds.includes(bot)
+        : bots.length > 1 && to?.length === bots.length && bots.every((id) => to.includes(id))
       if (
         !sameBots ||
         (run.modelOptions && (!model || !availableModel(state.providers, model, run.modelOptions))) ||
@@ -2051,6 +2052,7 @@ function ChatView({
         threadId: thread.id,
         text: owner.text,
         botId: thread.group && bots.length === 1 ? bot : undefined,
+        expectedBotIds: thread.group && bots.length > 1 ? bots : undefined,
         model,
         modelOptions: run.modelOptions,
         replyTo: quoted,
@@ -3000,7 +3002,7 @@ function ChatView({
               <h1>{thread.title}</h1>
               <p>
                 {thread.group
-                  ? 'Mention a bot or use @everyone.'
+                  ? 'One bot takes the lead. Type @ to choose who replies.'
                   : connected
                     ? 'Send a message to start the conversation.'
                     : 'Connect a subscription to start chatting.'}
@@ -3792,6 +3794,8 @@ function ChatView({
           handle={messageMenu}
           modal={false}
           onOpenChange={(open, { reason }) => {
+            // Settle the composer before WebKit measures a menu anchored in the transcript.
+            if (open) growth.current?.cancel()
             if (open && reason === 'trigger-press') pointed.current = false
             if (__BRANDED__ && (!open || reason === 'trigger-press')) positionActions(undefined)
             holder.current?.tools(open, reason)
@@ -4488,8 +4492,16 @@ function ChatView({
                 </Menu.Item>
               )}
             </Popup>
-            <textarea
+            <MentionField
               ref={field}
+              bots={state.bots}
+              members={thread.group ? members : undefined}
+              recipient={groupAuto ? undefined : agent}
+              write={(value) => {
+                receipt('')
+                if (__BRANDED__) showBoxed('')
+                setText(value)
+              }}
               spellCheck={prefs.spellcheck}
               rows={1}
               value={draftValue}

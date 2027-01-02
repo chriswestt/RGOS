@@ -190,7 +190,9 @@ function checkFiles(files: FileInfo[]) {
 function checkOutgoing({ outgoing, files, model }: Serialized) {
   if (outgoing === undefined) return
   check(outgoing && validId(outgoing.id) && typeof outgoing.payload === 'string')
-  const { imageDigest, imageDigests, imageProvider } = outgoing
+  const { imageDigest, imageDigests, imageProvider, expectedBotIds } = outgoing
+  if (expectedBotIds !== undefined)
+    check(Array.isArray(expectedBotIds) && expectedBotIds.length > 0 && expectedBotIds.every(validId))
   const hash = (val: unknown) => typeof val === 'string' && /^[a-f0-9]{64}$/.test(val)
   if (imageDigest !== undefined) {
     // Single ChatGPT photo receipts from older versions are still valid.

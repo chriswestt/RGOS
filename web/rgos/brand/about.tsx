@@ -91,7 +91,7 @@ function answers(): [string, ReactNode][] {
       <>
         <p>Once you have two Bots, open Search{key(mod, 'K')}, type “group” and choose New group chat. Name the group, pick two to ten Bots and press Create group.</p>
         <p>To ask just one Bot, press the plus by the message box, choose Reply to and pick its name. That Bot is asked to answer even if you mention others.</p>
-        <p>With Reply to set to Group, type @ followed immediately by a Bot’s name. Use @everyone to reach the whole group. One Bot can answer for everyone. Without an @, RGOS uses names, replies and the topic to choose who answers.</p>
+        <p>By default, one Bot takes the lead based on your message and the conversation. With Reply to set to Group, type @ to choose a Bot. Type @ again to include another, or use @everyone to ask the whole group. In a direct chat, @ only adds a name to your message.</p>
       </>,
     ],
     [

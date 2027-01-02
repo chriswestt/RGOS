@@ -252,7 +252,10 @@ test('group members with different models read the same group history and earlie
     title: 'Team',
     botIds: [lead.botId, helper.botId, third.botId],
   })
-  const first = await f.send(group, 'Tell Helper to check. Aster budget owner-marker', lead.botId)
+  // The lead can hand off an unaddressed assignment. A fixed recipient
+  // would deliberately confine this request to just that member.
+  const first = await f.send(group, 'Tell Helper to check. Aster budget owner-marker')
+  assert.equal(first.messages.find(m => m.botId)?.botId, lead.botId)
   await f.send(group, 'Aster budget?', third.botId)
   assert.deepEqual(f.calls.at(-1).attempts, ['grok'])
   for (const marker of [/owner-marker/, /handoff-marker/, /result-marker/])

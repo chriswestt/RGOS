@@ -287,3 +287,11 @@ A reply ends the turn, so three kinds are not the last word (`sendBack()` in `ag
 One second try per reply, remembered in `agent_settings` as `second:<messageId>` until the reply is finished. In about 90 replayed answers the check fired once, on the one that was made up.
 
 Each turn also says which of the bot's routines are on, which are paused and which Vault keys exist, because old role files describe schedules and access that are gone.
+
+## Group conversations
+
+RGOS picks one lead locally for an unaddressed message. The selection uses the request, group title, members’ names, shared roles and profile keywords. Short follow-ups favor the previous speaker. Only the selected bot receives its private instructions. Group prompts identify the group, participants and assignments.
+
+Use **@Name** for a single reply, name several members for separate assignments, or type **@everyone** for an explicit broadcast. Typing **@** in a direct chat references a teammate without creating a group.
+
+For a concrete team assignment, a lead can ask other members of the same group for specific parts of the work. Those requests and replies stay in the group. Helpers cannot delegate again or publish. Drafts and internal handoffs do not approve publishing.

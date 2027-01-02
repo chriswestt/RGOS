@@ -1,6 +1,7 @@
 // Which teammates the owner told a bot to message. A written rule was not
 // enough: asked for a plan, a bot still messaged three teammates. So the
 // ask_teammate tool opens only for the names the owner's own words hand work to.
+// A lead handling group work has a separate, in-group-only permission below.
 // The model still has to want to send something, so this is the second key.
 //
 // It leans shut. A sentence counts when it is one of a few plain orders ("tell
@@ -743,6 +744,29 @@ export function takesBack(text, roster = []) {
   }
   const go = goAt(list)
   return list.some((_, i) => i >= go && off(list, i)) || (roster.length > 0 && leftOut(reader(roster), said))
+}
+
+// A group lead can divide a concrete assignment in the room. Questions,
+// suggestions, quoted instructions and a bare link aren't assignments. Named
+// orders use handedTo instead so a limited audience never becomes the group.
+const groupTasks = set(
+  'analyze assemble brainstorm build clip collaborate compile coordinate create cut design develop divide draft edit fix make organize prepare prep produce repurpose research review split turn work write',
+)
+export function groupWork(text, roster) {
+  if (!text || text.length > longest) return false
+  const said = words(text.replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').trim()).join(' ')
+  // "Don't post yet" limits publishing, not preparation in this room.
+  const order = said.replace(/\b(?:don't (?:post|publish|schedule)|no (?:posting|publishing|scheduling))\b/g, '')
+  if (!order || reader(roster).named(order).size || takesBack(order, roster)) return false
+  if (/[?@]|\b(?:only|alone|solo|yourself|without|except|excluding|unless|if|instead|wait|never|nobody|stop|cancel|don't|not|no|maybe|example|said|says|suggest|plan|hypothetically)\b/.test(order)) return false
+  // "Here's a video, let's clip it up" or "Team, split the research."
+  const request = order.replace(/^here(?:'s| is| are|s) [^,:.!;\n]{1,200}(?:[,:.!;\n–—-]\s*|(?=let'?s ))/, '')
+  const start = /^(?:(?:hey|team|please|pls|let'?s|we need to|i need you to|i want you to|can you all|you all|everyone)[, ]+)*([a-z]+)\s+\S/.exec(request)
+  if (!start || !groupTasks.has(start[1])) return false
+  // "Make it shorter" stays with the lead. Look for collective wording or
+  // multiple deliverables, unless the task itself calls for dividing work.
+  return /^(?:clip|collaborate|coordinate|cut|divide|repurpose|split)$/.test(start[1]) ||
+    /\b(?:team|let'?s|together|everyone|you all|we need|multiple|batch|each|clips|shorts|reels|versions|parts|and then)\b/.test(request)
 }
 
 /**

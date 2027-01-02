@@ -124,7 +124,7 @@ Use **RGOS → Connect Composio…** in the Mac menu bar or set both Composio va
 ### Try it
 
 1. Create a bot, give it instructions and move its preferred provider to the top. Disable any provider that should never see this bot's messages. Tap the model beside Send to override one message.
-2. Create another bot and choose **+ → New group**. Select a member, mention a name, or use **@everyone**. The first member takes an unaddressed message. Only you create groups. Mentions, private assignments and specialist reviews stay in the conversation where you asked. A delegated bot receives its assignment without access to the original chat history.
+2. Type **@** to find a teammate. Group chats normally get one reply based on the request and the members’ roles. Tag one person, give several members named assignments, or use **@everyone** for the whole group. A reply to a bot goes back to that bot unless you select another recipient. Only you create groups. Mentions, private assignments and specialist reviews stay in the conversation where you asked. A delegated bot receives its assignment without access to the original chat history.
 3. With verified subscriptions, try “Draft a launch announcement. Ask Gemini to check clarity, Grok to challenge the claims, then ChatGPT to give me a single final version.” The bot decides whether to use multiple steps. A completed sequence shows the providers that contributed. A substitute is explicitly marked.
 4. **With no verified providers, messages pause.** Connect a supported account in **Connect apps**, then tap **Resume**. App-managed changes apply immediately. There are no canned replies or paid API routes in the app.
 
