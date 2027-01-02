@@ -45,6 +45,17 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
       if (derived.length > capacity) return
       for (const { runId } of derived) touched.add(runId)
     }
+    // A linked turn changing state also changes the older approval card.
+    // Include that exchange in the same delta, without another event or tap.
+    if (touched.size && touched.size <= capacity) {
+      for (const { runId } of many(
+        `SELECT m.runId FROM json_each(?) changed JOIN runs r ON r.id=changed.value
+          JOIN agent_settings tap ON tap.name='approval:' || r.requestId
+          JOIN messages m ON m.threadId=r.threadId AND m.id=CASE WHEN json_valid(tap.value)
+            THEN json_extract(tap.value,'$.messageId') END`,
+        JSON.stringify([...touched]),
+      )) touched.add(runId)
+    }
     if (touched.size <= capacity) return { ids: [...touched], libraryChanged }
   }
 
@@ -179,6 +190,9 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
       }
     }
     const steered = steers?.marks()
+    // An update addressed to the live turn has a durable fallback job, but
+    // is not another pending answer. Keep its marker for cancellation.
+    for (const id of steered?.joining ?? []) queued.delete(id)
     const holding = new Set(steered?.holding.values())
     const progress = new Map([...live.values()].map((entry) => [entry.messageId, entry.progress]))
     const blockedBy = recallSources(runs)
@@ -206,7 +220,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
               answeredBy,
               ...(remind && !answeredBy ? { remind: true } : {}),
             }
-          if (message.status === 'working' && waitingMessages.has(message.id)) message.queued = true
+          if (message.status === 'working' && waitingMessages.has(message.id) && !steered?.joining?.has(message.runId)) message.queued = true
           if (!message.botId && steered?.marks.has(message.id)) message.steer = steered.marks.get(message.id)
           if (draftState) message.draftState = draftState
           if (route) message.route = JSON.parse(route)

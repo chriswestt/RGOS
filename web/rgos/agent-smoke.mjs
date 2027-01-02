@@ -222,11 +222,11 @@ try {
   await expect(card).toContainText('Pay the $29 renewal')
   await expect(card.locator('p')).toHaveText(asking.approval.details, { useInnerText: true })
   await expect(card).toContainText('Uses: STRIPE_API_KEY')
-  await expect(card).toContainText('Waiting for the reply to finish')
+  await expect(card).toContainText('Finishing the reply…')
   await expect(card.getByRole('button')).toHaveCount(0)
   asking.approval.status = 'ready'
   notify()
-  await expect(card.getByRole('button', { name: 'Dismiss', exact: true })).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Decline', exact: true })).toBeVisible()
 
   await page.setViewportSize({ width: 375, height: 720 })
   await expect(mine.locator('.action-trail')).toHaveCount(0)
@@ -269,7 +269,7 @@ try {
   // Older requests can omit the keys or store them in a different shape.
   for (const [status, keys, line] of [
     ['failed', 'STRIPE_API_KEY', 'Approved, but the action failed.'],
-    ['dismissed', ['STRIPE_API_KEY', 42], 'Not approved'],
+    ['dismissed', ['STRIPE_API_KEY', 42], 'Declined. No action taken.'],
     ['unknown', undefined, 'RGOS could not confirm what happened.'],
     ['unrecognized', [], 'RGOS could not confirm what happened.'],
   ]) {

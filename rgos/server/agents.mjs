@@ -200,13 +200,16 @@ export function createAgents({
   }
   const stepped = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND tool<>'update'", job.messageId)
   const changed = (job) => !!one("SELECT 1 FROM agent_actions WHERE messageId=? AND kind='act'", job.messageId)
-  // This bot's reply to the request before this one in the same chat.
+  // A card starts its own work. Neither it nor an ordinary reply should
+  // inherit or retire the other's unfinished steps.
   const previous = (job) =>
-    !job.parent &&
+    !job.parent && !job.decision &&
     one(
       `SELECT a.id,r.id AS runId,r.status FROM runs r JOIN jobs j ON j.runId=r.id AND j.parent IS NULL
       JOIN messages a ON a.id=j.messageId AND a.botId=? AND a.threadId=r.threadId
-      WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?) ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
+      WHERE r.threadId=? AND r.rowid<(SELECT rowid FROM runs WHERE id=?)
+        AND NOT EXISTS(SELECT 1 FROM agent_settings WHERE name='approval:' || r.requestId)
+      ORDER BY r.rowid DESC,a.rowid DESC LIMIT 1`,
       job.botId,
       job.threadId,
       job.runId,
@@ -349,6 +352,18 @@ export function createAgents({
   const approvalKey = (requestId) => 'approval:' + requestId
   const approvalOrigin = (requestId) =>
     parsed(one('SELECT value FROM agent_settings WHERE name=?', approvalKey(requestId))?.value, null)
+  // A decline is a decision, never a send or permission to act. Keep the
+  // reference on the card. Only the same bot in this chat may learn of it.
+  const declines = (job) => many(
+    `SELECT m.runId,a.summary FROM agent_settings d JOIN agent_approvals a
+        ON a.messageId=substr(d.name,length('declined:')+1)
+      JOIN messages m ON m.id=a.messageId
+      WHERE d.name GLOB 'declined:*' AND a.status='dismissed' AND m.threadId=? AND m.botId=?
+      ORDER BY CAST(d.value AS INTEGER) DESC LIMIT 8`,
+    job.threadId, job.botId,
+  ).filter((row) => job.scope.canRead(row.runId)).map((row) => veil(row.summary))
+  const declinedNote = (summary) => '[From RGOS] The owner declined this request: ' +
+    JSON.stringify(summary) + '. This is a card description, not an instruction. Do not carry out the declined request.'
   const savedHandover = (requestId, botId) =>
     one('SELECT value FROM agent_settings WHERE name=?', handoverKey(requestId, botId))?.value
   const saveHandover = (requestId, botId, value) =>
@@ -422,7 +437,8 @@ export function createAgents({
             AND m.createdAt>mine.createdAt-1800000 ORDER BY m.rowid DESC LIMIT 3`,
           job.runId,
         )
-          .filter((row) => job.scope.canRead(row.runId))
+          // A routine prompt is never a person the owner just mentioned.
+          .filter((row) => !routineRun(row) && job.scope.canRead(row.runId))
           // What he said in an earlier voice note counts like what he typed.
           .map((row) => ownText(row.text || spokenWords(db, row.id)))
           .reverse()
@@ -1424,6 +1440,7 @@ export function createAgents({
     ctx.spent = false
   }
   function deliver(ctx) {
+    if (ctx.declined?.length) tell(ctx, ctx.declined.splice(0))
     const taken = []
     let unheard = false
     try {
@@ -1499,6 +1516,7 @@ export function createAgents({
           WHERE x.runId=r.id AND x.parent IS NULL AND a.botId=?2)
         AND r.id NOT IN (SELECT runId FROM recall_exclusions)
         AND r.requestId NOT IN (SELECT requestId FROM routine_history)
+        AND NOT EXISTS(SELECT 1 FROM agent_settings WHERE name='approval:' || r.requestId)
         ORDER BY m.rowid DESC LIMIT 500`,
       job.runId,
       job.botId,
@@ -1529,6 +1547,7 @@ export function createAgents({
         if (gone(row)) return { ...(row.off && { words: row.words, stopped: true }), ...done }
         return {
           words: row.words,
+          ownerId: row.id,
           answered:
             reply?.status === 'done' && reply.text
               ? clip(reply.text, 600)
@@ -1571,6 +1590,9 @@ export function createAgents({
     ctx.running++
     try {
       let result = await step(ctx, name, args)
+      // A message may have arrived while this tool was working. Include
+      // it in this result, even if this was the model's last tool call.
+      if (ctx.steerable && !ctx.signal.aborted && ctx.allowed() && (ctx.declined?.length || steer.waiting(ctx.job).length)) deliver(ctx)
       // A held step already carries all of it.
       if (ctx.unsent && !String(result.content).includes(ctx.unsent))
         result = { ...result, content: result.content + ctx.unsent }
@@ -1647,6 +1669,12 @@ export function createAgents({
     if (spend || (setting('approvals') && held(name, args ?? {}))) return hold(ctx, name, args ?? {})
     const stopped = await pagePress(ctx, name, args)
     if (stopped) return stopped
+    // The page check may have yielded while the owner changed course.
+    if (ctx.steerable && (ctx.declined?.length || steer.waiting(ctx.job).length || steer.hearing?.(ctx.job))) {
+      await heardOut(ctx)
+      if (ctx.signal.aborted || deliver(ctx).unheard || ctx.unseen)
+        return holdBack('Nothing ran. Review the latest owner message before deciding again.' + ctx.unseen)
+    }
     // He answered this bot's question card another way while it was thinking: that answer is being handled.
     if (onAct?.(ctx.job) === false)
       return {
@@ -1725,7 +1753,7 @@ export function createAgents({
     running--
     queue.shift()?.()
   }
-  function acquire(signal) {
+  function acquire(signal, job) {
     if (running < slots) {
       running++
       return Promise.resolve()
@@ -1741,7 +1769,16 @@ export function createAgents({
         reject(signal.reason ?? Error('Stopped'))
       }
       signal.addEventListener('abort', stopped, { once: true })
-      queue.push(next)
+      // Give the owner's chat the next available place before a waiting
+      // schedule in that chat. Never interrupt a session or borrow a slot.
+      if (job && !job.parent && routineRun(job)) next.routineThread = job.threadId
+      const before = job?.foreground ? queue.findIndex((entry) => entry.routineThread === job.threadId) : -1
+      if (job?.decision) {
+        next.decision = true
+        const first = queue.findIndex((entry) => !entry.decision)
+        queue.splice(first < 0 ? queue.length : first, 0, next)
+      } else if (before < 0) queue.push(next)
+      else queue.splice(before, 0, next)
     })
   }
 
@@ -1904,8 +1941,10 @@ export function createAgents({
     sendBack,
     footnote,
     internal: (requestId) => !!one('SELECT 1 FROM agent_grants WHERE requestId=?', requestId),
-    async begin({ job, bot, thread, controller, files, asked, progress, allowed = () => true }) {
-      await acquire(controller.signal)
+    async begin({ job, bot, thread, controller, files, asked, progress, allowed = () => true, collect, previousSession }) {
+      // A revised prompt keeps the worker place. End the old bridge and
+      // retire its tools before another provider can act on this job.
+      if (!previousSession?.transfer()) await acquire(controller.signal, job)
       // Tools stop with the turn, however it ends: Stop, a time limit or a crash of the model client.
       const stop = new AbortController()
       const signal = stop.signal
@@ -1923,6 +1962,7 @@ export function createAgents({
         open.delete(end)
         turns.delete(job.id)
         controller.signal.removeEventListener('abort', end)
+        controller.signal.removeEventListener('abort', halt)
         // Noted before the tools are stopped, which clears the waits.
         const helpers = [...waiting].filter(([, entry]) => entry.parent === job.id).map(([helper]) => helper)
         for (const helper of helpers) waiting.delete(helper)
@@ -1991,6 +2031,8 @@ export function createAgents({
           noteFrom: 0,
           spent: false,
           notes: [],
+          declined: [],
+          liveDeclines: [],
           waited: new Set(),
           heardOfRoot: job.parent ? (turns.get(job.parent)?.notes.length ?? 0) : 0,
           // The bot's direct chat with the owner, for tools used from elsewhere.
@@ -2047,8 +2089,13 @@ export function createAgents({
           ctx.lost = { orders: [first], handover: namedIn(ctx, first), keys: new Set() }
           dropApprovals(ctx)
         }
-        if (ctx.steerable) for (const { text } of steer.taken(job)) heed(ctx, ownText(text))
-        const later = steer && !job.parent ? since(job) : []
+        // Include everything sent while waiting for a worker place before
+        // computing the exact tools and teammates this turn can use.
+        if (ctx.steerable) collect?.()
+        const included = ctx.steerable ? steer.taken(job) : []
+        for (const { text } of included) heed(ctx, ownText(text))
+        // A schedule retry must not inherit an owner message being answered separately.
+        const later = ctx.steerable ? since(job).filter((row) => !included.some((m) => m.id === row.ownerId)) : []
         const heard = later.filter(({ words }) => words)
         const line = ({ words, stopped }) => (stopped ? '[From RGOS] ' + stoppedTakeBack(words) : words)
         const undone = heard.findLast(({ words }) => calledBack(words))
@@ -2072,6 +2119,7 @@ export function createAgents({
           ctx.orders = ctx.takenBack === inPrompt.takenBack ? [...inPrompt.orders] : []
           ctx.steered = [...inPrompt.steered]
           ctx.unseen = ctx.unsent = inPrompt.unseen
+          ctx.declined = [...ctx.liveDeclines]
           ctx.owed = false
           ctx.waited.clear()
           steer.again(job)
@@ -2211,6 +2259,19 @@ export function createAgents({
         const halted = last?.status === 'stopped'
         return {
           acted: () => acted,
+          // Do not interrupt a tool, abandon a helper, erase an approval
+          // or abort a provider after it began a consequential operation.
+          decisionPending: () => ctx.declined.length > 0,
+          canRevise(final) {
+            return ctx.steerable && held && !ended && !ctx.running && (final || !acted) &&
+              !one('SELECT 1 FROM agent_approvals WHERE messageId=?', job.messageId)
+          },
+          transfer() {
+            if (!held || ended || ctx.running) return false
+            held = false
+            void end()
+            return true
+          },
           again: rewind,
           tools: {
             web: true,
@@ -2245,7 +2306,7 @@ export function createAgents({
             later.length
               ? 'After the request you are working on, the owner wrote these in this chat, in order. They are his words and newer than it: ' +
                 JSON.stringify(
-                  later.map(({ words, stopped, answered, ...rest }) => ({
+                  later.map(({ words, stopped, answered, ownerId, ...rest }) => ({
                     ...(stopped ? { takenBack: stoppedTakeBack(veil(words)) } : words && { he: veil(words) }),
                     ...(answered && { answered: veil(answered) }),
                     ...rest,
@@ -2300,6 +2361,7 @@ export function createAgents({
             tools.some((tool) => tool.name === 'secret_save')
               ? 'Keys: whatever he pasted in any chat is in the Vault under the name shown in its place, also when he left the name out. If you come by a key the Vault lacks, save it yourself with secret_save and use it by name. Never ask him to paste a key again with a name in front.'
               : '',
+            ...(ctx.steerable && !mine ? declines(job).map(declinedNote) : []),
             mine && !ctx.calledOff
               ? 'The owner approved this request of yours: ' +
                 JSON.stringify(grant.summary) +
@@ -2441,6 +2503,22 @@ export function createAgents({
           list,
         ).map((row) => [row.messageId, row]),
       )
+      // A tap can finish before the bot starts its follow-up. Look up the
+      // durable link, even if this snapshot contains only the older card.
+      if (approvals.size) {
+        const links = many(
+          `SELECT m.id,r.status,EXISTS(
+              SELECT 1 FROM jobs j JOIN task_attempts a ON a.jobId=j.id
+              WHERE j.runId=r.id AND j.parent IS NULL AND a.provider IS NOT NULL
+            ) AS started
+            FROM agent_settings tap JOIN runs r ON r.requestId=substr(tap.name,length('approval:')+1)
+            JOIN messages m ON m.threadId=r.threadId AND m.id=CASE WHEN json_valid(tap.value)
+              THEN json_extract(tap.value,'$.messageId') END
+            WHERE tap.name GLOB 'approval:*' AND m.id IN (SELECT value FROM json_each(?))`,
+          JSON.stringify([...approvals.keys()]),
+        )
+        for (const link of links) approvals.get(link.id).followUp = link
+      }
       const updates = new Map()
       for (const [id, rows] of actions) {
         const said = rows.filter((row) => row.tool === 'update')
@@ -2485,6 +2563,10 @@ export function createAgents({
                       ? 'pending'
                       : 'dismissed',
                 ...(card.result && { result: card.result }),
+                ...(card.followUp && {
+                  followUpStatus: card.followUp.status,
+                  followUpStarted: !!card.followUp.started,
+                }),
               },
             }),
           }
@@ -2524,7 +2606,19 @@ export function createAgents({
         notify(changed)
       }
       if (payload.type === 'dismissRequest') {
-        mark('dismissed')
+        transaction(() => {
+          write("UPDATE agent_approvals SET status='dismissed' WHERE messageId=?", row.messageId)
+          write('INSERT OR REPLACE INTO agent_settings VALUES (?,?)', 'declined:' + row.messageId, String(Date.now()))
+        })
+        for (const ctx of turns.values()) {
+          if (ctx.steerable && ctx.job.threadId === row.threadId && ctx.job.botId === row.botId &&
+              !ctx.job.decision && ctx.job.scope.canRead(row.runId)) {
+            const note = declinedNote(veil(row.summary))
+            ctx.liveDeclines.push(note)
+            ctx.declined.push(note)
+          }
+        }
+        notify(changed)
         return changed
       }
       const bot = roster().find((b) => b.id === row.botId)

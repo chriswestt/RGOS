@@ -92,7 +92,7 @@ const server = createApp({
     listeners.add(changed)
     return () => listeners.delete(changed)
   },
-  dist: fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
+  dist: process.env.RGOS_TEST_DIST ?? fileURLToPath(new URL('../../rgos/dist', import.meta.url)),
 })
 const move = (state) => {
   now = state

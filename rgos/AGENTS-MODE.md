@@ -79,13 +79,13 @@ Only Claude and ChatGPT turns see these. Their client also gets nothing outside 
 
 ## Messages sent while a bot works
 
-The owner does not have to wait for a reply to add something or call it off. His next message is handed to the running turn at its next tool call (`steers.mjs`).
+In a direct agent chat, a plain follow-up goes to the same bot and task. A lone [voice note](#hearing) can join once transcribed. Messages sent before a worker starts go into its first prompt. A tool that is already running can finish and deliver updates in its result. A step already dispatched cannot be undone by a later message.
 
-**Which turns take one.** A tool turn answering him in a chat. Not a helper, a routine run, a webhook run, a team board task, a comparison or a Mac run.
+When the model is drafting without an active tool or prior action, RGOS groups rapid updates for 250 ms, cancels just the unfinished generation and revises the same reply. The worker keeps its place. If the provider finishes first, the worker checks for updates before publishing. It can carry an unpublished draft forward on the same provider with the record of work already done. A new model call can count against subscription usage.
 
-**Which messages.** His later messages in that chat for the same bot, in order, when they are plain words or a lone [voice note](#hearing). These wait for their own turn: files, a reply, a skill, an imported excerpt, a question-card answer, `remember`, `/brief`, `/browse`, a request to use the Mac, another model picked, a request that already ran once, and a message that names a teammate when the turn has no `ask_teammate`. The first one that may not join ends the list, so nothing jumps ahead.
+Files, quoted replies, question cards, skills, imports, commands and model changes retain their own context. Comparisons, helpers, board assignments and webhooks keep their own workflows. A direct message can run alongside an automatic routine. Both still need an available worker.
 
-**How it arrives.** The words are added to a tool result, each line starting with a code such as `OWNER-1a2b3c4d`. The code is new each turn and only the briefing names it, so text from a page or file cannot pass for him. Saved keys show as names.
+**How it arrives.** Instructions delivered in a tool result have a fresh turn-specific code on every line. Ordinary tool results, pages and files cannot grant permission. Saved keys appear by name.
 
 **A step that changes something is held.** It does not run. The bot gets the message instead and decides again. Changing steps stay held until the bot has shown it read the words: a call that comes after they were returned, with no other call running and at least a second of quiet. A web search in between holds one more changing step, once for each message. Read steps run and carry the message back.
 
@@ -99,7 +99,7 @@ The owner does not have to wait for a reply to add something or call it off. His
 
 **One reply answers both.** The later message gets no reply of its own. Taking either out of recall takes both. Later turns read both messages, then the reply.
 
-**Nothing is lost.** If no tool call follows, the message runs as the next turn. If the turn fails, restarts or moves to another model, it goes back to waiting or is written into the next try. Web search runs inside the model client, not through RGOS, so a message waits for the next tool call.
+**Recovery.** A failed turn releases unanswered updates for a separate reply. A retry can include them in its briefing. A server restart pauses unfinished work for review.
 
 **In the chat.** Follow-ups appear as ordinary messages. Open a waiting message’s menu and choose **Cancel this message** to stop just that message. The option disappears once the bot gets it. **Stop** on the turn also stops what waits for it. After delivery, Stop stops both.
 
@@ -176,9 +176,9 @@ By default bots act at once and report. These wait for a tap.
 1. The briefing tells the bot to call `request_approval` before any purchase, subscription, payout or refund that is not ad spend. Apart from app actions and gated keys, this rests on the model following it.
 2. A command that names a [gated key](VAULT.md#keys-in-bot-commands) does not run. The bot is told to call `request_approval` with the key names.
 3. The call saves a card on the reply: a one-line summary, details and key names. One card per reply. Text that looks like a key or password is refused.
-4. The bot ends its turn. **Approve** and **Dismiss** work once the reply has finished.
+4. **Approve** and **Decline** work on any still-open card once the reply finishes. A decision is accepted once. Declining records the refusal for that bot in this chat and never launches the requested action.
 5. **Approve** starts one new turn for the bot that asked. That turn may use the named keys. The bot goes straight to work and reports the result. RGOS keeps the internal request with the card ID in its history so chat can omit the launch message.
-6. The grant is used up when that turn starts, even if the turn then fails. Ask again for another try.
+6. An approved turn can begin alongside a different request, with priority for an available worker. The original card tracks the linked turn through completion, pause, stop or failure. It does not confirm that a purchase or other outside action succeeded. Check the bot’s reply for the result.
 
 An `app_act` that spends money other than ad spend becomes a card by itself. [How spending is judged](CONNECTED-APPS.md#bots-act-in-your-apps).
 

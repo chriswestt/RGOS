@@ -153,6 +153,8 @@ export type Message = {
     details: string
     keys?: string[]
     status: 'pending' | 'ready' | 'running' | 'done' | 'failed' | 'dismissed' | 'unknown'
+    followUpStatus?: State
+    followUpStarted?: boolean
     result?: string
   }
   answeredAt?: number
@@ -409,7 +411,15 @@ export function mergeSnapshot(
     previous.messages.filter((m) => !changed.has(m.runId) || keep.has(m.id)).map((m) => [m.id, m]),
   )
   const runs = new Map(previous.runs.map((run) => [run.id, run]))
-  for (const run of next.runs) runs.set(run.id, run)
+  for (const run of next.runs) {
+    runs.set(run.id, run)
+    // Some deltas contain only the linked turn. Refresh an already loaded
+    // card too, but prefer the worker's own card whenever it is included.
+    if (!run.approvalMessageId || keep.has(run.approvalMessageId)) continue
+    const card = messages.get(run.approvalMessageId)
+    if (card?.approval && card.threadId === run.threadId && card.approval.followUpStatus !== run.status)
+      messages.set(card.id, { ...card, approval: { ...card.approval, followUpStatus: run.status } })
+  }
   for (const message of next.messages) messages.set(message.id, message)
   return { ...next, runs: [...runs.values()], messages: [...messages.values()] }
 }

@@ -28,10 +28,6 @@
 .workspace:not(.expanded) .rs-hidden .rs-head button.icon {
   width: 25px;
 }
-.workspace:not(.expanded) .rs-hidden .rs-wait {
-  bottom: -1px;
-  right: -1px;
-}
 .expanded .rs-hidden .rail-text small {
   padding-right: 68px;
 }

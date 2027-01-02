@@ -66,12 +66,22 @@ try {
       if (typing) await expect(chat.locator('.at-work-face .avatar')).toHaveText('S')
       await expect(chat.locator('.action-trail')).toHaveCount(0)
       await expect(chat).not.toContainText('Did 13 things')
+      await expect(chat).not.toContainText(/\b(queued|seen|waiting)\b/i)
+      if (typing) {
+        const task = chat.getByRole('button', { name: 'View task activity' })
+        await expect(task).not.toHaveAttribute('title', /queued/i)
+        await expect(task).not.toHaveAttribute('aria-description', /queued/i)
+        const link = page.locator('#roster-chat-' + thread.id)
+        await expect(link).not.toHaveAttribute('aria-description', /queued/i)
+        await expect(link.locator('.queued')).toHaveCount(0)
+      }
       await expect(chat.locator('.turn:last-child .at-work-dots i')).toHaveCount(typing ? 3 : 0)
     }
   }
   await check()
   const next = send('Include Monday', 15, 'working')
   next.queued = true
+  data.runs.at(-1).queued = true
   lines.push('Include Monday')
   await check()
   active.updates.push('Found both')
@@ -80,6 +90,7 @@ try {
   await check()
   const last = send('And Friday', 17, 'working')
   last.queued = true
+  data.runs.at(-1).queued = true
   lines.push('And Friday')
   await check()
   for (const page of pages) {
@@ -90,13 +101,33 @@ try {
   for (const [i, message] of [active, next, last].entries()) {
     Object.assign(message, { status: 'done', text: 'Result ' + i, answeredAt: now + 20 + i })
     delete message.queued
-    if (i < 2) delete [next, last][i].queued
     data.runs.find((run) => run.id === message.runId).status = 'done'
     lines.push(message.text)
+    // The preceding answer can arrive one snapshot before the next job starts.
+    // Keep the same single typing indicator across that gap and a reload.
+    if (i < 2) {
+      await check()
+      if (i === 0) {
+        for (const page of pages) await page.reload()
+        await check()
+      }
+      const following = [next, last][i]
+      delete following.queued
+      delete data.runs.find((run) => run.id === following.runId).queued
+    }
     await check(i < 2)
   }
   for (const page of pages) await page.reload()
   await check(false)
+  // A separate request made after all replies ended still has its real status.
+  const separate = send('Independent request', 25, 'working')
+  separate.queued = data.runs.at(-1).queued = true
+  for (const fn of listeners) fn()
+  for (const page of pages) {
+    await expect(page.locator('.transcript .live-task')).toContainText('Queued for Sam')
+  }
+  data.messages.splice(-2)
+  data.runs.pop()
   // RGOS stores both halves of the handoff in the recipient's direct
   // chat. Reveal them only when opening the exchange, from either bot.
   const peer = { ...bot, id: id(), name: 'Eva', appearance: { version: id(), shape: 'Circle', letters: 'E', color: '#5855ba' } }

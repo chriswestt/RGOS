@@ -579,7 +579,7 @@ svg.lucide {
   position: absolute;
   box-shadow: 0 0 0 2px var(--rail);
 }
-.portrait :is(.pinned, .paused, .queued, .failed) {
+.portrait :is(.pinned, .queued, .failed) {
   position: absolute;
   bottom: -2px;
   right: -2px;
@@ -589,7 +589,7 @@ svg.lucide {
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--rail);
 }
-.portrait :is(.pinned, .paused, .queued) {
+.portrait :is(.pinned, .queued) {
   fill: currentColor;
   color: var(--rail);
   background: var(--text);

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
-import { expandSidebar } from './check-ui.mjs'
+import { expandSidebar, pickChatTool } from './check-ui.mjs'
 
 const key = 'rgos.unread.v1'
 const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map((label) => ({
@@ -219,25 +219,20 @@ async function delegatedPauses() {
   const pages = await Promise.all(contexts.map((ctx) => ctx.newPage()))
   for (const p of pages) {
     await p.goto(origin)
-    await expect(button(p, 'Lead')).toHaveAccessibleDescription('2 paused tasks')
-    await expect(button(p, 'Lead').locator('.paused')).toBeVisible()
+    await expect(button(p, 'Lead')).not.toHaveAccessibleDescription(/paused task/i)
+    await expect(button(p, 'Lead').locator('.paused')).toHaveCount(0)
     await expect(button(p, 'First').locator('.paused')).toHaveCount(0)
     await button(p, 'Lead').click()
-    await expect(launcher(p)).toHaveAccessibleDescription('2 paused')
-    await launcher(p).click()
-    const panel = picker(p)
-    await expect(button(panel, 'Task activity for Delegate.')).toHaveAccessibleDescription(/^2 steps/)
-    await jump(p, 'Show paused message for Delegate.', markers[0])
-    await launcher(p).click()
-    await expect(panel.getByRole('group', { name: 'Paused' }).locator('.ct-row')).toHaveCount(2)
-    await expect(button(panel, 'Task activity for Delegate.')).toBeVisible()
-    await expect(button(panel, 'Task activity for Check.')).toBeVisible()
+    await expect(launcher(p)).toHaveCount(0)
+    await expect(button(p.getByRole('log'), 'Resume').first()).toBeEnabled()
+    await expect(button(p.getByRole('log'), 'Stop').first()).toBeEnabled()
   }
   blocked = false
   await real.action({ type: 'resume', runId: delegated })
   await tick(...pages)
   for (const p of pages) {
     // Resume reuses the original helper message without opening another chat.
+    await pickChatTool(p, 'Current tasks')
     const panel = picker(p)
     const waiting = panel.getByRole('group', { name: 'Paused' })
     const active = panel.getByRole('group', { name: 'In progress' })
@@ -249,8 +244,8 @@ async function delegatedPauses() {
     await expect(button(p, 'Stop task')).toHaveCount(0)
     await showRoster(p)
     const lead = button(p, 'Lead')
-    await expect(lead).toHaveAccessibleDescription('Working · 1 paused task')
-    await expect(lead).toHaveAttribute('aria-description', 'Working · 1 paused task')
+    await expect(lead).toHaveAccessibleDescription('Working')
+    await expect(lead).toHaveAttribute('aria-description', 'Working')
     await expect(lead.locator('.paused')).toHaveCount(0)
     await expect(lead.locator('.busy-ring')).toBeVisible()
     await expect(button(p, 'First').locator('.busy-ring')).toHaveCount(0)
@@ -259,7 +254,7 @@ async function delegatedPauses() {
   await expect.poll(() => real.taskDetails(delegated).status).toBe('done')
   await tick(...pages)
   for (const p of pages) {
-    await expect(button(p, 'Lead').locator('.paused')).toBeVisible()
+    await expect(button(p, 'Lead').locator('.paused')).toHaveCount(0)
     await expect(button(p, 'First').locator('.paused,.busy-ring')).toHaveCount(0)
   }
   await real.action({ type: 'stop', runId: other })
@@ -278,15 +273,14 @@ try {
   const page = await desktop.newPage()
   await open(page, a)
   await expectDots(page, [])
-  await expect(chat(page, c).locator('.paused')).toBeVisible()
-  await expect(chat(page, c)).toHaveAccessibleDescription('1 paused task')
+  await expect(chat(page, c).locator('.paused')).toHaveCount(0)
+  await expect(chat(page, c)).not.toHaveAccessibleDescription(/paused task/i)
   await expect.poll(async () => (await stored(page))?.through).toBe(data.runs.at(-1).id)
   // The pause is hundreds of messages outside the mounted chat window.
   await chat(page, c).click()
-  await expect(launcher(page)).toHaveAccessibleDescription('1 paused')
-  await launcher(page).click()
-  await expect(picker(page).locator('.ct-row')).toHaveCount(1)
-  await jump(page, 'Show paused message for Private request', oldestPause)
+  await expect(launcher(page)).toHaveCount(0)
+  await page.goto(origin + '/n/' + c.id + '#m-' + oldestPause.id)
+  await expect(button(page.locator('article[aria-current="location"]'), 'Resume')).toBeEnabled()
   await chat(page, a).click()
   const live = task(b, 'working')
   await tick(page)
@@ -295,7 +289,7 @@ try {
   live('paused')
   await tick(page)
   await expectDots(page, [b])
-  await expect(chat(page, b).locator('.paused')).toBeVisible()
+  await expect(chat(page, b).locator('.paused')).toHaveCount(0)
   await chat(page, b).click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Pin chat', exact: true }).click()
   await expect(chat(page, b).locator('.pinned')).toBeVisible()

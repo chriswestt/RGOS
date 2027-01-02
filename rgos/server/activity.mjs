@@ -75,6 +75,11 @@ export function createActivity(db, permissions) {
     return {
       onStart: start,
       onAttempt: end,
+      redirected() {
+        if (lastId == null) return
+        write("UPDATE task_attempts SET outcome='interrupted',ended=? WHERE seq=? AND outcome='active'", Date.now(), lastId)
+        lastId = undefined
+      },
       finish(result, failure) {
         // An alternate provider adapter can return its result directly.
         if (lastId != null || !attempted) end({ provider: result?.provider, status: failure || 'ok' })

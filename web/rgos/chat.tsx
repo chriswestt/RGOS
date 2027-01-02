@@ -2176,7 +2176,7 @@ function ChatView({
           <UsersRound /> Ask specialists
         </Menu.Item>
       )}
-      {currentTasks && (
+      {!!currentTasks?.working.length && (
         <Menu.Item key="current" onClick={() => showTasks(true)}>
           <ListChecks /> Current tasks
         </Menu.Item>

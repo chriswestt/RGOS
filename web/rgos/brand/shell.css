@@ -482,7 +482,7 @@
     box-shadow: 0 0 0 2px var(--sb-row);
   }
   /* Two marks never share a corner. */
-  :root .roster .portrait:has(> :is(.asks, .paused, .queued, .failed)) .dot {
+  :root .roster .portrait:has(> :is(.asks, .queued, .failed)) .dot {
     inset: 0 0 auto auto;
   }
   :root .expanded .chat-link:not(.rs-pins *) .rail-text small {

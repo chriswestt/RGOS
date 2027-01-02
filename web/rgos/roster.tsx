@@ -17,7 +17,6 @@ import {
   Folders,
   Mail,
   MoreHorizontal,
-  Pause,
   Pencil,
   Pin,
   PinOff,
@@ -112,22 +111,20 @@ function useOngoing({ runs, messages, threads }: Snapshot) {
     // Work hidden from the chat should not ring the sidebar avatar either.
     const visible = new Set(messages.filter((m) => m.botId && m.status === 'working').map((m) => m.runId))
     const index = taskIndex(
-      runs.filter((r) => r.status === 'paused' || (visible.has(r.id) && !isBackgroundRun(r))),
+      runs.filter((r) => r.status === 'working' && visible.has(r.id) && !isBackgroundRun(r)),
       messages,
     )
     // A question or a sign-in page there waits for the owner.
     const asking = new Set(threads.filter((t) => t.approvals?.length || t.signIns?.length).map((t) => t.id))
     return (id: string) => {
       const group = index.get(id)
-      const queued = group?.working.filter((item) => item.run.queued).length ?? 0
+      const queued = group?.working.filter(({ run, marker }) => run.queued && (!marker || marker.queued)).length ?? 0
       const running = (group?.working.length ?? 0) > queued
-      const count = group?.paused.length ?? 0
-      const waiting = count ? count + (count === 1 ? ' paused task' : ' paused tasks') : ''
       const asks = asking.has(id)
-      const description = [asks && 'Needs you', running && 'Working', queued && queued + ' queued', waiting]
+      const description = [asks && 'Needs you', running && 'Working', queued && queued + ' queued']
         .filter(Boolean)
         .join(' · ')
-      return { asks, running, queued, waiting, description }
+      return { asks, running, queued, description }
     }
   }, [runs, messages, threads])
 }
@@ -150,8 +147,8 @@ export function useRosterFilter(
     unread: phone ? roster.list.filter((t) => unread.has(t.id)) : [],
     attention: phone
       ? roster.list.filter((t) => {
-          const { asks, waiting, description } = ongoing(t.id)
-          return asks || !!waiting || (!description && last.get(t.id)?.status === 'error')
+          const { asks, description } = ongoing(t.id)
+          return asks || (!description && last.get(t.id)?.status === 'error')
         })
       : [],
   }
@@ -263,7 +260,6 @@ export function RosterList({
   const ongoing = useOngoing(state)
   const today = new Date().toDateString()
   const hiddenUnread = hidden.filter((t) => unread.has(t.id)).length
-  const hiddenPaused = hidden.some((t) => ongoing(t.id).waiting)
   const hiddenAsks = hidden.some((t) => ongoing(t.id).asks)
   const hiddenCurrent = hidden.some((t) => t.id === current)
   const hiddenTitle = __BRANDED__ && phone ? 'Hidden chats' : 'Hidden Bots'
@@ -271,7 +267,6 @@ export function RosterList({
     hidden.length + (hidden.length === 1 ? ' chat' : ' chats'),
     hiddenUnread && hiddenUnread + ' unread',
     hiddenAsks && 'Needs you',
-    hiddenPaused && 'Paused tasks',
     hiddenCurrent && 'Current chat',
   ]
     .filter(Boolean)
@@ -349,8 +344,7 @@ export function RosterList({
   }
   function row(t: Thread, i: number, rows: Thread[]) {
     const m = last.get(t.id)
-    const { asks, running, queued, waiting, description: activity } = ongoing(t.id)
-    const paused = !asks && !running && !queued && !!waiting
+    const { asks, running, queued, description: activity } = ongoing(t.id)
     const failed = !activity && m?.status === 'error'
     const pinned = placement[t.id] === 'pinned'
     const concealed = placement[t.id] === 'hidden'
@@ -393,7 +387,6 @@ export function RosterList({
               {asks && <CircleHelp size={18} className="asks" aria-hidden />}
               {working && <Working color={bot ? botColor(bot) : 'var(--text)'} size={size} />}
               {!asks && !running && !!queued && <Clock3 size={16} className="queued" aria-hidden />}
-              {paused && <Pause size={16} className="paused" />}
               {failed && <CircleAlert size={16} className="failed" />}
               {(!roomy || desk) && unread.has(t.id) && <i aria-label="Unread" className="dot" />}
             </span>
@@ -500,13 +493,11 @@ export function RosterList({
           {groups.map(({ section: s, chats }) => {
             const active = chats.some((t) => t.id === current)
             const alerts = chats.filter((t) => unread.has(t.id)).length
-            const waiting = chats.some((t) => ongoing(t.id).waiting)
             const asks = chats.some((t) => ongoing(t.id).asks)
             const info = [
               chats.length + ' ' + (chats.length === 1 ? 'chat' : 'chats'),
               alerts && alerts + ' unread',
               asks && 'Needs you',
-              waiting && 'Paused tasks',
               active && 'Current chat',
             ]
               .filter(Boolean)
@@ -539,7 +530,6 @@ export function RosterList({
                     <span dir="auto">{expanded ? s.name : initials(s.name)}</span>
                     {s.collapsed && !!alerts && <i className="dot" />}
                     {s.collapsed && asks && <CircleHelp className="rs-asks" size={14} />}
-                    {s.collapsed && waiting && !asks && <Pause className="rs-wait" size={12} />}
                     {expanded && <small>{chats.length}</small>}
                   </button>
                   {__BRANDED__ ? (
@@ -623,7 +613,6 @@ export function RosterList({
               {expanded && <span>{hiddenTitle}</span>}
               {!showHidden && !!hiddenUnread && <i className="dot" />}
               {!showHidden && hiddenAsks && <CircleHelp size={14} className="rs-asks" />}
-              {!showHidden && hiddenPaused && !hiddenAsks && <Pause size={12} className="rs-wait" />}
               {expanded && <small>{hidden.length}</small>}
             </button>
             {!__BRANDED__ && (
@@ -914,9 +903,6 @@ export function HiddenChats({
                 {active.asks && <CircleHelp size={18} className="asks" aria-hidden />}
                 {active.running && !active.asks && <i aria-hidden="true" className="busy-ring" />}
                 {!active.asks && !active.running && !!active.queued && <Clock3 size={16} className="queued" aria-hidden />}
-                {!active.asks && !active.running && !active.queued && active.waiting && (
-                  <Pause size={16} className="paused" />
-                )}
                 {unread?.has(t.id) && <i className="dot" aria-hidden="true" />}
               </span>
               <b>{t.title}</b>

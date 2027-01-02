@@ -61,7 +61,7 @@ const headings: Record<Stage, string> = {
   starting: 'Opening microphone…',
   listening: 'Listening',
   review: 'Review your message',
-  waiting: 'Waiting for a reply…',
+  waiting: 'Working…',
   speaking: 'Reading reply',
   silent: 'Reply ready',
   next: 'Your turn next',
@@ -469,8 +469,6 @@ export default function VoiceMode({
   const speaking = stage === 'speaking'
   const waiting = stage === 'waiting'
   const latest = history.at(-1)
-  const queued =
-    waiting && state.runs.some((run) => run.id === runId && run.queued && run.status === 'working')
   const cancellable =
     waiting &&
     state.runs.some((run) => run.id === runId && run.threadId === thread.id && run.status === 'working')
@@ -526,7 +524,7 @@ export default function VoiceMode({
             </span>
           ))}
         </div>
-        <h3 role="status">{blocked ? 'Voice unavailable' : queued ? 'Queued in chat' : headings[stage]}</h3>
+        <h3 role="status">{blocked ? 'Voice unavailable' : headings[stage]}</h3>
         {blocked ? (
           <>
             <p role="alert">{blocked}</p>

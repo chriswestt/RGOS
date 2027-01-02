@@ -72,15 +72,6 @@
   right: 0;
   top: 1px;
 }
-.workspace:not(.expanded) .rs-wait {
-  position: absolute;
-  right: -3px;
-  bottom: 0;
-}
-.rs-wait {
-  color: var(--text);
-  fill: currentColor;
-}
 /* A bot in there waits for an answer. */
 .rs-asks {
   flex: none;

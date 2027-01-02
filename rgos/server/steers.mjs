@@ -1,6 +1,5 @@
-// A message the owner sends while a bot is working. It may join the running turn
-// at its next tool call, so "dont send it" arrives before the send. Until the
-// turn takes it, it is an ordinary queued message with its own run. One row here
+// A direct follow-up can join the running turn in its prompt or a tool
+// result. Keep its own run as a fallback until delivery succeeds. One row here
 // says where a taken message is now:
 //   taken    handed to this attempt of the turn, its own run will not start
 //   briefed  written into a later try's briefing, so it stays with the turn
@@ -20,6 +19,8 @@ const command = /^\s*\/(?:brief|browse)\b/i
 export function createSteers(db, {
   // The jobs of the tool turns that are running right now.
   jobs = () => [],
+  accepts = () => true,
+  background = () => false,
   // Whatever else makes a message more than plain words: files, a reply, a card.
   plain = () => true,
   // For a lone voice note: { words } once heard, { pending } while it is being
@@ -64,7 +65,7 @@ export function createSteers(db, {
   const running = (job) => jobs().some((live) => live.id === job?.id)
   // Only a root tool turn answering in a chat may be steered.
   const steerable = (job) =>
-    running(job) && !job.parent && !job.review && !job.boardTask && !job.webhook && !job.comparison &&
+    running(job) && accepts(job) && !job.parent && !job.review && !job.boardTask && !job.webhook && !job.comparison &&
     !job.specialists && !job.sequence && !job.visual && !job.computer
 
   // The messages that may join, in order. The first one that may not ends the
@@ -87,6 +88,7 @@ export function createSteers(db, {
       current.turn,
     )
     for (const run of later) {
+      if (background(run)) continue
       if (one(`SELECT 1 FROM steers WHERE runId=? AND jobId=? AND ${held}`, run.id, job.id)) continue
       const theirs = many(
         `SELECT j.id,j.state,j.parent,j.task,j.messageId,m.botId,m.threadId FROM jobs j
@@ -172,6 +174,15 @@ export function createSteers(db, {
   return {
     // The owner's later messages that may join this turn, oldest first.
     waiting,
+    // Claim a burst before the prompt, including when the last tool already returned.
+    collect(job) {
+      let count = 0
+      for (const { id } of waiting(job)) {
+        if (!this.take(job, id)) break
+        count++
+      }
+      return count
+    },
     // Everything he has waiting for this bot in this chat, also behind a message that may not
     // join. None of it is taken; it may still call something off.
     behind(job) {
@@ -266,6 +277,7 @@ export function createSteers(db, {
     linked: (runId) => tied(runId, ['answered', 'stopped']),
     // What the snapshot shows.
     marks() {
+      const joining = new Set()
       const marks = new Map()
       // Runs whose message a turn holds, with the empty reply to leave out.
       const holding = new Map()
@@ -275,10 +287,11 @@ export function createSteers(db, {
       }
       for (const job of jobs())
         for (const item of shown(job)) {
+          joining.add(item.runId)
           marks.set(item.id, 'waiting')
           reported.add(item.runId)
         }
-      return { marks, holding }
+      return { joining, marks, holding }
     },
     // Runs that started or stopped waiting since a client last could have seen them.
     moved() {

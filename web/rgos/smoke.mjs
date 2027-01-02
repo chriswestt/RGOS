@@ -325,7 +325,8 @@ try {
   await sidebar('Writer').locator('.failed').waitFor()
   online = false
   await runtime.action({ type: 'send', threadId: analyst.id, text: 'Paused test.', requestId: 'pause' })
-  await sidebar('Analyst').locator('.paused').waitFor()
+  await sidebar('Analyst').waitFor()
+  assert.equal(await sidebar('Analyst').locator('.paused').count(), 0)
   assert.equal(await sidebar('Analyst').locator('time').count(), 0)
   assert.equal(await firstChat.getAttribute('aria-label'), 'Writer')
   await screenshot('roster-phone')
@@ -352,7 +353,8 @@ try {
   await sidebar('Expand Hidden Bots').click()
   await sidebar('Analyst').click({ button: 'right' })
   await menuItem('Unhide').click()
-  await sidebar('Analyst').locator('.paused').waitFor()
+  await sidebar('Analyst').waitFor()
+  assert.equal(await sidebar('Analyst').locator('.paused').count(), 0)
   await screenshot('roster-desktop')
   for (const name of ['Writer', 'Friday review', 'Analyst']) {
     await manage(name)
