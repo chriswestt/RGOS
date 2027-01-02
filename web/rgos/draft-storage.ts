@@ -245,6 +245,7 @@ export async function storeDraft(
     quoteRange: draft.quoteRange,
     target: draft.target,
     model: draft.model,
+    modelOptions: draft.modelOptions,
     comparison: draft.comparison,
     files,
     outgoing: draft.outgoing,
@@ -360,6 +361,11 @@ export async function restoreDraft(
   const { next } = input
   check(next === undefined || (typeof next === 'string' && next.length <= 16000 && !next.includes('\0')))
   check(input.model === '' || models.includes(input.model))
+  if (input.modelOptions !== undefined) {
+    const { variant, fast, effort } = input.modelOptions
+    check(input.model !== '' && typeof variant === 'string' && !!variant &&
+      (fast === undefined || typeof fast === 'boolean') && (effort === undefined || typeof effort === 'string'))
+  }
   if (input.comparison !== undefined) {
     const { models: choices, writer } = input.comparison
     check(
@@ -417,6 +423,7 @@ export async function restoreDraft(
     replyTo: input.replyTo,
     quoteRange: input.quoteRange,
     model: input.model,
+    modelOptions: input.modelOptions,
     comparison: input.comparison,
     target: input.target,
     files,

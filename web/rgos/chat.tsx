@@ -37,7 +37,6 @@ import {
   ArrowLeft,
   ArrowUp,
   Camera,
-  Cpu,
   Image,
   AudioLines,
   Blocks,
@@ -80,6 +79,7 @@ import {
   type Comparison,
   type QuoteRange,
   type Model,
+  type ModelOptions,
   type Bot,
   type Message,
   type Action,
@@ -138,7 +138,7 @@ import { aside, BotExchange, BotLine, botTalk, otherSide, useExchangeDoor } from
 import { Avatar, botColor, Popup, Portrait, ProviderLogo } from './marks'
 import { usePreferences } from './preferences'
 import type { Destination } from './connections'
-import './composer-model.css'
+import { availableModel, ModelPicker } from './model-picker'
 import './recall.css'
 import { canOpenPage, pageTitle, showsAsPage, type PageSession } from './page-model'
 import './page-card.css'
@@ -341,6 +341,7 @@ export type Draft = {
   quoteRange?: QuoteRange
   target: string
   model: Model | ''
+  modelOptions?: ModelOptions
   comparison?: Comparison
   files?: PendingFile[]
   // Files too big to save with a draft. Each has to be chosen again.
@@ -370,6 +371,7 @@ function submission(threadId: string, draft: Draft) {
     replyTo: draft.replyTo,
     quoteRange: draft.quoteRange,
     model: draft.model || undefined,
+    modelOptions: draft.modelOptions,
     comparison: draft.comparison,
     botId: draft.target || undefined,
   }
@@ -481,16 +483,20 @@ function ChatView({
   const members = thread.botIds.map((id) => state.bots.find((b) => b.id === id)!)
   const [target, choose] = useState(written?.target || '')
   const agent = members.find((b) => b.id === target) || members[0]
-  const [override, setModel] = useState<Model | ''>(written?.model || '')
+  const [model, setProvider] = useState<Model | ''>(written?.model || '')
+  const [modelOptions, setOptions] = useState(written?.modelOptions)
+  function setModel(provider: Model | '', options?: ModelOptions) {
+    setProvider(provider)
+    setOptions(options)
+  }
   const [comparison, setComparison] = useState<Comparison | undefined>(written?.comparison)
   const [setup, configure] = useState(false)
   const [gallery, reviewAnswers] = useState('')
   const groupAuto = thread.group && !target
   const allowed = agent.order.filter((id) => !groupAuto || members.every((b) => b.order.includes(id)))
-  const model = override
   const wrongRecipient = !!target && agent.id !== target
   const wrongModel =
-    (!!model && !allowed.includes(model)) ||
+    (!!model && (!allowed.includes(model) || !availableModel(state.providers, model, modelOptions))) ||
     (!!comparison && (groupAuto || comparison.models.some((id) => !allowed.includes(id))))
   const [vault, setVault] = useState<VaultSeed>()
   const [text, setText] = useState(written?.text || '')
@@ -747,13 +753,13 @@ function ChatView({
     if (pending || (!__BRANDED__ && chatSecret(text))) return
     // A key typed by hand is never stored, not even its first half.
     // A message already on its way stays whole, so Send again is the same one.
-    const whole: Draft = { skipSkills, files, missing, text, replyTo, quoteRange, target, model, comparison }
+    const whole: Draft = { skipSkills, files, missing, text, replyTo, quoteRange, target, model, modelOptions, comparison }
     if (outgoing.current && outgoing.current.payload !== submission(thread.id, whole).key) outgoing.current = undefined
     const kept = __BRANDED__ && !outgoing.current ? storable(text, held.current) : text
     const draft = { ...whole, text: kept }
     if (kept || files.length || missing || replyTo) drafts.update(thread.id, { ...draft, outgoing: outgoing.current })
     else drafts.update(thread.id)
-  }, [files, missing, text, replyTo, quoteRange, target, model, comparison, drafts, thread.id, pending, skipSkills])
+  }, [files, missing, text, replyTo, quoteRange, target, model, modelOptions, comparison, drafts, thread.id, pending, skipSkills])
   useEffect(() => {
     if (__BRANDED__) fetchAhead(state)
   }, [])
@@ -850,13 +856,6 @@ function ChatView({
     anchor.current = undefined
   }, [first])
   const connected = (target ? [agent] : members).some((b) => b.order.some((p) => state.providers[p].ready))
-  const activeModel = comparison || (groupAuto && !model) ? undefined : model || agent.order[0]
-  const modelLabel = comparison ? comparison.models.length + ' models' : activeModel ? names[activeModel] : 'Auto'
-  function modelStatus(id: Model) {
-    const provider = state.providers[id]
-    const status = provider?.quotaHold ? 'Usage limit · skipped' : provider?.ready ? 'Connected' : 'Not connected'
-    return !groupAuto && agent.order[0] === id ? 'Preferred · ' + status : status
-  }
   const latest = rows.at(-1)
   const prefs = usePreferences()
   // Redraw when a phone turns or a window crosses the phone width.
@@ -877,9 +876,12 @@ function ChatView({
   }
   const unavailable = !!replyTo && !canReply(byId.get(replyTo))
   if (picker && !canReply(byId.get(picker.id))) pick(undefined)
-  const dictation = useMessageDictation(text, setText, setError, () => void send())
+  const canDictate = state.dictation || !!Recognition
+  const dictateTitle = state.dictation ? 'Dictate on your private RGOS server' : 'Dictate message'
+  const dictation = useMessageDictation(text, setText, setError, () => void send(), state.dictation ? state.csrf : undefined)
   const { listening, stopping, speaking, value: draftValue } = dictation
-  const needsText = (!!replyTo || !!comparison) && !draftValue.trim() && !!files.length
+  const hasWords = !!draftValue.trim() || dictation.audio
+  const needsText = (!!replyTo || !!comparison) && !hasWords && !!files.length
   const [scheduled, setScheduled] = useState<{ text: string; suggestion?: Suggestion }>()
   const photos =
     files.length &&
@@ -907,7 +909,7 @@ function ChatView({
     !missing &&
     !wrongRecipient &&
     !wrongModel &&
-    (!!draftValue.trim() || !!files.length)
+    (hasWords || !!files.length)
   function quote(id: string, composing = false, range?: QuoteRange, answerRun?: string) {
     const source = byId.get(id)
     if (!source || !canReply(source))
@@ -972,7 +974,7 @@ function ChatView({
   const [messageMenu] = useState(() => Menu.createHandle<Message>())
   const unconfirmedSend =
     !waiting && !!draft?.outgoing && draft.outgoing.payload ===
-    submission(thread.id, { text, files, replyTo, quoteRange, target, model, comparison }).key
+    submission(thread.id, { text, files, replyTo, quoteRange, target, model, modelOptions, comparison }).key
   const canUseSkill =
     !!state.skills && !locked && !listening && !openingDrafts && !unconfirmedSend
   useEffect(() => {
@@ -1751,7 +1753,7 @@ function ChatView({
     }
     const current: Draft = image
       ? { files: image.items, text: image.question, model: image.provider, target: '' }
-      : { files, text: message, replyTo, quoteRange, target, model, comparison, skipSkills }
+      : { files, text: message, replyTo, quoteRange, target, model, modelOptions, comparison, skipSkills }
     if (!image && attachedSkill) {
       current.text = message.trimEnd() + '\n\n[Skill · ' + attachedSkill.name + ']\n' + attachedSkill.body
       if (current.text.length > 16000) {
@@ -1874,7 +1876,7 @@ function ChatView({
     setReplyTo(saved.replyTo)
     setQuoteRange(saved.quoteRange)
     choose(saved.target)
-    setModel(saved.model)
+    setModel(saved.model, saved.modelOptions)
     setComparison(saved.comparison)
     outgoing.current = saved.outgoing
   }
@@ -2038,6 +2040,7 @@ function ChatView({
           : bots.length > 1 && mentioned(owner.text, members).sort().join() === bots.sort().join()
       if (
         !sameBots ||
+        (run.modelOptions && (!model || !availableModel(state.providers, model, run.modelOptions))) ||
         (model && !bots.every((id) => members.find((b) => b.id === id)?.order.includes(model))) ||
         (sent.replyTo ?? undefined) !== quoted ||
         (quoted && !canReply(byId.get(quoted)))
@@ -2049,6 +2052,7 @@ function ChatView({
         text: owner.text,
         botId: thread.group && bots.length === 1 ? bot : undefined,
         model,
+        modelOptions: run.modelOptions,
         replyTo: quoted,
         quoteRange: quoted ? owner.quoteRange : undefined,
       }
@@ -4101,6 +4105,14 @@ function ChatView({
                 </button>
               </p>
             )}
+            {listening && state.dictation && (
+              <div className="dr-strip" role="status">
+                <span className="dr-saved">
+                  {dictation.starting ? 'Opening microphone…' :
+                    stopping ? 'Finishing transcript…' : 'Transcribing on your private RGOS server'}
+                </span>
+              </div>
+            )}
             {openingDrafts && (!!text || !!files.length) && (
               <div className="dr-strip" role="status">
                 <span className="dr-saved">
@@ -4490,7 +4502,7 @@ function ChatView({
               maxLength={16000}
               placeholder={
                 listening
-                  ? 'Listening…'
+                  ? dictation.starting ? 'Opening microphone…' : stopping ? 'Finishing…' : 'Listening…'
                   : replying
                   ? 'Reply…'
                   : (__BRANDED__ && phoneSize.matches ? 'Ask ' : 'Message ') + thread.title
@@ -4606,104 +4618,31 @@ function ChatView({
                 ))}
               </Popup>
             )}
-            <Popup
-              label="Model for this message"
-              description={activeModel ? modelLabel + ' · ' + modelStatus(activeModel) : modelLabel}
-              variant="model-menu"
-              className={
-                'chip select-model' + (__BRANDED__ ? ' compact' : '') + (comparison || model ? ' override' : '')
-              }
-              button={
-                <>
-                  {comparison ? (
-                    <Columns2 size={17} />
-                  ) : activeModel ? (
-                    <ProviderLogo id={activeModel} size={17} />
-                  ) : (
-                    __BRANDED__ && <Cpu size={16} />
-                  )}
-                  <span className={groupAuto && !model ? 'auto-mark' : undefined}>{modelLabel}</span>
-                  <ChevronDown size={13} />
-                </>
-              }
-            >
-              <div className="caption">For this message</div>
-              {groupAuto && (
-                <Menu.Item
-                  disabled={pending}
-                  aria-label="Auto"
-                  aria-current={!model || undefined}
-                  onClick={() => {
-                    setComparison(undefined)
-                    setModel('')
-                    setReviewModel(undefined)
-                    field.current?.focus()
-                  }}
-                >
-                  <Users />
-                  Bot defaults{!model && <Check className="trailing" />}
-                </Menu.Item>
-              )}
-              {allowed.map((id) => (
-                <Menu.Item
-                  key={id}
-                  aria-label={names[id]}
-                  aria-description={modelStatus(id)}
-                  aria-current={activeModel === id || undefined}
-                  disabled={pending || wrongRecipient}
-                  onClick={() => {
-                    setComparison(undefined)
-                    setModel(!groupAuto && id === agent.order[0] ? '' : id)
-                    setReviewModel(id === 'chatgpt' || id === 'claude' ? id : undefined)
-                    field.current?.focus()
-                  }}
-                >
-                  <ProviderLogo id={id} size={21} />
-                  <div>
-                    <b>{names[id]}</b>
-                    <small>{modelStatus(id)}</small>
-                  </div>
-                  {activeModel === id && <Check size={16} className="trailing" />}
-                </Menu.Item>
-              ))}
-              {!groupAuto && allowed.length > 1 && (
-                <Menu.Item
-                  disabled={pending || wrongRecipient}
-                  aria-label="Compare models"
-                  aria-current={comparison ? true : undefined}
-                  onClick={() => configure(true)}
-                >
-                  <Columns2 size={21} />
-                  <div>
-                    <b>Compare models</b>
-                    <small>Up to four independent answers</small>
-                  </div>
-                  {comparison && <Check size={16} className="trailing" />}
-                </Menu.Item>
-              )}
-              {!allowed.length && <div className="menu-note">Choose a group member to select a model.</div>}
-              <Menu.Separator />
-              {!groupAuto && (
-                <Menu.Item disabled={wrongRecipient} onClick={() => edit(agent)}>
-                  <Settings2 />
-                  Default and fallback order
-                </Menu.Item>
-              )}
-              <Menu.Item onClick={() => connect()}>
-                <Blocks />
-                Connect subscriptions
-              </Menu.Item>
-            </Popup>
+            <ModelPicker
+              allowed={allowed}
+              providers={state.providers}
+              model={model}
+              options={modelOptions}
+              groupAuto={groupAuto}
+              comparing={comparison?.models.length}
+              disabled={pending || wrongRecipient}
+              color={botColor(agent)}
+              select={(id, options) => {
+                setComparison(undefined)
+                setModel(!options && !groupAuto && id === agent.order[0] ? '' : id, options)
+                setReviewModel(id === 'chatgpt' || id === 'claude' ? id : undefined)
+              }}
+            />
             {listening && (
-              <DictationControl stopping={stopping} speaking={speaking} stop={() => dictation.stop()} />
+              <DictationControl starting={dictation.starting} stopping={stopping} speaking={speaking} stop={() => dictation.stop()} />
             )}
             {!pending && !listening && (!__BRANDED__ || !thread.group || !!text.trim() || !!files.length) && (
-              __BRANDED__ && Recognition ? (
+              __BRANDED__ && canDictate ? (
                 <button
                   className="compose-circle note-button"
                   type="button"
                   aria-label="Dictate message"
-                  title="Dictate message"
+                  title={dictateTitle}
                   onClick={dictate}
                 >
                   <Mic size={16} />
@@ -4737,13 +4676,13 @@ function ChatView({
                 className={'compose-circle voice' + (thread.group ? ' group-mic' : '')}
                 type="button"
                 aria-label={
-                  !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
+                  !thread.group ? 'Call ' + agent.name : canDictate ? 'Dictate message' : 'Record voice message'
                 }
                 title={
-                  !thread.group ? 'Call ' + agent.name : Recognition ? 'Dictate message' : 'Record voice message'
+                  !thread.group ? 'Call ' + agent.name : canDictate ? dictateTitle : 'Record voice message'
                 }
                 onClick={() =>
-                  !thread.group ? setTool('call') : Recognition ? dictate() : setTool('record')
+                  !thread.group ? setTool('call') : canDictate ? dictate() : setTool('record')
                 }
               >
                 {thread.group ? (
@@ -4755,13 +4694,13 @@ function ChatView({
                   </>
                 )}
               </button>
-            ) : Recognition && !text.trim() && !files.length && !pending && !listening ? (
+            ) : canDictate && !text.trim() && !files.length && !pending && !listening ? (
               <button
                 key="dictate"
                 className="compose-circle voice"
                 type="button"
                 aria-label="Dictate message"
-                title="Dictate message"
+                title={dictateTitle}
                 onClick={dictate}
               >
                 <AudioLines size={19} strokeWidth={2.6} />
@@ -4775,7 +4714,7 @@ function ChatView({
                 onMouseDown={(e) => {
                   if (__BRANDED__) e.preventDefault()
                 }}
-                disabled={stopping || (!canSend && !(stuck && !!text.trim())) || (listening && !draftValue.trim())}
+                disabled={stopping || (!canSend && !(stuck && !!text.trim())) || (listening && (state.dictation ? !dictation.audio : !hasWords))}
                 aria-label={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : 'Send'}
                 title={stopCommand ? (singleTask ? 'Stop current task' : 'Choose task to stop') : undefined}
               >

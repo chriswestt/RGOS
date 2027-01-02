@@ -2,6 +2,7 @@
 // speech APIs. No microphone, speakers, model account or outside connection.
 import { chromium, devices, expect, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
+import { pickDefaultModel } from './check-ui-d.mjs'
 import { once } from 'node:events'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -236,7 +237,7 @@ try {
   const composer = page.locator('.composer textarea')
   await composer.fill('Private unfinished draft')
   await button('Model for this message').tap()
-  await page.getByRole('menuitem', { name: 'ChatGPT', exact: true }).tap()
+  await pickDefaultModel(page, 'ChatGPT', 'tap')
   await open()
   await expect(dialog).toContainText('No on-device voice')
   await expect(button('Start', dialog)).toHaveCount(0)

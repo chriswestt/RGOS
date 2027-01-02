@@ -7,6 +7,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { pickChatTool, showSettingsPart } from './check-ui.mjs'
+import { restoreComparisonFixture } from './check-ui-d.mjs'
 
 const listeners = new Set()
 const runtime = createRuntime({
@@ -177,8 +178,10 @@ try {
   await selection.focus()
   await selection.evaluate((el) => el.setSelectionRange(0, 10))
   await btn('Quote selection').tap()
-  await btn('Model for this message').tap()
-  await menu('Compare models').tap()
+  await expect(page.locator('.dr-saved[aria-busy="false"]')).toBeVisible()
+  await restoreComparisonFixture(page, bot.threadId)
+  await expect(reply).toBeVisible()
+  await btn('Edit model comparison').tap()
   await btn('Use 2 models').tap()
   await page.getByLabel('Choose attachments').setInputFiles({
     name: 'report.pdf',

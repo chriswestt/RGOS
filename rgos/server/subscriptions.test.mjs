@@ -35,6 +35,17 @@ if (args[0]==='auth' && args[1]==='status') {
     const msg = JSON.parse(line)
     fs.appendFileSync(home+'/wire', line+'\n')
     if(msg.method==='initialize') console.log(JSON.stringify({id:1,result:{codexHome:process.env.CODEX_HOME}}))
+    if(msg.method==='model/list') {
+      const data=[
+        {model:'gpt-5.6-sol',displayName:'PRIVATE',isDefault:true,defaultReasoningEffort:'low',
+          supportedReasoningEfforts:['low','max','ultra','unknown'].map(reasoningEffort=>({reasoningEffort})),
+          serviceTiers:[{id:'priority'}]},
+        {model:'gpt-5.2',supportedReasoningEfforts:[{reasoningEffort:'high'}],serviceTiers:[]},
+        {model:'gpt-5.6-private',hidden:true},
+        {model:'--unsafe'},
+      ]
+      console.log(JSON.stringify({id:2,result:{data}}))
+    }
     if(msg.method==='account/read') {
       const type = fs.existsSync(home+'/wrong')?'apiKey':'chatgpt'
       const account = {type,email:'owner@example.invalid',planType:'plus',other:'PRIVATE'}
@@ -43,7 +54,18 @@ if (args[0]==='auth' && args[1]==='status') {
   })
 } else if (args[0]==='-p') {
   const input = fs.readFileSync(0,'utf8')
-  if (fs.existsSync(home+'/quota')) console.log(JSON.stringify({type:'result',is_error:true,result:'Usage limit reached'}))
+  if (args.includes('--input-format')) {
+    const msg = JSON.parse(input)
+    fs.appendFileSync(home+'/wire', input)
+    const models = ['default','opus','sonnet','fable'].map(value=>({value,
+      resolvedModel:value==='fable'?'claude-fable-5-2':value==='sonnet'?'claude-sonnet-5-6':'claude-opus-5-6',
+      supportsFastMode:true,supportsEffort:true,supportedEffortLevels:['low','xhigh','max'],description:'PRIVATE'}))
+    console.log(JSON.stringify({type:'control_response',response:{request_id:msg.request_id,subtype:'success',response:{models}}}))
+  } else if (fs.existsSync(home+'/quota')) console.log(JSON.stringify({type:'result',is_error:true,result:'Usage limit reached'}))
+  else if(args.includes('--include-partial-messages')){
+    console.log(JSON.stringify({type:'system',subtype:'init',session_id:'s',tools:[]}))
+    console.log(JSON.stringify({type:'result',subtype:'success',session_id:'s',result:input}))
+  }
   else console.log(JSON.stringify({type:'result',subtype:'success',result:input}))
 } else if (args[0]==='exec') {
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:fs.readFileSync(0,'utf8')}}))
@@ -87,6 +109,79 @@ async function setup(t) {
 const row = (response, id) => response.providers.find((p) => p.id === id)
 const chat = { provider: 'chatgpt' }
 const enable = { ...chat, action: 'enable', confirmed: true }
+
+test('catalog probes are shared, metadata-only and limited to signed-in models', async (t) => {
+  const f = await setup(t)
+  let updates = 0
+  const service = f.create({ onModelsChange: () => updates++ })
+  t.after(() => service.close())
+  for (const provider of ['claude', 'chatgpt']) {
+    await service.action({ provider, action: 'prepare' })
+    await writeFile(join(f.home(provider), 'approved'), '')
+    await service.action({ ...enable, provider })
+  }
+  await service.action({ ...enable, provider: 'gemini', model: 'gemini-test' })
+  const first = await service.availability({ models: true })
+  assert.equal(first.chatgpt.models, undefined)
+  assert.deepEqual(first.gemini.models, [{ id: 'gemini-test', label: 'gemini-test', default: true }])
+  const providers = await Promise.all(['chatgpt', 'claude'].map(async (waitFor) =>
+    (await service.availability({ models: true, waitFor }))[waitFor]))
+  assert.equal(updates, 2)
+  assert.deepEqual(providers[0].models, [
+    { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', default: true, efforts: ['low', 'max', 'ultra'], defaultEffort: 'low', fast: true },
+    { id: 'gpt-5.2', label: 'GPT-5.2', efforts: ['high'] },
+  ])
+  assert.deepEqual(providers[1].models, [
+    { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', default: true, efforts: ['low', 'xhigh', 'max'] },
+    { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', efforts: ['low', 'xhigh', 'max'] },
+  ])
+  assert.doesNotMatch(JSON.stringify(await service.availability({ models: true })), /PRIVATE|example\.invalid/)
+  const wire = async (id) => (await readFile(join(f.home(id), 'wire'), 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.deepEqual((await wire('chatgpt')).map((x) => x.method), ['initialize', 'initialized', 'model/list'])
+  assert.deepEqual(await wire('claude'), [{ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }])
+  await service.action({ ...chat, action: 'disable' })
+  assert.equal((await service.availability({ models: true })).chatgpt.models, undefined)
+})
+
+test('model selections change the actual client invocation, stay on their provider and reject unsupported settings', async (t) => {
+  const f = await setup(t)
+  const service = f.create()
+  t.after(() => service.close())
+  for (const provider of ['claude', 'chatgpt']) {
+    await service.action({ provider, action: 'prepare' })
+    await writeFile(join(f.home(provider), 'approved'), '')
+    await service.action({ ...enable, provider })
+  }
+  const turn = (id, modelOptions, tools) => service.runWithFallback([id], 'hello', {
+    modelProvider: id, modelOptions, tools,
+  })
+  const last = async (id) => (await f.calls(id)).at(-1).args
+  for (const fast of [true, false]) {
+    const tools = fast ? { web: true } : undefined
+    assert.equal((await turn('chatgpt', { variant: 'gpt-5.6-sol', effort: 'ultra', fast }, tools)).text, 'hello')
+    const codex = await last('chatgpt')
+    assert.equal(codex[codex.indexOf('--model') + 1], 'gpt-5.6-sol')
+    assert(codex.includes('model_reasoning_effort="ultra"'))
+    assert(codex.includes(fast ? 'service_tier="fast"' : 'service_tier="default"'))
+    assert.equal(codex.at(-1), '-')
+    assert.equal((await turn('claude', { variant: 'claude-sonnet-5-6', effort: 'max' }, tools)).text, 'hello')
+    const claude = await last('claude')
+    assert.equal(claude[claude.indexOf('--model') + 1], 'claude-sonnet-5-6')
+    assert.equal(claude[claude.indexOf('--effort') + 1], 'max')
+    assert(claude.includes('--restricted'))
+  }
+  for (const options of [
+    { variant: 'gpt-5.2', fast: true }, { variant: 'gpt-5.2', effort: 'ultra' },
+    { variant: 'gpt-5.6-private' }, { variant: 'gpt-5.6-sol', fast: 'true' }, { variant: '--unsafe' },
+  ]) await assert.rejects(turn('chatgpt', options), { code: 'unavailable' })
+  await assert.rejects(turn('claude', { variant: 'claude-opus-5-6', fast: true }), { code: 'unavailable' })
+  await writeFile(join(f.home('claude'), 'quota'), '')
+  const result = await service.runWithFallback(['claude', 'chatgpt'], 'hello', {
+    modelProvider: 'claude', modelOptions: { variant: 'claude-opus-5-6', effort: 'xhigh' },
+  })
+  assert.equal(result.provider, 'chatgpt')
+  assert.doesNotMatch(JSON.stringify(await last('chatgpt')), /--model|service_tier|reasoning_effort/)
+})
 
 test('owner identity requires a fresh verified sign-in and stays out of settings and readiness', async (t) => {
   const f = await setup(t)

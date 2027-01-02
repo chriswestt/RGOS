@@ -2,6 +2,7 @@
 import { chromium } from '@playwright/test'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
+import { pickDefaultModel } from './check-ui-d.mjs'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
@@ -175,9 +176,9 @@ try {
   await p.getByRole('menuitem', { name: /^Reply to/ }).click()
   await menuItem('Writer').click()
   await btn('Model for this message').click()
-  await menuItem('ChatGPT').waitFor()
+  await p.getByRole('tab', { name: 'ChatGPT' }).waitFor()
   await screenshot('model-menu')
-  await menuItem('ChatGPT').click()
+  await pickDefaultModel(p, 'ChatGPT')
   await p.getByLabel('Message', { exact: true }).fill('Double-check the conclusion.')
   await btn('Send').click()
   await p

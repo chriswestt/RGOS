@@ -272,7 +272,7 @@ function About() {
   )
 }
 
-function Microphone() {
+function Microphone({ dictation }: { dictation?: boolean }) {
   const [input, setInput] = useState(recordingInput)
   const [devices, setDevices] = useState<RecordingInput[]>()
   const [error, warn] = useState('')
@@ -323,7 +323,7 @@ function Microphone() {
             <span className="rp-detail" role="status">
               {missing
                 ? 'Unavailable. Choose another input before recording.'
-                : error || 'For voice notes, until you reload.'}
+                : error || (dictation ? 'For voice notes and private server dictation until you reload.' : 'For voice notes, until you reload.')}
             </span>
           </span>
           <Select.Root
@@ -408,7 +408,7 @@ function Microphone() {
       {error && <div className="rp-row" role="alert">{error}</div>}
       <div className="rp-row">
         <span className="rp-detail">
-          This microphone is used for voice notes until you reload the tab. Browser dictation, live
+          This microphone is used for voice notes{dictation && ' and private server dictation'} until you reload the tab. Browser dictation, live
           transcripts and calls use the system input.
         </span>
       </div>
@@ -527,7 +527,7 @@ function Appearance({ thread, state, edit, part }: Pick<SettingsProps, 'thread' 
           />
         </div>
         {__BRANDED__ && markdown}
-        {__BRANDED__ && <Microphone />}
+        {__BRANDED__ && <Microphone dictation={state.dictation} />}
       </Section>}
     </>
   )
@@ -1149,7 +1149,7 @@ export default function Settings({
             {(!part || part === 'Appearance' || part === 'Input') && (
               <Appearance thread={thread} state={state} edit={edit} part={part} />
             )}
-            {!__BRANDED__ && <Microphone />}
+            {!__BRANDED__ && <Microphone dictation={state.dictation} />}
             {(!part || part === 'Input') && <Section title="Navigation"><button className="rp-row" onClick={shortcuts}><span className="rp-grow">Keyboard shortcuts</span><ChevronRight size={15}/></button></Section>}
             {(!part || part === 'Notifications') && notifications}
             {(!part || part === 'Drafts') && <Section title="Drafts">

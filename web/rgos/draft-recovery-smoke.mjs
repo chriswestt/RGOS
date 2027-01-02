@@ -11,7 +11,7 @@ import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { createAttachments } from '../../rgos/server/attachments.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { pickChatTool, showSettingsPart } from './check-ui.mjs'
-import { openReplyTo } from './check-ui-d.mjs'
+import { openReplyTo, pickDefaultModel } from './check-ui-d.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-drafts-'))
 const listeners = new Set()
@@ -170,7 +170,7 @@ try {
   await openReplyTo(page)
   await menu('Bob').click()
   await button('Model for this message').click()
-  await menu('Gemini').click()
+  await pickDefaultModel(page, 'Gemini', 'click')
   const note = 'Private timeline • 13'
   const file = {
     name: 'unreleased-takes.txt',
@@ -344,7 +344,7 @@ try {
   await openReplyTo(page)
   await menu('Bob').click()
   await button('Model for this message').click()
-  await menu('Gemini').click()
+  await pickDefaultModel(page, 'Gemini', 'click')
   await field.fill('Wait for a model selection')
   await saved()
   await runtime.action({ type: 'updateBot', botId: bob.botId, name: 'Bob', order: ['claude'] })
@@ -353,7 +353,7 @@ try {
   await expect(button('Send')).toBeDisabled()
   await expect(page.getByText(/model is no longer allowed/)).toBeVisible()
   await button('Model for this message').click()
-  await menu('Claude').click()
+  await pickDefaultModel(page, 'Claude', 'click')
   await expect(button('Send')).toBeEnabled()
   await field.fill('')
   await count(0)

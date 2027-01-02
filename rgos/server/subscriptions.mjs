@@ -1,4 +1,5 @@
 import { createPlanUsage } from './plan-usage.mjs'
+import { createModelCatalog, validModelOptions } from './model-catalog.mjs'
 import { loginClaude } from './claude-login.mjs'
 import { loginChatGPT } from './chatgpt-login.mjs'
 import { execFile } from 'node:child_process'
@@ -161,6 +162,7 @@ export function createSubscriptions({
   signInClients = browserClients,
   open = openBrowser,
   onAccountChange = () => {},
+  onModelsChange = () => {},
 }) {
   directory = resolve(directory)
   const file = join(directory, 'subscriptions.json')
@@ -200,6 +202,18 @@ export function createSubscriptions({
   }
 
   const plans = createPlanUsage({ settingsFor })
+  const catalog = createModelCatalog(settingsFor, onModelsChange)
+
+  async function readiness({ models = false, waitFor } = {}) {
+    const providers = await availability(settingsFor)
+    if (!models) return providers
+    await Promise.all(PROVIDERS.map(async (id) => {
+      if (!providers[id].ready) return catalog.clear(id)
+      const variants = await catalog.read(id, waitFor === id)
+      if (variants.length) providers[id] = { ...providers[id], models: variants }
+    }))
+    return providers
+  }
 
   async function status() {
     return {
@@ -237,6 +251,7 @@ export function createSubscriptions({
     saveSelections(directory, file, next)
     saved = next
     plans.clear(id)
+    catalog.clear(id)
     if (changed) onAccountChange(id)
   }
 
@@ -357,6 +372,7 @@ export function createSubscriptions({
       throw issue('Update the RGOS window to use browser sign-in.')
     if (action === 'check') {
       plans.clear(id)
+      catalog.clear(id)
       clearSignInCheck(id)
       return {}
     }
@@ -446,14 +462,21 @@ export function createSubscriptions({
     identity: plans.identity,
     close() {
       plans.close()
+      catalog.close()
       closed = true
       stop()
     },
-    availability: () => availability(settingsFor),
+    availability: readiness,
     runWithFallback: (order, prompt, options) =>
       runWithFallback(order, prompt, {
         ...options,
-        run: (id, text, opts) => runProvider(id, text, { ...opts, directory }, settingsFor(id)),
+        run: async (id, text, opts) => {
+          // A fallback, assistant or later step gets its own provider defaults.
+          const choice = id === options?.modelProvider ? options.modelOptions : undefined
+          if (choice && !validModelOptions(await catalog.read(id, true), choice))
+            throw Object.assign(Error(), { code: 'unavailable' })
+          return runProvider(id, text, { ...opts, directory, modelOptions: choice }, settingsFor(id))
+        },
       }),
   }
 }

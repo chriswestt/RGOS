@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
-import { openReplyTo } from './check-ui-d.mjs'
+import { openReplyTo, pickDefaultModel } from './check-ui-d.mjs'
 
 const listeners = new Set()
 // The last steps make the provider fail outright or ask for a later retry.
@@ -107,7 +107,7 @@ try {
   await openReplyTo(page, 'tap')
   await menu('Bob').tap()
   await btn('Model for this message').tap()
-  await menu('Gemini').tap()
+  await pickDefaultModel(page, 'Gemini', 'tap')
   const text = 'Please clarify.'
   await field.fill(text)
   await reply(1)

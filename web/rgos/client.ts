@@ -5,6 +5,15 @@ import type { Turn } from './browser-takeover'
 import type { ToolStep } from './tool-steps'
 export const names = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok', chatgpt: 'ChatGPT' }
 export type Model = keyof typeof names
+export type ModelVariant = {
+  id: string
+  label: string
+  default?: boolean
+  efforts?: string[]
+  defaultEffort?: string
+  fast?: boolean
+}
+export type ModelOptions = { variant: string; effort?: string; fast?: boolean }
 export type Attachment = { id: string; name: string; type: string; size: number; deleted?: boolean }
 export const models = Object.keys(names) as Model[]
 export type Bot = {
@@ -34,6 +43,8 @@ export type Thread = {
 type State = 'working' | 'paused' | 'error' | 'done' | 'stopped'
 export type Comparison = { models: Model[]; writer?: Model }
 export type Run = {
+  model?: Model
+  modelOptions?: ModelOptions
   approvalMessageId?: string
   routineId?: string
   alertTargets?: { botId?: string; messageId?: string }[]
@@ -221,6 +232,8 @@ export type Snapshot = {
   skills?: Skill[]
   backgroundExports?: boolean
   cursor?: string
+  rosterVersion?: string
+  routineVersion?: string
   bots: Bot[]
   threads: Thread[]
   runs: Run[]
@@ -232,6 +245,7 @@ export type Snapshot = {
   sessionAlerts?: boolean
   browserEnabled?: boolean
   vaultEnabled?: boolean
+  dictation?: boolean
   signInsEnabled?: boolean
   approvalRules?: { id: string; botId: string; tool: string; title: string; scope: string }[]
   macAlerts?: boolean
@@ -245,6 +259,7 @@ export type Snapshot = {
     {
       reason: string
       ready: boolean
+      models?: ModelVariant[]
       quotaHold?: { since: number }
       lastAttempt?: { outcome: string; ended: number }
     }
@@ -322,7 +337,7 @@ export function followSend(from: MessageFocus | undefined, focus: MessageFocus |
   return !__BRANDED__ || (from === focus && (!!focus || following))
 }
 
-// Every read lists all bots, chats and accounts, even when one message changed.
+// A read may list every chat or account even when one message changed.
 // Keep the earlier object for each unchanged entry so its part of the screen
 // has nothing to redraw.
 function keep<T>(previous: T, next: T): T {
@@ -351,6 +366,18 @@ export function mergeSnapshot(
   previous: Snapshot | undefined,
   next: Snapshot & { delta?: boolean },
 ): Snapshot {
+  // The server can omit unchanged lists only on a delta for this login.
+  if (next.delta) {
+    if (!previous || previous.csrf !== next.csrf) throw Error('Missing initial conversation state.')
+    if (next.rosterVersion && !next.bots) {
+      if (next.rosterVersion !== previous.rosterVersion) throw Error('Missing bot list.')
+      next = { ...next, bots: previous.bots }
+    }
+    if (next.routineVersion && !next.routines) {
+      if (next.routineVersion !== previous.routineVersion) throw Error('Missing routine list.')
+      next = { ...next, routines: previous.routines }
+    }
+  }
   // An older host or an incomplete probe can omit an account entirely.
   // Keep local tools available and fail closed for every omitted provider.
   if (models.some((id) => !next.providers?.[id])) {
@@ -358,6 +385,7 @@ export function mergeSnapshot(
     for (const id of models) providers[id] ??= { ready: false, reason: 'Account status unavailable.' }
     next = { ...next, providers }
   }
+  if (previous?.csrf !== next.csrf) previous = undefined
   next = settle(previous, next)
   // RGOS stores both halves of a private exchange in the recipient’s
   // chat. Use the worker's explicit routing, never an @ in ordinary text.

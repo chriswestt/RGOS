@@ -77,7 +77,12 @@ try {
   ]
   for (const [name, files, args] of binaries) {
     const helper = join(directory, name)
-    await run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-DRGOS_TESTING', ...files, '-o', helper])
+    // WKWebView hides getUserMedia from test executables that lack the
+    // production microphone usage description. Never request the mic here.
+    const info = name === 'window'
+      ? ['-sectcreate', '__TEXT', '__info_plist', 'Info.plist'].flatMap((value) => ['-Xlinker', value])
+      : []
+    await run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-DRGOS_TESTING', ...files, ...info, '-o', helper])
     await run(helper, args)
   }
 } finally {

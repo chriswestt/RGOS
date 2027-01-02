@@ -1,10 +1,13 @@
 import { createServer } from 'node:http'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
 import { videoLayout } from './visuals.mjs'
+import { maxDictationBytes } from './dictation.mjs'
 import { publicIdentity, publicUsage } from './plan-usage.mjs'
 import { createHookReceiver, issueHookKey } from './hooks-http.mjs'
 import { createSessions, loginThrottle } from './sessions.mjs'
@@ -17,6 +20,22 @@ const types = {
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
+}
+const compress = promisify(gzip)
+
+// A version is opaque, specific to this worker and never grants access.
+// Compare the actual serialized lists so edits outside chat also invalidate
+// them. Keep just the last version of each, never a per-client history.
+function listVersion() {
+  let last, version
+  return (items) => {
+    const value = JSON.stringify(items)
+    if (last !== value) {
+      last = value
+      version = randomToken()
+    }
+    return version
+  }
 }
 const pushPath = '/api/v1/notifications/push/'
 const limit = 65536
@@ -125,6 +144,7 @@ export function createApp({
   studio,
   exports: videoExports,
   ocr,
+  dictation,
   visuals,
   dist,
   origin,
@@ -157,6 +177,8 @@ export function createApp({
     },
   })
   if (ownerSessions) push?.limitDeliveries?.((endpoint) => !!sessions.owner(endpoint))
+  const roster = listVersion()
+  const schedule = listVersion()
   const pairedResponses = new Set()
   let reading = false
   const local = { csrf: randomToken(), scope: 'local' }
@@ -301,6 +323,20 @@ export function createApp({
         const body = await readFile(join(dist, asset))
         if (asset === 'manifest.webmanifest' && buildID) res.setHeader('X-RGOS-Build', buildID)
         res.setHeader('Content-Type', types[extname(asset)])
+        // Only public bundled assets. Private responses and event streams
+        // never share a compression context with user-supplied content.
+        if (body.length >= 1024 && /\.(?:html|css|js|svg)$/.test(asset)) {
+          res.setHeader('Vary', 'Accept-Encoding')
+          const accepts = headers['accept-encoding']?.split(',').some((coding) => {
+            const match = /^\s*gzip\s*(?:;\s*q=(0(?:\.\d+)?|1(?:\.0+)?))?\s*$/i.exec(coding)
+            return match && Number(match[1] ?? 1) > 0
+          })
+          if (accepts) {
+            const encoded = await compress(body, { level: 4 })
+            res.setHeader('Content-Encoding', 'gzip')
+            return res.end(encoded)
+          }
+        }
         return res.end(body)
       }
       const token = headers.cookie?.match(/(?:^|;\s*)__Host-rgos=([a-f0-9]{64})(?:;|$)/)?.[1]
@@ -416,13 +452,23 @@ export function createApp({
         return task ? json(res, 200, task) : json(res, 404, { error: 'Task unavailable.' })
       }
       if (!post && path === '/api/state') {
-        const cursors = new URL(req.url, site).searchParams.getAll('since')
+        const params = new URL(req.url, site).searchParams
+        const cursors = params.getAll('since')
         const state = await runtime.snapshot(cursors.length === 1 ? cursors[0] : undefined)
         // A sign-in probe may have delayed this read past session expiry
         // or an explicit sign-out. Never deliver the old session's snapshot.
         if (!signedIn()) return signIn()
+        const lists = {}
+        if (state.cursor) {
+          lists.rosterVersion = roster(state.bots)
+          lists.routineVersion = schedule(state.routines)
+          // Older clients never send versions and still get both lists.
+          if (state.delta && params.get('roster') === lists.rosterVersion) lists.bots = undefined
+          if (state.delta && params.get('routines') === lists.routineVersion) lists.routines = undefined
+        }
         return json(res, 200, {
           ...state,
+          ...lists,
           remote: external,
           ...(owner && {
             sessionControls: true,
@@ -433,6 +479,7 @@ export function createApp({
           ...(videoExports ? { backgroundExports: true } : {}),
           ...(browserEnabled && { browserEnabled: true }),
           ...(vault && { vaultEnabled: true }),
+          ...(dictation && { dictation: true }),
           ...(computerLink && { ownComputer: computerLink.status() }),
           ...(!external && macAlerts ? { macAlerts: true } : {}),
           ...(phone ? { canPair: true, sharing: phone.active() } : {}),
@@ -726,6 +773,43 @@ export function createApp({
             error: error?.expose ? error.message : 'Could not review these frames. Your edit is unchanged.',
           })
         } finally {
+          res.off('close', cancel)
+          if (!req.complete) req.resume()
+        }
+      }
+      if (path === '/api/dictation') {
+        if (!dictation || req.url !== path) return deny()
+        const size = Number(headers['content-length'])
+        if (
+          !Number.isSafeInteger(size) || size < 2 || size > maxDictationBytes || size % 2 ||
+          headers['content-encoding'] || headers['content-type'] !== 'application/octet-stream'
+        ) {
+          req.resume()
+          return json(res, 400, { error: 'Invalid dictation audio.' })
+        }
+        const abort = new AbortController()
+        const cancel = () => abort.abort()
+        res.once('close', cancel)
+        const timer = setTimeout(() => req.destroy(), 15000)
+        try {
+          const chunks = []
+          let total = 0
+          for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+            total += chunk.length
+            if (total > size) throw Error()
+            chunks.push(chunk)
+          }
+          clearTimeout(timer)
+          if (!signedIn() || res.destroyed) return signIn()
+          if (total !== size) throw Error()
+          const result = await dictation(Buffer.concat(chunks, total), abort.signal)
+          if (!signedIn()) return signIn()
+          if (result.busy) return json(res, 429, { error: 'Dictation is busy.' })
+          return json(res, 200, { text: result.text })
+        } catch {
+          return json(res, 503, { error: 'Could not transcribe this audio.' })
+        } finally {
+          clearTimeout(timer)
           res.off('close', cancel)
           if (!req.complete) req.resume()
         }

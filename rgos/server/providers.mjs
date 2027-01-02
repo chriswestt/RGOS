@@ -777,6 +777,59 @@ const claudeSettings = JSON.stringify({
   },
 })
 
+const claudeRestricted = [
+  '--restricted', '--safe-mode', '--settings', claudeSettings, '--tools', '',
+  '--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands',
+  '--no-chrome', '--permission-prompts', 'none', '--prompt-suggestions', 'false',
+]
+
+// On Pro, Fable requires paid credits even when the CLI lists it.
+// https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan
+const includedClaudeModel = (model, plan) =>
+  !/^claude-fable-/.test(model) || plan === 'max' || plan === 'ultra'
+
+// The SDK's supportedModels metadata comes from initialization. Send only
+// that control request, with no user input, allowed tools or saved session.
+export async function readClaudeModels(profile, signal) {
+  if (profile.id !== 'claude' || signal.aborted) return []
+  const cwd = await mkdtemp(join(tmpdir(), 'rgos-models-'))
+  try {
+    const { plan } = await authenticate({ ...profile, cwd }, signal)
+    const request = { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }
+    const { out } = await invoke(
+      { ...profile, cwd },
+      ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...claudeRestricted],
+      JSON.stringify(request) + '\n',
+      { signal, probe: true },
+    )
+    for (const line of out.split('\n')) {
+      const event = JSON.parse(line)
+      if (event.type === 'control_response' && event.response?.request_id === 'models' &&
+        event.response.subtype === 'success')
+        return event.response.response?.models?.filter((entry) => includedClaudeModel(entry?.resolvedModel, plan))
+    }
+    return []
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}
+
+// Per-invocation only. Both Codex 0.146 and newer clients accept these config
+// keys. "default" explicitly selects standard on models that default to Fast.
+function modelArgs(profile) {
+  const options = profile.modelOptions
+  if (!options) return []
+  const { variant, effort, fast } = options
+  const args = ['--model', variant]
+  if (profile.id === 'claude') {
+    if (effort) args.push('--effort', effort)
+  } else {
+    if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+    args.push('-c', fast ? 'service_tier="fast"' : 'service_tier="default"')
+  }
+  return args
+}
+
 // Tool results travel on the event stream, so an agent turn is far larger
 // than a text reply.
 const agentOutputLimit = 64_000_000
@@ -913,6 +966,7 @@ async function claudeAgentTurn(profile, prompt, signal) {
   }
   const args = [
     '-p',
+    ...modelArgs(profile),
     '--output-format',
     'stream-json',
     '--verbose',
@@ -1011,6 +1065,7 @@ async function ask(profile, prompt, signal) {
     const frames = profile.images
     const args = [
       '-p',
+      ...modelArgs(profile),
       ...(frames
         ? [
             '--input-format',
@@ -1031,20 +1086,7 @@ async function ask(profile, prompt, signal) {
               'off',
             ]
           : ['--output-format', 'json']),
-      '--restricted',
-      '--safe-mode',
-      '--settings',
-      claudeSettings,
-      '--tools',
-      '',
-      '--strict-mcp-config',
-      '--no-session-persistence',
-      '--disable-slash-commands',
-      '--no-chrome',
-      '--permission-prompts',
-      'none',
-      '--prompt-suggestions',
-      'false',
+      ...claudeRestricted,
     ]
     let result
     if (profile.tools) result = await claudeAgentTurn(profile, prompt, signal)
@@ -1124,11 +1166,8 @@ async function ask(profile, prompt, signal) {
   }
   if (profile.id === 'chatgpt') {
     const agent = profile.tools
-    const args = agent
-      ? codexAgentArgs(agent)
-      : profile.imageArgs
-        ? ['exec', ...profile.imageArgs, ...codexArgs.slice(1)]
-        : codexArgs
+    const base = agent ? codexAgentArgs(agent) : codexArgs
+    const args = ['exec', ...modelArgs(profile), ...(profile.imageArgs ?? []), ...base.slice(1)]
     const inspect = agent
       ? codexAgentInspector(agent)
       : profile.imageArgs
@@ -1160,7 +1199,7 @@ async function ask(profile, prompt, signal) {
   throw failure('failed')
 }
 
-async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial, quick, tools) {
+async function worker(id, prompt, signal, settings, permitted, images, directory, onPartial, quick, tools, modelOptions) {
   const profile = await configuration(id, settings)
   if (profile.reason) throw failure('unavailable')
   profile.cwd = await mkdtemp(join(tmpdir(), 'rgos-turn-'))
@@ -1176,9 +1215,11 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
     // Some clients create settings as part of startup. Recheck before sending data.
     if ((await privateHome(id, settings.RGOS_AUTH_DIR)) !== profile.home) throw failure('unavailable')
     if (prompt === undefined) return id === 'claude' ? account : undefined
+    if (id === 'claude' && !includedClaudeModel(modelOptions?.variant, account.plan)) throw failure('unavailable')
     profile.permitted = permitted
+    profile.modelOptions = modelOptions
     // One small move at a time needs a prompt answer more than long thought.
-    if (quick && id === 'claude') profile.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
+    if (quick && !modelOptions?.effort && id === 'claude') profile.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
     if (!images && onPartial) profile.onPartial = onPartial
     if (tools) profile.tools = tools
     if (images !== undefined) {
@@ -1198,7 +1239,7 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
         profile.images = images
       } else {
         profile.imageArgs = await stageVision(profile.cwd, settings.RGOS_AUTH_DIR, images, signal, tracking)
-        if (quick) profile.imageArgs.push('-c', 'model_reasoning_effort="low"')
+        if (quick && !modelOptions?.effort) profile.imageArgs.push('-c', 'model_reasoning_effort="low"')
         profile.env.TMPDIR = profile.cwd
       }
     }
@@ -1214,7 +1255,7 @@ async function worker(id, prompt, signal, settings, permitted, images, directory
 export async function runProvider(
   id,
   prompt,
-  { signal, permitted, image, images, directory, onPartial, quick, tools } = {},
+  { signal, permitted, image, images, directory, onPartial, quick, tools, modelOptions } = {},
   settings = process.env,
 ) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw failure('failed')
@@ -1227,7 +1268,7 @@ export async function runProvider(
     agent = agentTools(tools, id)
   }
   const send = (batch) =>
-    worker(id, prompt, signal, settings, permitted, batch, directory, onPartial, quick, agent)
+    worker(id, prompt, signal, settings, permitted, batch, directory, onPartial, quick, agent, modelOptions)
   try {
     return await (frames ? withFrames(frames, signal, send) : send())
   } catch (err) {

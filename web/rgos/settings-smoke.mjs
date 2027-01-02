@@ -2,6 +2,7 @@
 // and model, and no access to external services, personal data, or credentials.
 import { chromium, expect, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
+import { pickDefaultModel } from './check-ui-d.mjs'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
@@ -355,7 +356,7 @@ try {
   await capture('editor')
   await btn('Save changes').click()
   await expect(dialog).toHaveCount(0)
-  await expect(btn('Model for this message')).toHaveText('ChatGPT')
+  await expect(btn('Model for this message')).toHaveText('No models')
   await expect(field).toHaveValue('Draft\n')
   await capture('intro')
   await checkHeader()
@@ -449,12 +450,8 @@ try {
     await escape()
   }
   await btn('Model for this message').click()
-  await item('Default and fallback order').click()
-  await expect(dialog).toHaveAccessibleName('Bot settings')
-  await escape()
-  await btn('Model for this message').click()
-  await item('Connect subscriptions').click()
-  await expect(dialog).toHaveAccessibleName('Connect apps')
+  await expect(page.locator('.model-menu')).toHaveText('No connected models available.')
+  await expect(page.locator('.model-menu .provider-logo')).toHaveCount(0)
   await escape()
 
   ready = true
@@ -479,8 +476,8 @@ try {
   await capture('recipients')
   await item(name).click()
   await btn('Model for this message').click()
-  await expect(item('Grok')).toHaveCount(0)
-  await item('Claude').click()
+  await expect(page.getByRole('tab', { name: 'Grok' })).toHaveCount(0)
+  await pickDefaultModel(page, 'Claude', 'click')
   await field.fill('Tall message\n'.repeat(90))
   await btn('Send').click()
   await expect(page.getByRole('log')).toContainText('Fixture reply.')
@@ -592,9 +589,9 @@ try {
     await expect(phoneDialog).toHaveAccessibleName('Connections')
     await btn('Close', phoneDialog).tap()
     await btn('Model for this message', phone).tap()
-    const last = menu.getByRole('menuitem', { name: 'Connect subscriptions' })
-    await last.scrollIntoViewIfNeeded()
-    await expect(last).toBeInViewport()
+    const picker = phone.locator('.model-menu')
+    await expect(picker.getByRole('searchbox')).toBeInViewport()
+    await expect(picker).not.toContainText(/Connect subscriptions|Compare models/)
     await touchCapture('model-' + width)
     await phone.keyboard.press('Escape')
     await expect(mobileInput).toHaveValue('First line\n')

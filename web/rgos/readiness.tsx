@@ -286,7 +286,17 @@ function Report({ state, go }: { state: Snapshot; go: Props['go'] }) {
         <Item title="Voice notes" present={recording} on="Browser support" off="Unavailable">
           Recording needs microphone permission. This check leaves the microphone off.
         </Item>
-        <Item title="Dictation and calls" present={speech} on="Browser support" off="Unavailable">
+        {state.dictation && (
+          <Item
+            title="Message dictation"
+            present={window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && !!window.AudioWorkletNode}
+            on="Private server"
+            off="Unavailable"
+          >
+            Short audio clips go to your private RGOS server while you speak. RGOS keeps no recording.
+          </Item>
+        )}
+        <Item title={state.dictation ? 'Voice calls' : 'Dictation and calls'} present={speech} on="Browser support" off="Unavailable">
           {speech
             ? 'Speech recognition needs permission. Choose text replies if no local voice is available.'
             : recording

@@ -1251,7 +1251,7 @@ function App() {
   const [error, showError] = useState('')
   const [seat, take] = useState('local')
   const [line, redial] = useState(0)
-  const [{ refresh, follow, wake, ended }] = useState(() => {
+  const [{ refresh, follow, wake, sleep, resuming, ended }] = useState(() => {
     // This is the sync cursor for one serial request queue. It is never read by rendering.
     let cache: Snapshot | undefined
     let waiting = 0
@@ -1265,11 +1265,19 @@ function App() {
     let over = false
     let again: ReturnType<typeof setTimeout> | undefined
     const seatOf = createSeats()
+    let slept = false
+    let lastWake = -Infinity
+    const sleep = () => {
+      if (!isPaired) return
+      slept = true
+      clearTimeout(again)
+    }
     const limit = createLimit(() => {
+      // The four-second privacy deadline still applies while iOS suspends
+      // timers. Hide expired data, but don't call sleep a network failure.
       clear()
-      showError('Offline. Reconnect to sync your conversations.')
-      // The stopped request may only have been slow. Ask once more.
-      void sync()
+      if (!slept && !document.hidden) showError('Offline. Reconnect to sync your conversations.')
+      if (!document.hidden) void sync()
     })
     function clear() {
       limit.answered()
@@ -1277,14 +1285,22 @@ function App() {
       set(undefined)
     }
     const sync = coalesce(async () => {
+      // Ignore queued stream updates while suspended or after revocation.
+      // A fresh foreground read will include every missed change.
+      if (__BRANDED__ && isPaired && !waiting && (document.hidden || over)) return
       const previous = cache
       const paired = () => __BRANDED__ && shown?.phoneAlerts !== undefined
       const late = paired() ? limit.start() : undefined
       try {
-        const query = previous?.cursor ? '?since=' + encodeURIComponent(previous.cursor) : ''
-        const read = () =>
-          request<Snapshot>(
-            '/api/state' + query,
+        const query = new URLSearchParams()
+        if (previous?.cursor) {
+          query.set('since', previous.cursor)
+          if (previous.rosterVersion) query.set('roster', previous.rosterVersion)
+          if (previous.routineVersion) query.set('routines', previous.routineVersion)
+        }
+        const read = (suffix = '') =>
+          request<Snapshot & { delta?: boolean }>(
+            '/api/state' + suffix,
             undefined,
             undefined,
             (__BRANDED__ ? remote : previous?.remote)
@@ -1293,7 +1309,13 @@ function App() {
                 ? AbortSignal.timeout(30000)
                 : undefined,
           )
-        const data = await read()
+        let data = await read(query.size ? '?' + query : '')
+        if (previous && data.csrf !== previous.csrf) {
+          cache = undefined
+          if (isPaired) clear()
+          // Even a valid cursor must never carry data between logins.
+          if (data.delta) data = await read()
+        }
         const fresh = mergeSnapshot(previous, data)
         const place = __BRANDED__ ? await seatOf(fresh) : fresh.remote ? fresh.csrf : 'local'
         late?.throwIfAborted()
@@ -1303,6 +1325,7 @@ function App() {
         remote = !!fresh.remote
         isPaired = fresh.phoneAlerts !== undefined
         over = false
+        slept = false
         lost = 0
         clearTimeout(again)
         lock(false)
@@ -1316,7 +1339,10 @@ function App() {
         if (calm) startTransition(draw)
         else draw()
       } catch (e) {
-        cache = undefined
+        // Only a transport failure can reuse the in-memory cursor. A
+        // refusal, invalid response or sign-out always forgets it.
+        if (!isPaired || !dropped(e)) cache = undefined
+        if (late?.aborted && dropped(e)) return // expiry already scheduled recovery
         clearTimeout(again)
         over = isPaired && !dropped(e)
         if (e instanceof GatewayExpired) {
@@ -1353,13 +1379,26 @@ function App() {
       waiting++
       return sync().finally(() => waiting--)
     }
-    // A phone that slept starts with a fresh wait. A paired one never does.
     const wake = () => {
+      if (isPaired && (document.hidden || over)) return
       lost = 0
       limit.check()
+      // iOS often sends pageshow, visibilitychange and online together.
+      // Coalesce just that burst. Stream changes always get their own read.
+      const now = performance.now()
+      if (isPaired && !slept && now - lastWake < 250) return
+      lastWake = now
+      slept = false
       return sync()
     }
-    return { refresh, follow: sync, wake: __BRANDED__ ? wake : sync, ended: () => over }
+    return {
+      refresh,
+      follow: sync,
+      wake: __BRANDED__ ? wake : sync,
+      sleep,
+      resuming: () => __BRANDED__ && isPaired && !over,
+      ended: () => over,
+    }
   })
   useEffect(() => {
     let disposed = false
@@ -1422,21 +1461,29 @@ function App() {
         retry = setTimeout(() => redial((n) => n + 1), 3000)
       }
     }
+    return () => {
+      clearTimeout(retry)
+      release()
+      stream.close()
+    }
+  }, [connected, follow, line, state?.csrf])
+  useEffect(() => {
+    // Keep the wake listener even when a background request expired and
+    // the workspace had to be taken off screen.
+    if (login || (!connected && (error || !resuming()))) return
     const sync = () => {
-      if (!document.hidden) void wake()
+      if (document.hidden) sleep()
+      else void wake()
     }
     document.addEventListener('visibilitychange', sync)
     window.addEventListener('online', sync)
     window.addEventListener('pageshow', sync)
     return () => {
-      clearTimeout(retry)
-      release()
-      stream.close()
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener('online', sync)
       window.removeEventListener('pageshow', sync)
     }
-  }, [connected, follow, wake, line, state?.csrf])
+  }, [connected, error, login, resuming, sleep, wake])
   return (
     <>
       {error && (

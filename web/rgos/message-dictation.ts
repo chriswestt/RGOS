@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Recognition, problems } from './voice-input'
+import { listenOnHost } from './host-dictation'
 
 type Take = {
   stop: (send: boolean) => void
@@ -11,19 +12,21 @@ function append(text: string, words: string) {
   return text + (text && !/\s$/.test(text) && !/^[.,!?;:]/.test(words) ? ' ' : '') + words
 }
 
-// The browser revises the last few words repeatedly. Only finalized phrases
+// The transcriber revises the last few words repeatedly. Only finalized phrases
 // go through the draft store while listening. Both appear in the same field.
 export function useMessageDictation(
   text: string,
   setText: Dispatch<SetStateAction<string>>,
   setError: (problem: string) => void,
   submit: () => void,
+  hostToken?: string,
 ) {
   const active = useRef<Take | null>(null)
   const requested = useRef(false)
-  const [phase, change] = useState<'idle' | 'listening' | 'stopping'>('idle')
+  const [phase, change] = useState<'idle' | 'starting' | 'listening' | 'stopping'>('idle')
   const [interim, preview] = useState('')
   const [speaking, signal] = useState(false)
+  const [audio, captured] = useState(false)
 
   // Let React commit the final words first. Use the ordinary Send path with
   // its current recipient, attachment, permission and draft checks.
@@ -59,7 +62,36 @@ export function useMessageDictation(
   }, [])
 
   function start() {
-    if (!Recognition || active.current || document.hidden) return
+    if (active.current || document.hidden) return
+    if (hostToken) {
+      const take = listenOnHost(hostToken, {
+        listening: () => change('listening'),
+        stopping: () => change('stopping'),
+        sound: (speaking) => {
+          signal(speaking)
+          if (speaking) captured(true)
+        },
+        partial: preview,
+        commit: (words) => setText((old) => append(old, words)),
+        finish: (send, error) => {
+          if (active.current !== take) return
+          active.current = null
+          signal(false)
+          captured(false)
+          change('idle')
+          preview('')
+          if (document.hidden) return
+          if (error) setError(error)
+          else if (send) requested.current = true
+        },
+      })
+      active.current = take
+      setError('')
+      change('starting')
+      void take.open()
+      return
+    }
+    if (!Recognition) return
     const failure = 'Couldn’t start dictation. Check microphone and speech access or use keyboard dictation.'
     let speech
     try {
@@ -161,6 +193,8 @@ export function useMessageDictation(
     start,
     stop: (send = false) => active.current?.stop(send),
     listening: phase !== 'idle',
+    starting: phase === 'starting',
+    audio,
     stopping: phase === 'stopping',
     speaking,
     value: append(text, interim),

@@ -21,6 +21,7 @@ import { createWorkService } from './work-service.mjs'
 import { createSubscriptions } from './subscriptions.mjs'
 import { sweepVision } from './vision.mjs'
 import { createOCR } from './ocr.mjs'
+import { createDictation } from './dictation.mjs'
 import { createPhoneHost } from './phone-host.mjs'
 import { createPush } from './push.mjs'
 import { openStorage } from './storage.mjs'
@@ -114,6 +115,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     directory: data,
     remote: Boolean(origin),
     onAccountChange: (id) => runtime.subscriptionChanged(id),
+    onModelsChange: () => onChange({ type: 'models' }),
   })
   const { availability, runWithFallback } = subscriptions
   push = createPush({ path: join(data, 'push.sqlite'), contact: process.env.RGOS_PUSH_CONTACT })
@@ -182,6 +184,7 @@ server.listen(Number(port), '127.0.0.1', () => {
     computerLink,
     macAlerts: process.listenerCount('rgos:task-alert') > 0,
     visuals: { image, status },
+    dictation: createDictation(),
     ocr: createOCR({ binary: process.env.RGOS_OCR_BIN || null }),
     changed: () => onChange({ type: 'phone' }),
     dist,

@@ -1248,3 +1248,54 @@ test('owner profile uses authenticated PNGs, keeps changes across reads and reje
   assert.equal((await send(next.photo, { headers: auth })).status, 404)
   assert.equal(updates, 3)
 })
+
+test('only authenticated current deltas omit unchanged roster and routines, independently', async (t) => {
+  const bots = [{ id: 'a', name: 'Assistant', instructions: 'a'.repeat(48000) }]
+  const routines = [{ id: 'b', title: 'Check', prompt: 'b'.repeat(72000) }]
+  const runtime = {
+    async snapshot(since) {
+      return { bots, routines, cursor: 'current', delta: since === 'current', messages: [] }
+    },
+  }
+  const { send, login } = await setup(t, { ...remote, runtime })
+  const headers = { ...(await login()), 'accept-encoding': 'gzip' }
+  const first = await send('/api/state', { headers })
+  const { rosterVersion, routineVersion } = first.json
+  assert.ok(rosterVersion && routineVersion)
+  assert.equal(first.headers['content-encoding'], undefined)
+  const path = '/api/state?since=current&roster=' + rosterVersion + '&routines=' + routineVersion
+  assert.equal((await send(path)).status, 401)
+  const quiet = await send(path, { headers })
+  assert.ok(quiet.data.length < first.data.length / 20)
+  assert.equal(quiet.json.bots, undefined)
+  assert.equal(quiet.json.routines, undefined)
+  for (const url of ['/api/state?since=current', path.replace('current', 'expired')]) {
+    const { json } = await send(url, { headers })
+    assert.deepEqual(json.bots, bots)
+    assert.deepEqual(json.routines, routines)
+  }
+  routines[0].title = 'Updated'
+  const revised = (await send(path, { headers })).json
+  assert.equal(revised.bots, undefined)
+  assert.deepEqual(revised.routines, routines)
+  assert.notEqual(revised.routineVersion, routineVersion)
+  bots.length = 0
+  const removed = (await send(path.replace(routineVersion, revised.routineVersion), { headers })).json
+  assert.deepEqual(removed.bots, [])
+  assert.equal(removed.routines, undefined)
+  assert.notEqual(removed.rosterVersion, rosterVersion)
+})
+
+test('compress only the public app shell and assets when the client accepts gzip', async (t) => {
+  const { gunzipSync } = await import('node:zlib')
+  const { send, dist } = await setup(t)
+  const html = '<h1>Test</h1>'.repeat(1000)
+  writeFileSync(join(dist, 'index.html'), html)
+  const encoded = await send('/', { headers: { 'accept-encoding': 'br, gzip, deflate' } })
+  assert.equal(encoded.headers.vary, 'Accept-Encoding')
+  assert.equal(encoded.headers['content-encoding'], 'gzip')
+  assert.equal(gunzipSync(encoded.data).toString(), html)
+  for (const value of ['br', 'gzip;q=0, deflate', 'gzip;q=0.0']) {
+    assert.equal((await send('/', { headers: { 'accept-encoding': value } })).text, html)
+  }
+})

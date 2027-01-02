@@ -152,11 +152,13 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
         r.id IN (SELECT runId FROM run_images) AS visual,
         r.id IN (SELECT runId FROM import_permissions) AS importedNote,
         r.id IN (SELECT runId FROM specialist_reviews) AS specialistReview,
+        options.options AS modelOptions,
         r.model AS imageProvider,e.runId IS NOT NULL AS excluded,v.previous AS revisionOf,
         r.id IN (SELECT runId FROM retired_runs) AS retired,
         r.id IN (SELECT runId FROM effective_exclusions) AS blocked
       FROM runs r JOIN threads th ON th.id=r.threadId AND th.members<>'[]' LEFT JOIN board_runs x ON x.runId=r.id
       LEFT JOIN routine_history h ON h.requestId=r.requestId AND h.reason IS NULL
+      LEFT JOIN run_model_options options ON options.runId=r.id
       LEFT JOIN agent_settings tap ON tap.name='approval:' || r.requestId AND json_valid(tap.value)
       LEFT JOIN recall_exclusions e ON e.runId=r.id LEFT JOIN run_edits v ON v.runId=r.id
       ${ids ? 'WHERE r.id IN (SELECT value FROM json_each(?))' : ''} ORDER BY r.rowid`,
@@ -229,6 +231,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           importedNote,
           specialistReview,
           imageProvider,
+          modelOptions,
           ...run
         }) => ({
           ...(routineId ? { routineId } : {}),
@@ -241,6 +244,7 @@ export function createTranscript(db, attachments, comparisons, live, skills, app
           ...(importedNote ? { importedNote: true } : {}),
           ...(specialistReview ? { specialistReview: true } : {}),
           ...(visual ? { visual: true, imageProvider } : {}),
+          ...(modelOptions ? { model: imageProvider, modelOptions: JSON.parse(modelOptions) } : {}),
           ...(plans.has(run.id) ? { comparison: plans.get(run.id) } : {}),
           ...(retired
             ? { retiredSource: true, recallBlocked: true }

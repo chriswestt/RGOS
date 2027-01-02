@@ -1,6 +1,7 @@
 // Production UI and worker on loopback with synthetic speech and model replies.
 import { expect, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
+import { pickDefaultModel } from './check-ui-d.mjs'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
@@ -83,7 +84,7 @@ try {
     const rect = await menu.boundingBox()
     assert(rect.x >= 0 && rect.x + rect.width <= width + 1 && rect.y >= 0)
     await screenshot(page, 'model-' + width)
-    await tap(menu.getByRole('menuitem', { name: 'ChatGPT', exact: true }))
+    await pickDefaultModel(page, 'ChatGPT', phone ? 'tap' : 'click')
     await expect(model.locator('.provider-logo.chatgpt')).toBeVisible()
     const prefix = 'Check the timeline on device ' + width + '.'
     await field.fill(prefix)

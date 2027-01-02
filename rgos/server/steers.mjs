@@ -103,7 +103,7 @@ export function createSteers(db, {
       )
         break
       if (!message.text.trim()) {
-        const voice = plain(run, message) && spoken(message)
+        const voice = plain(run, message, job) && spoken(message)
         if (!voice) break
         if (voice.unheard) {
           found.unheard = true
@@ -119,7 +119,7 @@ export function createSteers(db, {
       if (
         skill.test(message.text) || reference.test(message.text) || remember.test(message.text) ||
         command.test(message.text) ||
-        !plain(run, message)
+        !plain(run, message, job)
       )
         break
       found.push({ id: message.id, text: message.text, runId: run.id, jobId: next.id, placeholderId: next.messageId })

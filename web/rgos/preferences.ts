@@ -116,6 +116,7 @@ type Preferences = {
   cmdEnter: boolean
   previewMarkdown: boolean
   textSize: 'small' | 'default' | 'large'
+  favoriteModels: string[]
   colors: Record<string, string>
   groupColors: Record<string, string>
   avatars: Record<string, BotAvatar>
@@ -129,6 +130,7 @@ const defaults: Preferences = {
   cmdEnter: false,
   previewMarkdown: false,
   textSize: 'default',
+  favoriteModels: [],
   colors: {},
   groupColors: {},
   avatars: {},
@@ -147,6 +149,9 @@ function read(): Preferences {
       previewMarkdown: stored.previewMarkdown === true,
       textSize: ['small', 'default', 'large'].includes(stored.textSize) ? stored.textSize : defaults.textSize,
       avatars: readAvatars(stored.avatars),
+      favoriteModels: Array.isArray(stored.favoriteModels)
+        ? stored.favoriteModels.filter((id: unknown) => typeof id === 'string')
+        : [],
       colors: Object.fromEntries(
         Object.entries(stored.colors || {}).filter(
           (entry): entry is [string, string] =>

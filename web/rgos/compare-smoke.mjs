@@ -7,7 +7,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { runWithFallback } from '../../rgos/server/providers.mjs'
 import { pickChatTool, showSettingsPart } from './check-ui.mjs'
-import { openReplyTo } from './check-ui-d.mjs'
+import { openReplyTo, restoreComparisonFixture } from './check-ui-d.mjs'
 const wk = process.env.RGOS_WEBKIT === '1'
 const order = ['claude', 'chatgpt', 'gemini', 'grok']
 const gate = Promise.withResolvers()
@@ -21,7 +21,7 @@ const titles = {
 }
 const suggestions = {
   claude:
-    'Use the first frame to show the final edit. Cut back to the raw clip.\n\n- Keep both shots in the same frame.\n- Label the transition once.\n- Leave room for captions.\n\n[Shot list](https://example.org/shot-list)',
+    'Use the first frame to show the final edit. Cut back to the raw clip.\n\n- Keep both shots in the same frame.\n- Label the transition once.\n- Leave room for captions.\n\n[Shot list](http://example.org/shot-list)',
   chatgpt:
     'Record the editor moving a title into place, then play the result full screen.\n\n**Opening line**\n\n“Here’s what changed in twelve seconds.”\n\nEnd on a clean loop.',
   gemini:
@@ -103,9 +103,9 @@ try {
   const review = page.getByRole('dialog', { name: 'Compare answers' })
   const setup = page.getByRole('dialog', { name: 'Compare models' })
   const select = review.getByRole('combobox', { name: 'View answer' })
-  const open = async () => {
-    await btn('Model for this message').click()
-    await menu('Compare models').click()
+  const open = async (thread = owner.threadId, target = '') => {
+    await restoreComparisonFixture(page, thread, target)
+    await btn('Edit model comparison').click()
     await expect(setup).toBeVisible()
   }
   const capture = async (name) => {
@@ -195,16 +195,17 @@ try {
   await expect(page.locator('article[aria-current=location]')).toContainText('A twelve-second launch film')
   await page.goto(origin + '/n/' + team.threadId)
   await btn('Model for this message').tap()
-  await expect(menu('Auto')).toBeVisible()
-  await expect(menu('Compare models')).toHaveCount(0)
+  await expect(btn('Auto')).toBeVisible()
+  await expect(page.locator('.model-menu')).not.toContainText('Compare models')
   await page.keyboard.press('Escape')
   await openReplyTo(page, 'tap')
   await menu('Theo').tap()
-  await open()
+  await open(team.threadId, other.botId)
   await btn('Use 2 models').tap()
   await btn('Remove model comparison').tap()
+  await expect(page.locator('.dr-saved[aria-busy="false"]')).toBeVisible()
   await expect(btn('Edit model comparison')).toHaveCount(0)
-  await open()
+  await open(team.threadId, other.botId)
   await btn('Use 2 models').tap()
   await field.fill('Second concept')
   await capture('group')

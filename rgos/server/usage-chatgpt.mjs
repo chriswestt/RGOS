@@ -51,13 +51,17 @@ function windows(result) {
 // The background usage probe only reads limits. The owner can separately ask
 // the same isolated client for its signed-in account, without a token refresh.
 export function readChatGPTUsage(profile, signal) {
-  return readAccount(profile, signal, false)
+  return readClient(profile, signal, 'account/rateLimits/read')
 }
 export function readChatGPTIdentity(profile, signal) {
-  return readAccount(profile, signal, true)
+  return readClient(profile, signal, 'account/read')
 }
-async function readAccount(profile, signal, identity) {
-  const empty = identity ? {} : []
+// An independent metadata-only probe. No account request, thread or turn.
+export function readChatGPTModels(profile, signal) {
+  return readClient(profile, signal, 'model/list')
+}
+async function readClient(profile, signal, method) {
+  const empty = method === 'account/read' ? {} : []
   const { id, bin, env, home } = profile ?? {}
   if (
     signal?.aborted ||
@@ -124,7 +128,8 @@ async function readAccount(profile, signal, identity) {
       if (message.id === undefined && typeof message.method === 'string') return
       if (message.id !== expected || message.method || message.error || !message.result) return fail()
       if (expected === 2) {
-        if (!identity) return finish(windows(message.result))
+        if (method === 'model/list') return finish(message.result.data)
+        if (method === 'account/rateLimits/read') return finish(windows(message.result))
         const account = message.result.account
         if (account?.type !== 'chatgpt') return fail()
         return finish({ email: account.email, plan: account.planType })
@@ -133,8 +138,9 @@ async function readAccount(profile, signal, identity) {
       if (reported !== env.CODEX_HOME && reported !== canonical) return fail()
       expected = 2
       send({ method: 'initialized' })
-      if (identity) send({ method: 'account/read', id: 2, params: { refreshToken: false } })
-      else send({ method: 'account/rateLimits/read', id: 2 })
+      if (method === 'account/read') send({ method, id: 2, params: { refreshToken: false } })
+      else if (method === 'model/list') send({ method, id: 2, params: { includeHidden: false, limit: 100 } })
+      else send({ method, id: 2 })
     }
     child.once('error', fail)
     child.once('close', fail)

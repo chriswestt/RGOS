@@ -11,6 +11,7 @@ import { createReactions } from './reactions.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { hash, randomBytes, randomUUID as uuid } from 'node:crypto'
 import { PROVIDERS as models } from './providers.mjs'
+import { validModelOptions } from './model-catalog.mjs'
 import { createWorkRuns } from './work-runs.mjs'
 import { createQuestions, normalizeQuestions, questionGuide } from './questions.mjs'
 import { createMemoryImport } from './memory-import.mjs'
@@ -200,6 +201,27 @@ export function createRuntime({
   const partwayEnd = ' Choose Resume and I carry on from where I stopped.'
   const writing = createWriting()
   let closed = false
+  // Checking CLI sign-in can take longer than the phone's access deadline.
+  // It must never block a conversation. Return no unverified capabilities,
+  // then signal a refresh when the probe finishes. Dispatch still waits for
+  // its own authoritative check.
+  async function displayProviders() {
+    let timer
+    const probe = availability({ models: true })
+    const pending = new Promise((resolve) => { timer = setTimeout(resolve, 500) })
+    try {
+      const result = await Promise.race([probe, pending])
+      if (result) return result
+      void Promise.resolve(probe).then(() => {
+        if (!closed) return onChange({ type: 'providers' })
+      }).catch(() => {})
+    } catch {
+      // Chats stay readable even if a client cannot report its status.
+    } finally {
+      clearTimeout(timer)
+    }
+    return {}
+  }
   function transaction(fn) {
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -230,6 +252,8 @@ export function createRuntime({
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY, threadId TEXT REFERENCES threads, requestId TEXT UNIQUE,
       target TEXT, model TEXT, status TEXT, createdAt INTEGER);
+    CREATE TABLE IF NOT EXISTS run_model_options (
+      runId TEXT PRIMARY KEY REFERENCES runs ON DELETE CASCADE, options TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY, threadId TEXT REFERENCES threads, runId TEXT REFERENCES runs,
       botId TEXT REFERENCES bots, text TEXT, provider TEXT, status TEXT, createdAt INTEGER);
@@ -304,11 +328,13 @@ export function createRuntime({
       })
   }
   // Only what he typed or said, and nothing else riding on it, may join a running turn.
-  function plainMessage(run, owner) {
+  const savedOptions = (runId) => one('SELECT options FROM run_model_options WHERE runId=?', runId)?.options
+  function plainMessage(run, owner, job) {
     const computer = computerLink && computerRequest(owner.text)
     return !(
       computer === 'named' || (computer === 'phrase' && computerLink.status().linked) ||
       agents.internal(run.requestId) ||
+      (run.model && savedOptions(run.id) !== savedOptions(job.runId)) ||
       one('SELECT 1 FROM routine_history WHERE requestId=?', run.requestId) ||
       one('SELECT 1 FROM run_edits WHERE runId=?', run.id) ||
       one('SELECT 1 FROM import_permissions WHERE runId=?', run.id) ||
@@ -1108,7 +1134,7 @@ export function createRuntime({
           // The Mac task writes its own prompt: a saved key in it shows only as its name too.
           const shown = veil(prompt)
           const ask = () =>
-            allowances.run([provider], shown, { signal, permitted, images: [image], quick: true }, versions)
+            allowances.run([provider], shown, { signal, permitted, images: [image], quick: true, ...job.selection }, versions)
           try {
             return (await ask()).text
           } catch (error) {
@@ -1157,6 +1183,12 @@ export function createRuntime({
       job.historyBefore = activity.sourceOf(job.runId)?.root
       const checkpoint = one('SELECT checkpoint FROM sequences WHERE jobId=?', job.id)
       if (checkpoint) job.sequence = JSON.parse(checkpoint.checkpoint)
+      // Only the owner's turn uses its selection. Handoffs and subsequent
+      // steps may have a different model, even on the same provider.
+      if (job.requested && !job.parent && !job.sequence && !job.comparison) {
+        const options = savedOptions(job.runId)
+        if (options) job.selection = { modelProvider: job.requested, modelOptions: JSON.parse(options) }
+      }
       const input = approved.get(job.runId)
       job.visual = !!input
       job.boardTask = board.get(job.runId)
@@ -1379,6 +1411,7 @@ export function createRuntime({
         prompt,
         {
           signal: controller.signal,
+          ...job.selection,
           ...(image ? { image } : {}),
           ...(images ? { images } : {}),
           onStart(provider) {
@@ -1806,6 +1839,7 @@ export function createRuntime({
             JSON.stringify(passages.get(original.id)) === JSON.stringify(quoteRange) &&
             prior.target === (p.botId ?? null) &&
             prior.model === (p.model ?? null) &&
+            savedOptions(prior.id) === JSON.stringify(p.modelOptions) &&
             original.text === p.text &&
             (activity.sourceOf(prior.id)?.previous ?? null) === (p.reviseRun ?? null) &&
             one('SELECT sourceId FROM message_context WHERE messageId=?', original.id)?.sourceId ===
@@ -1884,6 +1918,7 @@ export function createRuntime({
         p.model ?? null,
         Date.now(),
       )
+      if (p.modelOptions) write('INSERT INTO run_model_options VALUES(?,?)', runId, JSON.stringify(p.modelOptions))
       if (previous)
         write(
           'INSERT INTO run_edits VALUES(?,?,?)',
@@ -2285,6 +2320,27 @@ export function createRuntime({
         one("SELECT 1 FROM runs WHERE id=? AND threadId=? AND status='working'", holding, String(payload.threadId))
       )
         await this.action({ type: 'stop', runId: holding })
+      if (payload?.modelOptions !== undefined) {
+        const options = payload.modelOptions
+        requireInput(
+          payload.type === 'send' && !generated && !payload.vision && !payload.boardTask &&
+          models.includes(payload.model) && options && typeof options === 'object' &&
+          !Array.isArray(options) && typeof options.variant === 'string' &&
+          Object.keys(options).every((key) => ['variant', 'effort', 'fast'].includes(key)),
+          'Choose a model for this message.',
+        )
+        // Stable key order keeps a retry idempotent even after sign-out.
+        const { variant, effort, fast } = options
+        payload = { ...payload, modelOptions: { variant, effort, fast } }
+        const duplicate = text(payload.requestId, 128) && one('SELECT 1 FROM runs WHERE requestId=?', payload.requestId)
+        if (!duplicate) {
+          const status = (await availability({ models: true, waitFor: payload.model }))[payload.model]
+          requireInput(
+            status?.ready && validModelOptions(status.models, payload.modelOptions),
+            'This model or setting is no longer available. Choose another model or check the connection.',
+          )
+        }
+      }
       const event = transaction(() => apply(payload))
       if (event.type === 'botRemoved' || (payload.type === 'updateBot' && !payload.order.includes('chatgpt')))
         studioRevocations.set(event.botId, Symbol())
@@ -2309,7 +2365,7 @@ export function createRuntime({
       return event
     },
     async snapshot(since) {
-      const providers = allowances.decorate(activity.withAttempts(await availability()))
+      const providers = allowances.decorate(activity.withAttempts(await displayProviders()))
       return {
         providers,
         owner: appearance.owner(),

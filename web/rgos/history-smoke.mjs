@@ -12,7 +12,7 @@ import { createApp } from '../../rgos/server/http.mjs'
 import { createRuntime } from '../../rgos/server/runtime.mjs'
 import { PROVIDERS } from '../../rgos/server/providers.mjs'
 import { openChatTools, showChatTool } from './check-ui.mjs'
-import { openEarlier } from './check-ui-d.mjs'
+import { openEarlier, pickDefaultModel } from './check-ui-d.mjs'
 
 const directory = mkdtempSync(join(tmpdir(), 'rgos-history-'))
 const path = join(directory, 'chat.sqlite')
@@ -151,9 +151,9 @@ try {
   const question = 'Show the Ibis renewal reference.'
   await compose.fill(question)
   await button('Model for this message').click()
-  await menu('Claude').waitFor()
-  assert.equal(await menu('Gemini').count(), 0)
-  await menu('ChatGPT').click()
+  await page.getByRole('tab', { name: 'Claude' }).waitFor()
+  assert.equal(await page.getByRole('tab', { name: 'Gemini' }).count(), 0)
+  await pickDefaultModel(page, 'ChatGPT', 'click')
   const searchStart = performance.now()
   await page.keyboard.press('Control+k')
   const search = page.getByRole('combobox', { name: 'Search chats' })
@@ -188,8 +188,8 @@ try {
   await page.locator('.who strong').getByText('Reviewer').waitFor()
   assert.equal(await compose.inputValue(), '')
   await button('Model for this message').click()
-  await menu('Gemini').waitFor()
-  assert.equal(await menu('ChatGPT').count(), 0)
+  await page.getByRole('tab', { name: 'Gemini' }).waitFor()
+  assert.equal(await page.getByRole('tab', { name: 'ChatGPT' }).count(), 0)
   await page.keyboard.press('Escape')
   await compose.fill('Independent review')
   await button('Send').click()

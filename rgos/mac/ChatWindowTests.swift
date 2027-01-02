@@ -76,6 +76,9 @@ struct ChatWindowTests {
                 reading: !!window.speechSynthesis, displayPicker: !!navigator.mediaDevices?.getDisplayMedia })
             """)
         print("Window capabilities", capabilities as? String ?? "unavailable")
+        guard try await matches("navigator.mediaDevices?.getUserMedia && window.AudioContext") else {
+            throw Failure(reason: "missing microphone capture support")
+        }
         guard try await matches("navigator.userAgent.includes('RGOSMac/1')") else {
             throw Failure(reason: "missing app agent")
         }

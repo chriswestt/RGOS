@@ -78,6 +78,52 @@ test('duplicate sends are idempotent and paused work can resume on a new runtime
   assert.equal(resumed.messages[1].provider, 'gemini')
 })
 
+test('a model choice is validated, deduplicated and reused after a restart and Resume', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'rgos-model-test-'))
+  t.after(() => rmSync(folder, { force: true, recursive: true }))
+  const path = join(folder, 'test.db')
+  const variant = 'gpt-5.6-sol'
+  const modelOptions = { variant, fast: true, effort: 'ultra' }
+  let ready = true
+  const availability = async () => ({
+    chatgpt: { ready, models: [{ id: variant, efforts: ['high', 'ultra'], fast: true }] },
+    claude: { ready: true, models: [{ id: 'claude-opus-5-6', efforts: ['high', 'max'] }] },
+  })
+  const calls = []
+  const runWithFallback = async (providers, _prompt, { modelOptions, modelProvider }) => {
+    calls.push({ provider: providers[0], modelProvider, modelOptions })
+    return calls.length === 1 ? offline() : reply('ready', 'chatgpt')
+  }
+  const open = () => createRuntime({ path, runWithFallback, availability })
+  let app = open()
+  t.after(() => app.close())
+  const { threadId } = await app.action(create('Ada'))
+  const request = { ...send(threadId), model: 'chatgpt', modelOptions }
+  for (const invalid of [
+    { model: 'claude' }, { model: undefined }, { modelOptions: { variant, effort: 'max' } },
+    { modelOptions: { variant, fast: 1 } }, { modelOptions: { variant, args: [] } },
+    { modelOptions: null }, { modelOptions: { variant: '--model' } },
+  ]) await assert.rejects(app.action({ ...request, ...invalid }), /model/)
+  ready = false
+  await assert.rejects(app.action(request), /no longer available/)
+  assert.deepEqual(calls, [])
+  ready = true
+  const { runId } = await app.action(request)
+  const state = await until(app, (s) => s.runs[0].status === 'paused')
+  assert.deepEqual(state.runs[0].modelOptions, modelOptions)
+  assert.equal(state.runs[0].model, 'chatgpt')
+  app.close()
+  app = open()
+  ready = false
+  assert.equal((await app.action({ ...request, modelOptions: { effort: 'ultra', fast: true, variant } })).runId, runId)
+  await assert.rejects(app.action({ ...request, modelOptions: { ...modelOptions, fast: false } }), /already used/)
+  await assert.rejects(app.action({ ...request, modelOptions: undefined }), /already used/)
+  ready = true
+  await app.action({ type: 'resume', runId })
+  await until(app, (s) => s.runs[0].status === 'done')
+  assert.deepEqual(calls, Array(2).fill({ provider: 'chatgpt', modelProvider: 'chatgpt', modelOptions }))
+})
+
 test('a bot delegates privately, ignores groupTitle and gets one final reply without sharing DM history', async (t) => {
   let a,
     b,

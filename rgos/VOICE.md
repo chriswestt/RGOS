@@ -25,15 +25,17 @@ Voice calls use the bot’s allowed subscriptions, fallback order and eligible c
 
 ## Dictate a message
 
-Tap the microphone beside the message box, or press **⌘D** on Mac. Your device may ask for microphone and speech permissions. The timer shows how long you’ve been dictating. Words appear after any text in the box and can change as the speech service refines them.
+Tap the microphone beside the message box, or press **⌘D** on Mac. Allow microphone access if prompted. Start speaking when the timer starts. Words appear after any text in the box and can change as the transcript updates.
+
+When the message box says **Transcribing on your private RGOS server**, short audio clips go to that server while you speak, before you send the message. Whisper runs there in English. RGOS pipes audio directly to Whisper without saving a recording, creating a chat attachment or contacting a speech provider. The ordinary draft stays on your device. It can take a few seconds for the words to appear.
 
 Tap the square to stop and edit. Tap **Send** while speaking to finish dictation and send once the final words arrive. If recognition fails or leaves unconfirmed words, RGOS keeps the draft for review. Leaving the chat or opening a dialog stops listening and cancels a pending send. Late results are ignored.
 
-Dictation uses the device’s browser speech service, which may process audio remotely. On devices without speech recognition, use keyboard dictation for text. The microphone there records a voice note.
+On hosts without the Whisper executable and model, RGOS uses browser speech recognition when available. The browser may ask for speech permission and process audio remotely. If neither option is available, use keyboard dictation for text. The microphone there records a voice note.
 
 ## Choose a recording microphone
 
-In a supported browser, go to **Settings → General → Recording microphone → Check devices**. If the browser hides inputs, **Allow microphone access** briefly opens the default microphone to identify available devices. Nothing is recorded during this check. A selected input applies to voice notes and Studio voiceovers in this tab until reload. If the device is disconnected, choose a new one or **System default**. Browser dictation, calls and live transcripts still use the system input.
+In a supported browser, go to **Settings → General → Recording microphone → Check devices**. If the browser hides inputs, **Allow microphone access** briefly opens the default microphone to identify available devices. Nothing is recorded during this check. A selected input applies to voice notes, private server dictation and Studio voiceovers in this tab until reload. If the device is disconnected, choose a new one or **System default**. Browser dictation, calls and live transcripts still use the system input.
 
 ## Send a voice note
 
@@ -60,4 +62,4 @@ Without a bot computer, an audio-only message stays in the chat and no model run
 
 Use HTTPS or localhost. Check microphone and speech permissions, device language, audio output and availability of a local voice. Browser features can differ. A device may allow voice recording even when simultaneous transcription or spoken calls are unavailable. Test on the actual device before relying on hands-free operation.
 
-The local `test:voice-mode` and `test:media` browser checks use synthetic speech, audio and responses. They cover routing, interruption, microphone release and draft behavior. Hardware audio, real recognition accuracy and network service availability require separate acceptance checks.
+The local `test:dictation`, `test:voice-mode` and `test:media` browser checks use synthetic speech, audio and responses. They cover routing, interruption, microphone release and draft behavior. Hardware audio, real recognition accuracy and network service availability require separate acceptance checks.
